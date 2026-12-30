@@ -1,0 +1,106 @@
+namespace material_room
+
+/// Everything that stands in the room, made once.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    yaw: f32
+    pitch: f32
+    distance: f32
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo {
+    Demo { ticks: 0, scene: Scene.new(), yaw: 0.35, pitch: 0.16, distance: 7.5 }
+}
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    d.yaw += 0.004 + input.look_x * 0.03 + input.mouse_x * 0.004
+    d.pitch = std.num.clamp(d.pitch + input.look_y * 0.02 + input.mouse_y * 0.003, 0.02, 1.3)
+    d.distance = std.num.clamp(d.distance - input.move_y * 0.1, 1.0, 30.0)
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let target = building.v3(0.0, 1.1, 0.0)
+    let (sy, cy) = std.f32.sin_cos(d.yaw)
+    let (sp, cp) = std.f32.sin_cos(d.pitch)
+    f.camera = stage.Camera {
+        eye: target.add(building.v3(sy * cp, sp, cy * cp).scale(d.distance)),
+        target,
+        fov: 40.0,
+    }
+    f.mood = stage.Mood {
+        sun: building.v3(0.5, 0.75, 0.6),
+        sun_strength: 1.12,
+        sky_strength: 0.45,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 14.0,
+        far_shadow_area: 60.0,
+        exposure: 1.1,
+        ..stage.Mood.studio()
+    }
+    f.mirror = .Some(stage.MirrorPlane { point: building.v3(0.0, 0.0, -1.95), normal: math.Vec3.Z })
+    f.place(d.scene.model, d.scene.copies)
+}
+
+const NAMES: u32 = 24
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let copies: Vec<stage.Placement> = []
+    let put = building.v3(0.0, 0.0, 0.0)
+    let ground = building.Maker.new(building.FLOOR_STONE)
+    for i in 0..20u64 {
+        for j in 0..20u64 {
+            let x = i.to_f32() * 0.6 - 6.0
+            let z = j.to_f32() * 0.6 - 6.0
+            ground.block(building.v3(x + 0.001, -0.1, z + 0.001), building.v3(x + 0.599, 0.0, z + 0.599), 0.002)
+            ground.next_piece()
+        }
+    }
+    copies.push(stage.Placement { part: model.add(ground.mesh, .Solid), position: put })
+
+    let wall = building.Maker.new(building.STONE)
+    for row in 0..8u64 {
+        for i in 0..8u64 {
+            let x = i.to_f32() * 0.9 - 3.6 - if row % 2 == 0 { 0.45 } else { 0.0 }
+            let y = row.to_f32() * 0.35
+            wall.block(building.v3(x + 0.002, y + 0.002, -2.4), building.v3(x + 0.898, y + 0.348, -2.0), 0.006)
+            wall.next_piece()
+        }
+    }
+    copies.push(stage.Placement { part: model.add(wall.mesh, .Solid), position: put })
+
+    let glass = building.Maker.new(building.GLASS)
+    glass.quad(building.v3(-0.8, 0.5, -1.95), building.v3(0.8, 0.5, -1.95), building.v3(0.8, 2.5, -1.95), building.v3(-0.8, 2.5, -1.95))
+    copies.push(stage.Placement { part: model.add(glass.mesh, .Mirror), position: put })
+    let frame = building.Maker.new(building.GILDING)
+    let profile = [building.v2(0.0, 0.0), building.v2(0.1, 0.0), building.v2(0.1, 0.03), building.v2(0.07, 0.06), building.v2(0.03, 0.04), building.v2(0.0, 0.05)]
+    frame.sweep(building.Sweep {
+        section: profile.to_vec(),
+        path: [building.v3(-0.8, 0.5, -1.97), building.v3(-0.8, 2.5, -1.97), building.v3(0.8, 2.5, -1.97), building.v3(0.8, 0.5, -1.97)],
+        path_closed: true,
+        up: math.Vec3.Z,
+    })
+    copies.push(stage.Placement { part: model.add(frame.mesh, .Solid), position: put })
+
+    let outline = building.arc(building.v2(0.0, 0.16), 0.16, -1.5707964, 1.5707964, 24)
+    for i in 0..NAMES {
+        if i == building.GLASS { continue }
+        let ball = building.Maker.new(i)
+        ball.lathe(building.Frame {}, outline, 48)
+        let part = model.add(ball.mesh, .Solid)
+        let place = building.v3((i % 8).to_f32() * 0.5 - 1.75, 0.0, (i / 8).to_f32() * 0.6 - 0.6)
+        copies.push(stage.Placement { part, position: place, seed: i })
+    }
+    let pane = building.Maker.new(building.GLASS)
+    pane.quad(building.v3(2.2, 0.2, 0.0), building.v3(3.2, 0.2, 0.0), building.v3(3.2, 2.2, 0.0), building.v3(2.2, 2.2, 0.0))
+    copies.push(stage.Placement { part: model.add(pane.mesh, .Glass), position: put })
+    Scene { model: move model, copies: move copies }
+}

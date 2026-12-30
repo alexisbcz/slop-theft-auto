@@ -1,0 +1,57 @@
+{
+  "name": "marble_griotte",
+  "surface": "dark red veined marble",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Marble022",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": true,
+  "tile_size_m": [
+    1.0,
+    1.0
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "marble_griotte_basecolor.png",
+    "normal": "marble_griotte_normal.png",
+    "orm": "marble_griotte_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.18,
+      0.062,
+      0.053
+    ],
+    "roughness_p5_p95": [
+      0.09,
+      0.15
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1,
+      1,
+      1
+    ],
+    "roughness_remap": {
+      "to": [
+        0.08,
+        0.25
+      ],
+      "from": [
+        0.09,
+        0.15
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Derived: brown ground recoloured to dark red, pale veins kept."
+}

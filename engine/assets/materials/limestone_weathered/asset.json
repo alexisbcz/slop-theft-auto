@@ -1,0 +1,57 @@
+{
+  "name": "limestone_weathered",
+  "surface": "rain-stained and sooty limestone",
+  "author": "Dimitrios Savva, Rico Cilliers",
+  "source": "https://polyhaven.com/a/concrete_wall_003",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": true,
+  "tile_size_m": [
+    3.0,
+    3.0
+  ],
+  "tile_size_basis": "stated by source",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "limestone_weathered_basecolor.png",
+    "normal": "limestone_weathered_normal.png",
+    "orm": "limestone_weathered_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.485,
+      0.402,
+      0.288
+    ],
+    "roughness_p5_p95": [
+      0.53,
+      0.74
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1,
+      1,
+      1
+    ],
+    "roughness_remap": {
+      "to": [
+        0.75,
+        0.95
+      ],
+      "from": [
+        0.53,
+        0.74
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Derived: chroma cut to 35 percent. The source is a stained painted wall, not stone; use through a mask."
+}

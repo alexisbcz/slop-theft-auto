@@ -1,0 +1,57 @@
+{
+  "name": "beige_wall_001",
+  "surface": "dressed cream limestone, no joints",
+  "author": "Dimitrios Savva, Rico Cilliers",
+  "source": "https://polyhaven.com/a/beige_wall_001",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    3.0,
+    3.0
+  ],
+  "tile_size_basis": "stated by source",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "beige_wall_001_basecolor.png",
+    "normal": "beige_wall_001_normal.png",
+    "orm": "beige_wall_001_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.339,
+      0.262,
+      0.188
+    ],
+    "roughness_p5_p95": [
+      0.6,
+      0.65
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1.48,
+      1.6,
+      1.65
+    ],
+    "roughness_remap": {
+      "to": [
+        0.7,
+        0.9
+      ],
+      "from": [
+        0.6,
+        0.65
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 0.7
+  },
+  "notes": ""
+}

@@ -1,0 +1,57 @@
+{
+  "name": "Fabric036",
+  "surface": "plain woven cloth, linen or net curtain",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Fabric036",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    0.3,
+    0.3
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "Fabric036_basecolor.png",
+    "normal": "Fabric036_normal.png",
+    "orm": "Fabric036_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.493,
+      0.493,
+      0.493
+    ],
+    "roughness_p5_p95": [
+      0.75,
+      0.9
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1.22,
+      1.12,
+      0.93
+    ],
+    "roughness_remap": {
+      "to": [
+        0.8,
+        0.95
+      ],
+      "from": [
+        0.75,
+        0.9
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 0.6
+  },
+  "notes": "Neutral grey: tint freely."
+}

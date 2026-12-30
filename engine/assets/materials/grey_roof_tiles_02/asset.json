@@ -1,0 +1,57 @@
+{
+  "name": "grey_roof_tiles_02",
+  "surface": "slate, laid courses",
+  "author": "Rob Tuytel",
+  "source": "https://polyhaven.com/a/grey_roof_tiles_02",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.5,
+    1.5
+  ],
+  "tile_size_basis": "stated by source",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "grey_roof_tiles_02_basecolor.png",
+    "normal": "grey_roof_tiles_02_normal.png",
+    "orm": "grey_roof_tiles_02_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.194,
+      0.2,
+      0.197
+    ],
+    "roughness_p5_p95": [
+      0.46,
+      0.77
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      0.46,
+      0.47,
+      0.53
+    ],
+    "roughness_remap": {
+      "to": [
+        0.45,
+        0.7
+      ],
+      "from": [
+        0.46,
+        0.77
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Sample inside one slate when slates are geometry."
+}

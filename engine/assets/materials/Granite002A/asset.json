@@ -1,0 +1,57 @@
+{
+  "name": "Granite002A",
+  "surface": "granite kerb",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Granite002A",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    0.5,
+    0.5
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "Granite002A_basecolor.png",
+    "normal": "Granite002A_normal.png",
+    "orm": "Granite002A_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.491,
+      0.468,
+      0.445
+    ],
+    "roughness_p5_p95": [
+      0.0,
+      0.07
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      0.65,
+      0.66,
+      0.67
+    ],
+    "roughness_remap": {
+      "to": [
+        0.6,
+        0.85
+      ],
+      "from": [
+        0.0,
+        0.07
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Source is polished and flat: add a small procedural bush-hammered normal."
+}

@@ -1,0 +1,14 @@
+{
+  "about": "Texture layers, in the order of the rows in engine/render/shaders/materials.wgsl. A null layer has no texture. All are CC0 from Poly Haven and ambientCG, except the last eight, which `tools/assets/textiles.ts` draws.",
+  "size": 1024,
+  "layers": [
+    "beige_wall_001", "limestone_weathered", "white_stucco", "plastered_wall",
+    "Metal055A", "grey_roof_tiles_02", "oak_veneer_01", "walnut_veneer",
+    "Marble001", "marble_griotte", "Carpet012", "Fabric036",
+    "painted_wood", "Metal028", "Metal007", "GlazedTerracotta001",
+    "Bricks059", "asphalt_04", "Granite002A", "Marble026",
+    "Metal048C", null, null, "Metal055A",
+    "rug_french_a", "rug_french_b", "rug_persian_a", "rug_persian_b",
+    "runner_plain", "runner_scroll", "damask", "coir_mat"
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "name": "oak_veneer_01",
+  "surface": "oak for parquet strips",
+  "author": "Jenelle van Heerden",
+  "source": "https://polyhaven.com/a/oak_veneer_01",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.83,
+    1.83
+  ],
+  "tile_size_basis": "stated by source",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "oak_veneer_01_basecolor.png",
+    "normal": "oak_veneer_01_normal.png",
+    "orm": "oak_veneer_01_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.361,
+      0.211,
+      0.098
+    ],
+    "roughness_p5_p95": [
+      0.32,
+      0.72
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      0.83,
+      0.81,
+      0.82
+    ],
+    "roughness_remap": {
+      "to": [
+        0.25,
+        0.55
+      ],
+      "from": [
+        0.32,
+        0.72
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Grain runs along V."
+}

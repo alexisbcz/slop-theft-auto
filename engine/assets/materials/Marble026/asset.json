@@ -1,0 +1,57 @@
+{
+  "name": "Marble026",
+  "surface": "shelly limestone, close-up blocks and stair hall",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Marble026",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.0,
+    1.0
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "Marble026_basecolor.png",
+    "normal": "Marble026_normal.png",
+    "orm": "Marble026_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.549,
+      0.418,
+      0.251
+    ],
+    "roughness_p5_p95": [
+      0.28,
+      0.39
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      0.91,
+      1.01,
+      1.24
+    ],
+    "roughness_remap": {
+      "to": [
+        0.55,
+        0.8
+      ],
+      "from": [
+        0.28,
+        0.39
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Sold as marble; the shell fragments read like Lutetian limestone."
+}

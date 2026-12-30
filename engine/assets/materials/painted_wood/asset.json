@@ -1,0 +1,57 @@
+{
+  "name": "painted_wood",
+  "surface": "painted joinery",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/PaintedWood009C",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": true,
+  "tile_size_m": [
+    1.0,
+    1.0
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "painted_wood_basecolor.png",
+    "normal": "painted_wood_normal.png",
+    "orm": "painted_wood_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.699,
+      0.699,
+      0.699
+    ],
+    "roughness_p5_p95": [
+      0.53,
+      0.62
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1,
+      1,
+      1
+    ],
+    "roughness_remap": {
+      "to": [
+        0.3,
+        0.5
+      ],
+      "from": [
+        0.53,
+        0.62
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 0.4
+  },
+  "notes": "Derived: colour removed and contrast cut to a neutral 0.70 base, to be tinted. Grain runs along U."
+}

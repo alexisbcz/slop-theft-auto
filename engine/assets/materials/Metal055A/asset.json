@@ -1,0 +1,57 @@
+{
+  "name": "Metal055A",
+  "surface": "aged zinc sheet",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Metal055A",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.0,
+    1.0
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "Metal055A_basecolor.png",
+    "normal": "Metal055A_normal.png",
+    "orm": "Metal055A_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.517,
+      0.516,
+      0.516
+    ],
+    "roughness_p5_p95": [
+      0.21,
+      0.34
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      0.66,
+      0.7,
+      0.74
+    ],
+    "roughness_remap": {
+      "to": [
+        0.4,
+        0.65
+      ],
+      "from": [
+        0.21,
+        0.34
+      ]
+    },
+    "metallic": 0.6,
+    "normal_strength": 1
+  },
+  "notes": "Pinkish patches: desaturate in shader if visible."
+}

@@ -1,0 +1,57 @@
+{
+  "name": "GlazedTerracotta001",
+  "surface": "terracotta, chimney pots",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/GlazedTerracotta001",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.0,
+    1.0
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "GlazedTerracotta001_basecolor.png",
+    "normal": "GlazedTerracotta001_normal.png",
+    "orm": "GlazedTerracotta001_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.315,
+      0.092,
+      0.028
+    ],
+    "roughness_p5_p95": [
+      0.1,
+      0.18
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1.14,
+      1.51,
+      2.46
+    ],
+    "roughness_remap": {
+      "to": [
+        0.75,
+        0.92
+      ],
+      "from": [
+        0.1,
+        0.18
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Source is glazed; roughness must be remapped."
+}

@@ -1,0 +1,57 @@
+{
+  "name": "Marble001",
+  "surface": "white marble",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Marble001",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.5,
+    1.5
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "Marble001_basecolor.png",
+    "normal": "Marble001_normal.png",
+    "orm": "Marble001_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.745,
+      0.724,
+      0.683
+    ],
+    "roughness_p5_p95": [
+      0.09,
+      0.33
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      0.97,
+      0.97,
+      0.97
+    ],
+    "roughness_remap": {
+      "to": [
+        0.1,
+        0.35
+      ],
+      "from": [
+        0.09,
+        0.33
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 0.5
+  },
+  "notes": ""
+}

@@ -1,0 +1,57 @@
+{
+  "name": "Metal007",
+  "surface": "aged brass",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Metal007",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    0.5,
+    0.5
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "Metal007_basecolor.png",
+    "normal": "Metal007_normal.png",
+    "orm": "Metal007_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.561,
+      0.313,
+      0.082
+    ],
+    "roughness_p5_p95": [
+      0.11,
+      0.22
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1.03,
+      1.28,
+      1.94
+    ],
+    "roughness_remap": {
+      "to": [
+        0.15,
+        0.45
+      ],
+      "from": [
+        0.11,
+        0.22
+      ]
+    },
+    "metallic": 1,
+    "normal_strength": 1
+  },
+  "notes": ""
+}

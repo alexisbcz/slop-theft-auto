@@ -1,0 +1,57 @@
+{
+  "name": "white_stucco",
+  "surface": "painted interior plaster",
+  "author": "Amal Kumar",
+  "source": "https://polyhaven.com/a/white_stucco",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.998,
+    1.998
+  ],
+  "tile_size_basis": "stated by source",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "white_stucco_basecolor.png",
+    "normal": "white_stucco_normal.png",
+    "orm": "white_stucco_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.683,
+      0.653,
+      0.632
+    ],
+    "roughness_p5_p95": [
+      0.87,
+      0.89
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1.0,
+      1.0,
+      0.93
+    ],
+    "roughness_remap": {
+      "to": [
+        0.55,
+        0.85
+      ],
+      "from": [
+        0.87,
+        0.89
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 0.3
+  },
+  "notes": "Fine orange-peel; keep normal weak."
+}

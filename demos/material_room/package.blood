@@ -1,0 +1,9 @@
+/// `material_room`: every building material on a ball, beside a mirror, in daylight.
+Package {
+    name: "material_room"
+    src: "."
+    entry: "material_room.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

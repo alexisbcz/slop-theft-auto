@@ -1,0 +1,57 @@
+{
+  "name": "walnut_veneer",
+  "surface": "dark wood, doors and handrails",
+  "author": "Jenelle van Heerden",
+  "source": "https://polyhaven.com/a/walnut_veneer",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    1.8,
+    1.8
+  ],
+  "tile_size_basis": "stated by source",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "walnut_veneer_basecolor.png",
+    "normal": "walnut_veneer_normal.png",
+    "orm": "walnut_veneer_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.255,
+      0.143,
+      0.082
+    ],
+    "roughness_p5_p95": [
+      0.5,
+      0.64
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      0.39,
+      0.34,
+      0.31
+    ],
+    "roughness_remap": {
+      "to": [
+        0.2,
+        0.5
+      ],
+      "from": [
+        0.5,
+        0.64
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Grain runs along V."
+}

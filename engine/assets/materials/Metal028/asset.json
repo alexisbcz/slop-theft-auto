@@ -1,0 +1,57 @@
+{
+  "name": "Metal028",
+  "surface": "black painted cast iron",
+  "author": "Lennart Demes (ambientCG)",
+  "source": "https://ambientcg.com/a/Metal028",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    0.5,
+    0.5
+  ],
+  "tile_size_basis": "estimated, source gives none",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "Metal028_basecolor.png",
+    "normal": "Metal028_normal.png",
+    "orm": "Metal028_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "none in source, R is 255",
+  "measured": {
+    "mean_linear": [
+      0.012,
+      0.016,
+      0.015
+    ],
+    "roughness_p5_p95": [
+      0.22,
+      0.38
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1.47,
+      1.15,
+      1.22
+    ],
+    "roughness_remap": {
+      "to": [
+        0.35,
+        0.6
+      ],
+      "from": [
+        0.22,
+        0.38
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": "Paint, so metallic 0."
+}

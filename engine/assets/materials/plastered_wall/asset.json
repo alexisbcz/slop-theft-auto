@@ -1,0 +1,57 @@
+{
+  "name": "plastered_wall",
+  "surface": "lime render, courtyard",
+  "author": "Amal Kumar",
+  "source": "https://polyhaven.com/a/plastered_wall",
+  "license": "CC0-1.0",
+  "ai_tools": [],
+  "derived": false,
+  "tile_size_m": [
+    2.0,
+    2.0
+  ],
+  "tile_size_basis": "stated by source",
+  "resolution": [
+    1024,
+    1024
+  ],
+  "maps": {
+    "basecolor": "plastered_wall_basecolor.png",
+    "normal": "plastered_wall_normal.png",
+    "orm": "plastered_wall_orm.png"
+  },
+  "basecolor_space": "sRGB",
+  "normal_convention": "OpenGL (+Y up), as supplied",
+  "occlusion": "from source",
+  "measured": {
+    "mean_linear": [
+      0.439,
+      0.393,
+      0.336
+    ],
+    "roughness_p5_p95": [
+      0.9,
+      0.93
+    ]
+  },
+  "recommended": {
+    "tint_linear": [
+      1.05,
+      1.04,
+      0.98
+    ],
+    "roughness_remap": {
+      "to": [
+        0.85,
+        0.95
+      ],
+      "from": [
+        0.9,
+        0.93
+      ]
+    },
+    "metallic": 0,
+    "normal_strength": 1
+  },
+  "notes": ""
+}
