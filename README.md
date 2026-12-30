@@ -1,2 +1,143 @@
-# slop-theft-auto
-A slopful GTA-like game written in Blood
+# Slop Theft Auto
+
+<p align="center">
+  <img alt="A street of stone buildings at dusk, with lit windows and shops" src="docs/images/banner.jpg">
+</p>
+
+<p align="center">
+  <b>A slopful™ GTA-like game, built from scratch.</b><br>
+  Written in <a href="https://github.com/anomalyco/blood">Blood</a>, on our own engine. Metal on Mac, WebGPU in the browser.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-555"></a>
+  <a href="#quickstart"><img alt="Runs on macOS and the web" src="https://img.shields.io/badge/platform-macOS_%26_web-555"></a>
+  <a href="https://github.com/anomalyco/blood"><img alt="Written in Blood" src="https://img.shields.io/badge/written_in-Blood-8B0000"></a>
+</p>
+
+<p align="center">
+  <a href="https://x.com/alexisbouchez"><img alt="Follow on X" src="https://img.shields.io/badge/Follow_on_X-000000?logo=x&logoColor=white"></a>
+  <!-- Discord: put the invite in place of INVITE, then remove these comment marks.
+  <a href="https://discord.gg/INVITE"><img alt="Join the Discord server" src="https://img.shields.io/badge/Join_the_Discord-5865F2?logo=discord&logoColor=white"></a>
+  -->
+</p>
+
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#whats-inside">What's inside</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#demos">Demos</a> ·
+  <a href="#good-to-know">Good to know</a> ·
+  <a href="#docs">Docs</a>
+</p>
+
+## Quickstart
+
+You need a Mac with Apple silicon, macOS 15 or newer, and [Homebrew](https://brew.sh).
+
+```sh
+git clone https://github.com/alexisbcz/slop-theft-auto.git
+cd slop-theft-auto
+make setup
+make run
+```
+
+`make setup` installs the tools and names any that are still missing. `make run` builds the main demo and opens it.
+The first start takes a few minutes, because it packs the textures and works out the indoor light. Later starts reuse both.
+
+<details>
+<summary><b>Blood or clang is missing?</b></summary>
+
+<br>
+
+Clang comes with Apple's command line tools:
+
+```sh
+xcode-select --install
+```
+
+[Blood](https://github.com/anomalyco/blood) has its own installer. Download it, read it, then run it:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+sh install.sh
+```
+
+Then run `make doctor` to check everything again.
+
+</details>
+
+## What's inside
+
+| | |
+| --- | --- |
+| ![The street front by day](docs/images/street.jpg) | ![A carved fireplace under a gilt mirror](docs/images/mirror.jpg) |
+| ![A salon with tall windows and red curtains](docs/images/salon.jpg) | ![A staircase with a red carpet, seen from above](docs/images/staircase.jpg) |
+
+<sub>All drawn by the engine, with no retouching.</sub>
+
+- **Buildings made by code.** Stone, windows, ironwork, roofs, stairs and rooms are Blood functions, not downloaded models.
+- **Rooms with real light.** Daylight and lamps bounce from wall to floor, at any hour.
+- **Mirrors that reflect.** Two at a time, people included.
+- **One picture everywhere.** Mac and browser are compared pixel by pixel.
+- **Edits show up live.** Save a Blood file or a shader and the open window updates.
+
+## Commands
+
+| Goal | Command |
+| --- | --- |
+| Play a demo | `make run DEMO=stairs` |
+| Play it in the browser | `make web DEMO=stairs` |
+| Draw one picture | `make shot DEMO=stairs TICK=60` |
+| Record a video | `make video DEMO=stairs SECONDS=10` |
+| Build for Mac and web | `make build DEMO=stairs` |
+| Check types and run the tests | `make test` |
+| Run every check before main | `make check` |
+| Delete what was built | `make clean` |
+
+`make` lists them all. Without `DEMO`, they use `house`. For more options, run `./stage`.
+
+## Demos
+
+| Demo | What it shows |
+| --- | --- |
+| `house` | A whole apartment building, from the street to the salon |
+| `street` | Road, kerbs, signs and street furniture |
+| `heights` | A mannequin that walks and climbs |
+
+<details>
+<summary><b>Every other demo</b></summary>
+
+<br>
+
+| Demo | What it shows |
+| --- | --- |
+| `stonework` | Street fronts, balconies and carved ornament |
+| `windows` | Windows, shutters, street doors and shops |
+| `ironwork` | Balcony railings and window guards |
+| `roof` | Slate, zinc, dormers and chimneys |
+| `stairs` | Staircase, carpet, entrance hall and lift |
+| `rooms` | Flats, with parquet, panelling and doors |
+| `hearth` | Fireplaces, mirrors and lamps |
+| `textiles` | Rugs, stair runners and damask |
+| `light_room` | Test room for indoor light |
+| `material_room` | Test room for surfaces |
+| `empty_room` | The smallest demo, a good place to start |
+
+</details>
+
+## Good to know
+
+It's early, and it's moving fast.
+
+- **It isn't a game yet.** These are separate demos: no missions, no city, no stealing cars.
+- **Building needs a Mac.** The web version runs in a browser with WebGPU, but there is no Linux or Windows build.
+- **The clone is large.** Expect about 120 MB, mostly textures.
+
+## Docs
+
+[Working in this repo](AGENTS.md) · [How the engine works](docs/architecture.md) · [Making buildings](docs/buildings.md) · [Indoor light](docs/lighting.md) · [Assets and their licences](engine/assets/README.md)
+
+## License
+
+[MIT](LICENSE) for the code. Some assets keep [their own licences](engine/assets/README.md).
