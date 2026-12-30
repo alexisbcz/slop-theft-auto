@@ -1,0 +1,23 @@
+namespace light
+
+test "folding a direction and unfolding it gives it back" {
+    for i in 0..200u64 {
+        let d = direction(i, 200)
+        let uv = fold(d)
+        assert unfold(uv.x, uv.y).distance(d) < 0.001
+    }
+}
+
+test "directions spread evenly" {
+    let sum = math.Vec3.ZERO
+    for i in 0..2048u64 { sum = sum.add(direction(i, 2048)) }
+    assert sum.length() / 2048.0 < 0.001
+}
+
+test "a tree keeps every box" {
+    let boxes = [Box3 { low: direction(i, 100), high: direction(i, 100).add(math.Vec3.splat(0.1)) } for i in 0..100u64]
+    let t = Tree.over(boxes, 4)
+    let held: u64 = 0
+    for n in t.nodes { held += n.count.to_u64() }
+    assert held == 100
+}

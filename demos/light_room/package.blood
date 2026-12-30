@@ -1,0 +1,9 @@
+/// `light_room`: one plain room in a stone house, to judge light by day, at dusk and at night.
+Package {
+    name: "light_room"
+    src: "."
+    entry: "light_room.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "people", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

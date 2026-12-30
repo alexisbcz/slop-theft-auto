@@ -1,0 +1,104 @@
+namespace light_room
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    motion: people.Motion
+    /// Somebody who stands in the room, to see light on a body.
+    guest: people.Walker
+    ground: people.Ground
+    /// Where the player looked, on top of what the shot shows.
+    turn: f32
+    tilt: f32
+}
+
+/// One view of the room. It lasts `SHOT` ticks and the camera drifts slowly from `eye` to `to`.
+priv struct Shot {
+    name: str
+    hour: f32
+    eye: math.Vec3
+    to: math.Vec3
+    target: math.Vec3
+    fov: f32
+    /// Chandelier, then the wall lights next door.
+    lamps: (f32, f32)
+    exposure: f32 = 1.0
+    /// Brightness of the sky. By default it follows the sun.
+    sky: f32 = 0.45
+}
+
+pub const SHOT: u64 = 60
+const GUEST_TURN: f32 = -2.2
+
+priv fn shots() -> Vec<Shot> {
+    [
+        Shot { name: "outside", hour: 14.0, eye: v(-5.5, 1.7, 9.5), to: v(-4.5, 1.7, 9.5), target: v(0.8, 4.9, 0.0), fov: 48.0, lamps: (0.0, 0.0) },
+        Shot { name: "room by day", hour: 13.0, eye: v(2.1, FLOOR + 1.6, -6.1), to: v(1.8, FLOOR + 1.6, -6.1), target: v(-1.2, FLOOR + 1.25, -2.0), fov: 62.0, lamps: (0.0, 0.0) },
+        Shot { name: "away from the windows", hour: 13.0, eye: v(-1.6, FLOOR + 1.6, -0.95), to: v(-1.3, FLOOR + 1.6, -0.95), target: v(0.9, FLOOR + 1.2, -5.5), fov: 62.0, lamps: (0.0, 0.0) },
+        Shot { name: "through the door", hour: 13.0, eye: v(-1.8, FLOOR + 1.55, -5.4), to: v(-1.5, FLOOR + 1.55, -5.4), target: v(3.0, FLOOR + 1.2, -4.0), fov: 50.0, lamps: (0.0, 0.0) },
+        Shot { name: "room at dusk", hour: 19.4, eye: v(2.1, FLOOR + 1.6, -6.1), to: v(1.8, FLOOR + 1.6, -6.1), target: v(-1.2, FLOOR + 1.25, -2.0), fov: 62.0, lamps: (1.0, 1.0), sky: 0.0008 },
+        Shot { name: "away at dusk", hour: 19.4, eye: v(-1.6, FLOOR + 1.6, -0.95), to: v(-1.3, FLOOR + 1.6, -0.95), target: v(0.9, FLOOR + 1.2, -5.5), fov: 62.0, lamps: (1.0, 1.0), sky: 0.0008 },
+        Shot { name: "outside at dusk", hour: 19.4, eye: v(-5.5, 1.7, 9.5), to: v(-4.5, 1.7, 9.5), target: v(0.8, 4.9, 0.0), fov: 48.0, lamps: (1.0, 1.0), sky: 0.0008 },
+        Shot { name: "marble and mirror", hour: 10.0, eye: v(-0.4, FLOOR + 1.45, -2.2), to: v(-0.5, FLOOR + 1.45, -2.4), target: v(-2.4, FLOOR + 1.1, -3.4), fov: 50.0, lamps: (0.0, 0.0) },
+        Shot { name: "table", hour: 10.0, eye: v(0.0, FLOOR + 1.25, -4.75), to: v(0.1, FLOOR + 1.25, -4.75), target: v(0.92, FLOOR + 0.78, -3.85), fov: 40.0, lamps: (0.0, 0.0) },
+        Shot { name: "cornice", hour: 10.0, eye: v(-0.6, FLOOR + 1.7, -2.6), to: v(-0.5, FLOOR + 1.7, -2.6), target: v(2.2, FLOOR + 2.9, -5.6), fov: 45.0, lamps: (0.0, 0.0) },
+        Shot { name: "floor", hour: 13.0, eye: v(1.9, FLOOR + 0.7, -5.9), to: v(1.7, FLOOR + 0.7, -5.9), target: v(0.2, FLOOR + 0.1, -2.0), fov: 45.0, lamps: (0.0, 0.0) },
+        Shot { name: "balcony from below", hour: 14.0, eye: v(-3.4, 1.65, 3.4), to: v(-3.2, 1.65, 3.4), target: v(-0.4, 4.6, 0.0), fov: 50.0, lamps: (0.0, 0.0) },
+    ]
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let d = Demo {
+        ticks: 0,
+        scene: Scene.new(),
+        motion: people.Motion.load(start.motion),
+        guest: people.Walker.new(v(1.25, FLOOR, -2.0), GUEST_TURN),
+        ground: people.Ground { blocks: [people.Block { low: v(LEFT, FLOOR - 0.5, BACK), high: v(NEXT_RIGHT, FLOOR, FRONT) }] },
+        turn: 0.0,
+        tilt: 0.0,
+    }
+    d.guest.animate(d.motion, d.ground)
+    d
+}
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    d.guest.move_on(d.motion, d.ground, people.Wish { look: GUEST_TURN })
+    d.guest.animate(d.motion, d.ground)
+    d.turn += input.look_x * 0.03 + input.mouse_x * 0.004
+    d.tilt = std.num.clamp(d.tilt - input.look_y * 0.02 - input.mouse_y * 0.003, -1.2, 1.2)
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = shots()
+    let shot = all[d.ticks / SHOT % all.len()]
+    let eye = shot.eye.lerp(shot.to, (d.ticks % SHOT).to_f32() / SHOT.to_f32())
+    let ahead = shot.target.sub(eye).normalize_or_zero()
+    let turned = math.Quat.from_rotation_y(d.turn).mul_vec3(ahead)
+    f.camera = stage.Camera { eye, target: eye.add(turned.add(v(0.0, d.tilt, 0.0)).scale(4.0)), fov: shot.fov }
+    let sun = sun_at(shot.hour)
+    let high = std.f32.clamp(sun.y * 4.0, 0.0, 1.0)
+    f.mood = stage.Mood {
+        sun,
+        sun_strength: 1.12 * high * high,
+        sky_strength: shot.sky,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 18.0,
+        far_shadow_area: 90.0,
+        exposure: shot.exposure,
+        adapt: 1.0,
+        ..stage.Mood.studio()
+    }
+    f.mirror = .Some(stage.MirrorPlane { point: v(LEFT + 0.03, FLOOR, 0.0), normal: math.Vec3.X })
+    f.place(d.scene.model, d.scene.copies)
+    let power = [shot.lamps.0, shot.lamps.1]
+    for i in 0..d.scene.bulbs.len() {
+        let p = std.f32.max(0.02, power[d.scene.lighting.lamps[i].group.to_u64()])
+        f.place(d.scene.model, [stage.Placement { tint: stage.Color { r: p, g: p, b: p }, ..d.scene.bulbs[i] }])
+    }
+    f.light(d.scene.lighting, power)
+    if d.motion.ready() {
+        f.add_person(d.guest.gait.body.person(d.motion, stage.Color.hex(0xd9dad8), stage.Color.hex(0x2d2f36)))
+    }
+}

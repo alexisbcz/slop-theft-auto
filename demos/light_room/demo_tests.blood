@@ -1,0 +1,16 @@
+namespace light_room
+
+test "every copy names a part that exists" {
+    let s = Scene.new()
+    for c in s.copies { assert c.part.index.to_u64() < s.model.parts.len() }
+}
+
+test "each lamp has a bulb" {
+    let s = Scene.new()
+    assert s.bulbs.len() == s.lighting.lamps.len()
+}
+
+test "the sun is high at noon and gone by night" {
+    assert sun_at(12.0).y > 0.7
+    assert sun_at(20.5).y < 0.0
+}

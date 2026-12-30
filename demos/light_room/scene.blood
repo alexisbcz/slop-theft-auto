@@ -1,0 +1,529 @@
+namespace light_room
+
+// The room is 5 x 6 m and 3.2 m high, one storey above the street. Its front wall is half a metre of stone.
+
+const FLOOR: f32 = 3.85
+const CEILING: f32 = 7.05
+const LEFT: f32 = -2.5
+const RIGHT: f32 = 2.5
+const FRONT: f32 = -0.5
+const BACK: f32 = -6.5
+/// The second room, behind the wall on the right.
+const NEXT_LEFT: f32 = 2.65
+const NEXT_RIGHT: f32 = 6.15
+const WINDOWS: [f32; 3] = [-1.2, 1.2, 4.4]
+const WINDOW_HALF: f32 = 0.6
+const WINDOW_LOW: f32 = 4.2
+const WINDOW_HIGH: f32 = 6.65
+const DOOR_FROM: f32 = -4.7
+const DOOR_TO: f32 = -3.7
+const DOOR_HIGH: f32 = 6.15
+const COURSE: f32 = 0.35
+
+/// Everything that stands in the room, made once.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+    /// Glowing bulbs, which are placed apart because they are dimmed.
+    pub bulbs: Vec<stage.Placement>
+    pub lighting: stage.Lighting
+}
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { building.v3(x, y, z) }
+
+priv fn Scene.put(mut s: Scene, mesh: stage.Mesh, layer: stage.Layer, tint: u32) {
+    let copy = stage.Placement { part: s.model.add(mesh, layer), position: v(0.0, 0.0, 0.0), tint: stage.Color.hex(tint), seed: s.copies.len().to_u32() }
+    s.copies.push(copy)
+}
+
+pub fn Scene.new() -> Scene {
+    let s = Scene { model: stage.Model.new(), copies: [], bulbs: [], lighting: stage.Lighting.new() }
+    s.put(house(), .Solid, 0xffffff)
+    s.put(street(), .Solid, 0xffffff)
+    s.put(plaster(), .Solid, 0xf6f4ee)
+    s.put(mouldings(), .Solid, 0xffffff)
+    s.put(planks(), .Solid, 0xb89880)
+    for x in WINDOWS {
+        let (frame, glass) = window(x)
+        s.put(frame, .Solid, 0xffffff)
+        s.put(glass, .Glass, 0xffffff)
+    }
+    s.put(railings(), .Solid, 0xffffff)
+    s.put(door(), .Solid, 0xffffff)
+    s.put(chimney(), .Solid, 0xffffff)
+    s.put(gilded_frame(), .Solid, 0xffffff)
+    let mirror = building.Maker.new(building.GLASS)
+    mirror.quad(v(LEFT + 0.03, FLOOR + 1.22, -2.7), v(LEFT + 0.03, FLOOR + 1.22, -3.9), v(LEFT + 0.03, FLOOR + 2.72, -3.9), v(LEFT + 0.03, FLOOR + 2.72, -2.7))
+    s.put(mirror.mesh, .Mirror, 0xffffff)
+    s.put(curtains(), .Solid, 0x9a3038)
+    s.put(carpet(), .Solid, 0xffffff)
+    s.put(table(), .Solid, 0xffffff)
+    s.put(chandelier(), .Solid, 0xffffff)
+    s.lamps()
+
+    for c in s.copies { s.lighting.copies.push(c) }
+    // From a low morning sun on the left to an evening one on the right.
+    for hour in 0..9u64 { s.lighting.suns.push(sun_at(hour.to_f32() * 1.375 + 6.5)) }
+    s.lighting.probes = [
+        stage.ProbeBox { low: v(LEFT + 0.12, FLOOR + 0.12, BACK + 0.12), high: v(RIGHT - 0.12, CEILING - 0.12, FRONT - 0.12), step: v(0.4, 0.37, 0.4) },
+        stage.ProbeBox { low: v(NEXT_LEFT + 0.12, FLOOR + 0.12, BACK + 0.12), high: v(NEXT_RIGHT - 0.12, CEILING - 0.12, FRONT - 0.12), step: v(0.4, 0.37, 0.4) },
+        stage.ProbeBox { low: v(-4.4, 0.15, -0.55), high: v(8.1, 11.0, 1.9), step: v(0.5, 0.45, 0.35) },
+        stage.ProbeBox { low: v(-19.5, 0.3, -3.0), high: v(23.5, 17.0, 15.6), step: v(2.1, 2.0, 2.0) },
+    ]
+    s.lighting.rooms = [
+        stage.Room { low: v(LEFT, FLOOR, BACK), high: v(RIGHT, CEILING, FRONT) },
+        stage.Room { low: v(NEXT_LEFT, FLOOR, BACK), high: v(NEXT_RIGHT, CEILING, FRONT) },
+    ]
+    s
+}
+
+/// Where the sun stands, for a street that runs east to west and is seen from the south. Late spring.
+pub fn sun_at(hour: f32) -> math.Vec3 {
+    let turn = (hour - 12.0) / 12.0 * std.f32.PI
+    let (s, c) = std.f32.sin_cos(turn)
+    // Latitude 49 degrees, declination 12 degrees.
+    let (up, south) = (0.7547 * 0.2079 + 0.6561 * 0.9781 * c, 0.6561 * -0.2079 + 0.7547 * 0.9781 * c)
+    v(0.9781 * s, up, south)
+}
+
+priv fn Scene.lamps(mut s: Scene) {
+    let bulb = building.Maker.new(building.GLOW)
+    bulb.lathe(building.Frame {}, [building.v2(0.0, 0.0), building.v2(0.014, 0.004), building.v2(0.021, 0.022), building.v2(0.016, 0.05), building.v2(0.006, 0.078), building.v2(0.0, 0.085)], 16)
+    let part = s.model.add(bulb.mesh, .Solid)
+    for i in 0..6u64 {
+        let (sn, cs) = std.f32.sin_cos(i.to_f32() / 6.0 * building.TURN)
+        let at = v(sn * 0.36, CEILING - 0.86, -3.4 + cs * 0.36)
+        s.bulbs.push(stage.Placement { part, position: at })
+        s.lighting.lamps.push(stage.Lamp { position: at.add(v(0.0, 0.035, 0.0)), reach: 9.0, color: bulb_light(0.0008), size: 0.022, group: 0 })
+    }
+    for z in [-2.4f32, -4.9f32] {
+        let at = v(NEXT_RIGHT - 0.14, FLOOR + 1.85, z)
+        s.bulbs.push(stage.Placement { part, position: at })
+        s.lighting.lamps.push(stage.Lamp { position: at.add(v(0.0, 0.035, 0.0)), reach: 9.0, color: bulb_light(0.0012), size: 0.022, group: 1 })
+    }
+}
+
+/// Light of a 2700 K bulb. 1 is about 50 000 lux at one metre, so a real bulb is near 0.001.
+priv fn bulb_light(power: f32) -> stage.Color { stage.Color { r: 1.91 * power, g: 0.81 * power, b: 0.19 * power } }
+
+/// Stone courses with openings, a balcony slab and a cornice, and slabs that close the storey.
+priv fn house() -> stage.Mesh {
+    let m = building.Maker.new(building.STONE)
+    for row in 0..24u64 {
+        let y = row.to_f32() * COURSE
+        let ends: Vec<f32> = [-5.0]
+        if y + 0.01 > WINDOW_LOW && y + 0.01 < WINDOW_HIGH {
+            for x in WINDOWS {
+                ends.push(x - WINDOW_HALF)
+                ends.push(x + WINDOW_HALF)
+            }
+        }
+        ends.push(8.6)
+        let i: u64 = 0
+        while i + 1 < ends.len() {
+            let (from, to) = (ends[i], ends[i + 1])
+            let count = std.num.max(1, std.f32.round((to - from) / 0.85).to_u64())
+            let wide = (to - from) / count.to_f32()
+            let shift = if row % 2 == 1 && count > 2 { wide * 0.5 } else { 0.0 }
+            let x = from
+            while x < to - 0.01 {
+                let next = std.f32.min(to, if x == from && shift > 0.0 { from + shift } else { x + wide })
+                m.block(v(x + 0.0015, y + 0.0015, FRONT + 0.03), v(next - 0.0015, y + COURSE - 0.0015, 0.0), 0.004)
+                m.next_piece()
+                x = next
+            }
+            i += 2
+        }
+    }
+    // Mortar, a little behind the faces of the stones, and a core that stops light between them.
+    m.paint(building.RENDER)
+    let holes: Vec<Vec<math.Vec2>> = []
+    for x in WINDOWS { holes.push(building.rectangle(building.v2(x - WINDOW_HALF - 0.002, WINDOW_LOW - 0.002), building.v2(x + WINDOW_HALF + 0.002, WINDOW_HIGH + 0.002))) }
+    m.plate_with_holes(building.rectangle(building.v2(-4.99, 0.0), building.v2(8.59, 8.39)), holes, building.Frame.at(v(0.0, 0.0, -0.46)), 0.452)
+    m.paint(building.STONE)
+    // Side walls, back wall, floor slab and roof slab.
+    m.block(v(-5.0, 0.0, -7.0), v(-2.53, 8.4, -0.48), 0.0)
+    m.block(v(6.18, 0.0, -7.0), v(8.6, 8.4, -0.48), 0.0)
+    m.block(v(-5.0, 0.0, -7.2), v(8.6, 8.4, -6.53), 0.0)
+    m.block(v(-3.0, FLOOR - 0.4, -6.6), v(6.6, FLOOR - 0.03, -0.45), 0.0)
+    m.block(v(-3.0, CEILING + 0.03, -6.6), v(6.6, 8.4, -0.45), 0.0)
+    m.next_piece()
+    // Balcony: slab on brackets.
+    m.sweep(building.Sweep {
+        section: [building.v2(0.0, 0.0), building.v2(0.70, 0.0), building.v2(0.74, 0.03), building.v2(0.74, 0.08), building.v2(0.80, 0.12), building.v2(0.80, 0.17), building.v2(0.0, 0.17)],
+        path: [v(-4.0, 3.68, 0.0), v(7.4, 3.68, 0.0)],
+    })
+    for x in [-3.7f32, -2.3f32, -0.1f32, 2.4f32, 3.3f32, 5.5f32, 7.0f32] {
+        m.next_piece()
+        m.plate([building.v2(0.0, 0.0), building.v2(0.10, 0.02), building.v2(0.22, 0.16), building.v2(0.30, 0.30), building.v2(0.52, 0.36), building.v2(0.60, 0.44), building.v2(0.60, 0.54), building.v2(0.0, 0.54)], building.Frame { origin: v(x - 0.1, 3.14, 0.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X }, 0.2)
+    }
+    m.next_piece()
+    // Cornice.
+    m.sweep(building.Sweep {
+        section: [building.v2(0.0, 0.0), building.v2(0.06, 0.0), building.v2(0.08, 0.10), building.v2(0.16, 0.18), building.v2(0.20, 0.20), building.v2(0.48, 0.20), building.v2(0.48, 0.32), building.v2(0.56, 0.42), building.v2(0.56, 0.47), building.v2(0.0, 0.52)],
+        path: [v(-5.0, 8.4, 0.0), v(8.6, 8.4, 0.0)],
+    })
+    // Window surrounds.
+    for x in WINDOWS {
+        m.next_piece()
+        m.sweep(building.Sweep {
+            section: [building.v2(0.0, -0.01), building.v2(0.0, 0.05), building.v2(0.03, 0.05), building.v2(0.04, 0.035), building.v2(0.13, 0.035), building.v2(0.14, 0.055), building.v2(0.17, 0.055), building.v2(0.18, -0.01)],
+            path: [v(x + WINDOW_HALF, WINDOW_LOW, 0.0), v(x + WINDOW_HALF, WINDOW_HIGH, 0.0), v(x - WINDOW_HALF, WINDOW_HIGH, 0.0), v(x - WINDOW_HALF, WINDOW_LOW, 0.0)],
+            up: math.Vec3.Z,
+        })
+    }
+    m.mesh
+}
+
+/// Road, pavements and a plain row of houses on the other side.
+priv fn street() -> stage.Mesh {
+    let m = building.Maker.new(building.ASPHALT)
+    m.block(v(-60.0, -0.4, -8.0), v(60.0, -0.14, 40.0), 0.0)
+    m.paint(building.GRANITE)
+    for i in 0..60u64 {
+        let x = i.to_f32() * 1.0 - 30.0
+        m.block(v(x + 0.002, -0.2, 2.2), v(x + 0.998, 0.0, 2.5), 0.02)
+        m.block(v(x + 0.002, -0.2, 11.5), v(x + 0.998, 0.0, 11.8), 0.02)
+        m.next_piece()
+    }
+    m.paint(building.ASPHALT)
+    m.block(v(-60.0, -0.3, 0.0), v(60.0, -0.004, 2.198), 0.0)
+    m.block(v(-60.0, -0.3, 11.802), v(60.0, -0.004, 14.1), 0.0)
+    for house in 0..6u64 {
+        m.paint(building.STONE)
+        let left = house.to_f32() * 13.0 - 39.0
+        let high = 15.5 + (house * 7 % 5).to_f32() * 0.45
+        let holes: Vec<Vec<math.Vec2>> = []
+        for floor in 0..5u64 {
+            for i in 0..5u64 {
+                let x = 1.7 + i.to_f32() * 2.4
+                let y = if floor == 0 { 0.5 } else { 1.1 + floor.to_f32() * 3.0 }
+                holes.push(building.rectangle(building.v2(x - 0.6, y), building.v2(x + 0.6, y + 2.1)))
+            }
+        }
+        // It faces the room, so its x runs the other way.
+        let f = building.Frame { origin: v(left + 13.0, 0.0, 14.45), x: math.Vec3.X.neg(), y: math.Vec3.Y, z: math.Vec3.Z.neg() }
+        m.plate_with_holes(building.rectangle(building.v2(0.01, -0.1), building.v2(12.99, high)), holes, f, 0.45)
+        for floor in 1..6u64 {
+            m.next_piece()
+            let y = 0.75 + floor.to_f32() * 3.0
+            let out = if floor == 5 || floor == 2 { 0.55 } else { 0.12 }
+            if y < high { m.block(v(left, y, 14.0 - out), v(left + 13.0, y + 0.22, 14.1), 0.01) }
+        }
+        m.paint(building.PAINT)
+        m.block(v(left, 0.0, 14.5), v(left + 13.0, high, 14.6), 0.0)
+        m.paint(building.ZINC)
+        let roof = [building.v2(0.0, 0.0), building.v2(8.0, 0.0), building.v2(8.0, 2.6), building.v2(1.6, 2.3), building.v2(0.3, 0.3)]
+        m.plate(roof, building.Frame { origin: v(left, high, 14.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X }, 13.0)
+        // Dark panes behind the openings.
+        m.paint(building.SLATE)
+        for floor in 0..5u64 {
+            for i in 0..5u64 {
+                let x = 1.7 + i.to_f32() * 2.4
+                let y = if floor == 0 { 0.5 } else { 1.1 + floor.to_f32() * 3.0 }
+                m.block(v(left + 13.0 - x - 0.52, y + 0.06, 14.42), v(left + 13.0 - x - 0.03, y + 2.04, 14.49), 0.0)
+                m.block(v(left + 13.0 - x + 0.03, y + 0.06, 14.42), v(left + 13.0 - x + 0.52, y + 2.04, 14.49), 0.0)
+            }
+        }
+    }
+    m.mesh
+}
+
+/// Walls and ceilings of both rooms, with their openings.
+priv fn plaster() -> stage.Mesh {
+    let m = building.Maker.new(building.PLASTER)
+    let tall = CEILING - FLOOR
+    for (left, right, windows) in [(LEFT, RIGHT, [WINDOWS[0], WINDOWS[1]].to_vec()), (NEXT_LEFT, NEXT_RIGHT, [WINDOWS[2]].to_vec())] {
+        // Front wall, seen from inside: x runs to the left.
+        let holes: Vec<Vec<math.Vec2>> = []
+        for x in windows { holes.push(building.rectangle(building.v2(right - x - WINDOW_HALF, WINDOW_LOW - FLOOR), building.v2(right - x + WINDOW_HALF, WINDOW_HIGH - FLOOR))) }
+        let front = building.Frame { origin: v(right, FLOOR, FRONT), x: math.Vec3.X.neg(), y: math.Vec3.Y, z: math.Vec3.Z.neg() }
+        m.polygon_with_holes(building.rectangle(building.v2(0.0, 0.0), building.v2(right - left, tall)), holes, front, true)
+        m.next_piece()
+        m.quad(v(left, FLOOR, BACK), v(right, FLOOR, BACK), v(right, CEILING, BACK), v(left, CEILING, BACK))
+        m.next_piece()
+        m.quad(v(left, CEILING, BACK), v(right, CEILING, BACK), v(right, CEILING, FRONT), v(left, CEILING, FRONT))
+        m.next_piece()
+    }
+    m.quad(v(LEFT, FLOOR, FRONT), v(LEFT, FLOOR, BACK), v(LEFT, CEILING, BACK), v(LEFT, CEILING, FRONT))
+    m.next_piece()
+    m.quad(v(NEXT_RIGHT, FLOOR, BACK), v(NEXT_RIGHT, FLOOR, FRONT), v(NEXT_RIGHT, CEILING, FRONT), v(NEXT_RIGHT, CEILING, BACK))
+    m.next_piece()
+    // The wall between the rooms, with the doorway.
+    let opening = building.rectangle(building.v2(-DOOR_TO, 0.0), building.v2(-DOOR_FROM, DOOR_HIGH - FLOOR))
+    let f = building.Frame { origin: v(RIGHT, FLOOR, 0.0), x: math.Vec3.Z.neg(), y: math.Vec3.Y, z: math.Vec3.X }
+    m.plate([building.v2(-FRONT, 0.0), building.v2(-DOOR_TO, 0.0), building.v2(-DOOR_TO, DOOR_HIGH - FLOOR), building.v2(-DOOR_FROM, DOOR_HIGH - FLOOR), building.v2(-DOOR_FROM, 0.0), building.v2(-BACK, 0.0), building.v2(-BACK, tall), building.v2(-FRONT, tall)], f, NEXT_LEFT - RIGHT)
+    let _ = opening
+    m.mesh
+}
+
+/// Skirting, cornice, wall panels, ceiling rose and the lining of the windows.
+priv fn mouldings() -> stage.Mesh {
+    let m = building.Maker.new(building.PAINT)
+    let base = [building.v2(0.0, 0.0), building.v2(0.022, 0.0), building.v2(0.022, 0.11), building.v2(0.016, 0.125), building.v2(0.016, 0.14), building.v2(0.008, 0.155), building.v2(0.0, 0.16)]
+    let gap = 0.11
+    for (left, right, door_left, door_right) in [(LEFT, RIGHT, false, true), (NEXT_LEFT, NEXT_RIGHT, true, false)] {
+        // Mouldings stand on the right-hand side of their path, so this one runs clockwise as seen from above.
+        let ring = [v(left, 0.0, FRONT), v(right, 0.0, FRONT), v(right, 0.0, BACK), v(left, 0.0, BACK)]
+        let low = [p.add(v(0.0, FLOOR, 0.0)) for p in ring]
+        let path: Vec<math.Vec3> = if door_right {
+            [v(right, FLOOR, DOOR_TO + gap), low[1], low[0], low[3], low[2], v(right, FLOOR, DOOR_FROM - gap)]
+        } else {
+            [v(left, FLOOR, DOOR_FROM - gap), low[3], low[2], low[1], low[0], v(left, FLOOR, DOOR_TO + gap)]
+        }
+        let _ = door_left
+        m.sweep(building.Sweep { section: base.to_vec(), path: move path })
+        m.next_piece()
+        let crown = [building.v2(0.0, 0.0), building.v2(0.0, -0.23), building.v2(0.015, -0.23), building.v2(0.02, -0.205), building.v2(0.04, -0.20), building.v2(0.045, -0.17), building.v2(0.06, -0.12), building.v2(0.10, -0.07), building.v2(0.15, -0.045), building.v2(0.155, -0.03), building.v2(0.20, -0.025), building.v2(0.205, -0.012), building.v2(0.24, -0.008), building.v2(0.245, 0.0)]
+        m.sweep(building.Sweep { section: crown.to_vec(), path: [ring[(4 - i) % 4].add(v(0.0, CEILING, 0.0)) for i in 0..4u64], path_closed: true })
+        m.next_piece()
+    }
+    // Panels: flat strips with a rounded edge, on the long walls.
+    let strip = [building.v2(0.0, 0.0), building.v2(0.045, 0.0), building.v2(0.045, 0.008), building.v2(0.036, 0.018), building.v2(0.024, 0.014), building.v2(0.018, 0.02), building.v2(0.006, 0.02), building.v2(0.0, 0.008)]
+    for (x, facing, spans) in [
+        (LEFT, 1.0f32, [(-0.7f32, -2.3f32), (-4.35f32, -6.3f32)].to_vec()),
+        (RIGHT, -1.0f32, [(-0.7f32, -3.45f32), (-4.95f32, -6.3f32)].to_vec()),
+    ] {
+        for (from, to) in spans {
+            for (low, high) in [(0.24f32, 0.86f32), (0.98f32, 2.86f32)] {
+                let ring: Vec<math.Vec3> = [v(x, FLOOR + low, from), v(x, FLOOR + high, from), v(x, FLOOR + high, to), v(x, FLOOR + low, to)]
+                if facing > 0.0 { ring.reverse() }
+                m.sweep(building.Sweep { section: strip.to_vec(), path: ring.clone(), path_closed: true, up: v(facing, 0.0, 0.0) })
+                m.next_piece()
+            }
+        }
+    }
+    for from in [-2.3f32, -0.7f32, 0.9f32] {
+        for (low, high) in [(0.24f32, 0.86f32), (0.98f32, 2.86f32)] {
+            m.sweep(building.Sweep { section: strip.to_vec(), path: [v(from, FLOOR + low, BACK), v(from, FLOOR + high, BACK), v(from + 1.4, FLOOR + high, BACK), v(from + 1.4, FLOOR + low, BACK)], path_closed: true, up: math.Vec3.Z })
+            m.next_piece()
+        }
+    }
+    // Rose, hanging down from the ceiling.
+    let rose = [building.v2(0.42, 0.0), building.v2(0.41, 0.015), building.v2(0.36, 0.02), building.v2(0.33, 0.04), building.v2(0.24, 0.035), building.v2(0.20, 0.05), building.v2(0.10, 0.055), building.v2(0.06, 0.08), building.v2(0.0, 0.085)]
+    m.lathe(building.Frame { origin: v(0.0, CEILING, -3.4), x: math.Vec3.X, y: math.Vec3.Y.neg(), z: math.Vec3.Z.neg() }, rose, 64)
+    m.next_piece()
+    // Window linings: thin boards on the reveal, and a sill.
+    for x in WINDOWS {
+        m.block(v(x - WINDOW_HALF, WINDOW_LOW, FRONT - 0.012), v(x - WINDOW_HALF + 0.02, WINDOW_HIGH, -0.22), 0.002)
+        m.block(v(x + WINDOW_HALF - 0.02, WINDOW_LOW, FRONT - 0.012), v(x + WINDOW_HALF, WINDOW_HIGH, -0.22), 0.002)
+        m.block(v(x - WINDOW_HALF, WINDOW_HIGH - 0.02, FRONT - 0.012), v(x + WINDOW_HALF, WINDOW_HIGH, -0.22), 0.002)
+        m.block(v(x - WINDOW_HALF - 0.04, WINDOW_LOW - 0.03, FRONT - 0.06), v(x + WINDOW_HALF + 0.04, WINDOW_LOW + 0.005, -0.22), 0.006)
+        m.next_piece()
+        m.sweep(building.Sweep {
+            section: [building.v2(0.0, 0.0), building.v2(0.07, 0.0), building.v2(0.07, 0.022), building.v2(0.055, 0.03), building.v2(0.02, 0.02), building.v2(0.0, 0.02)],
+            path: [v(x - WINDOW_HALF, WINDOW_LOW, FRONT), v(x - WINDOW_HALF, WINDOW_HIGH, FRONT), v(x + WINDOW_HALF, WINDOW_HIGH, FRONT), v(x + WINDOW_HALF, WINDOW_LOW, FRONT)],
+            up: math.Vec3.Z.neg(),
+        })
+        m.next_piece()
+    }
+    m.mesh
+}
+
+priv fn planks() -> stage.Mesh {
+    let m = building.Maker.new(building.OAK)
+    for (left, right) in [(LEFT, RIGHT + 0.075), (NEXT_LEFT - 0.075, NEXT_RIGHT)] {
+        let wide = 0.092
+        let count = std.f32.ceil((right - left) / wide).to_u64()
+        for i in 0..count {
+            let x = left + i.to_f32() * wide
+            let z = BACK - (i * 5 % 9).to_f32() * 0.15
+            while z < FRONT {
+                let to = std.f32.min(z + 1.35, FRONT)
+                let from = std.f32.max(z, BACK)
+                if to > from + 0.02 {
+                    // Grain follows u, so the plank is drawn along its own x.
+                    let f = building.Frame { origin: v(x, FLOOR, from), x: math.Vec3.Z, y: math.Vec3.X, z: math.Vec3.Y }
+                    let _ = f
+                    let high = std.f32.min(x + wide, right)
+                    m.block_on(building.Frame { origin: v(0.0, FLOOR, 0.0), x: math.Vec3.Z, y: math.Vec3.X, z: math.Vec3.Y }, v(from + 0.0003, x + 0.0003, -0.025), v(to - 0.0003, high - 0.0003, 0.0), 0.0007)
+                }
+                m.next_piece()
+                z += 1.35
+            }
+        }
+    }
+    m.mesh
+}
+
+/// Two casements with three panes each. The frame, then the glass.
+priv fn window(x: f32) -> (stage.Mesh, stage.Mesh) {
+    let m = building.Maker.new(building.PAINT)
+    let g = building.Maker.new(building.GLASS)
+    let (low, high) = (WINDOW_LOW, WINDOW_HIGH)
+    let z = -0.27
+    m.block(v(x - WINDOW_HALF, low, z), v(x - WINDOW_HALF + 0.05, high, z + 0.07), 0.003)
+    m.block(v(x + WINDOW_HALF - 0.05, low, z), v(x + WINDOW_HALF, high, z + 0.07), 0.003)
+    m.block(v(x - WINDOW_HALF, high - 0.05, z), v(x + WINDOW_HALF, high, z + 0.07), 0.003)
+    m.block(v(x - WINDOW_HALF, low, z), v(x + WINDOW_HALF, low + 0.05, z + 0.09), 0.003)
+    for side in [-1.0f32, 1.0f32] {
+        let inner = x + side * 0.002
+        let outer = x + side * (WINDOW_HALF - 0.045)
+        let (a, b) = (std.f32.min(inner, outer), std.f32.max(inner, outer))
+        let (bottom, top) = (low + 0.045, high - 0.045)
+        m.next_piece()
+        m.block(v(a, bottom, z + 0.01), v(a + 0.055, top, z + 0.055), 0.004)
+        m.block(v(b - 0.055, bottom, z + 0.01), v(b, top, z + 0.055), 0.004)
+        m.block(v(a, top - 0.06, z + 0.01), v(b, top, z + 0.055), 0.004)
+        m.block(v(a, bottom, z + 0.01), v(b, bottom + 0.11, z + 0.055), 0.004)
+        for i in 1..3u64 {
+            let y = std.f32.lerp(bottom + 0.11, top - 0.06, i.to_f32() / 3.0)
+            m.block(v(a + 0.05, y - 0.013, z + 0.015), v(b - 0.05, y + 0.013, z + 0.05), 0.005)
+        }
+        for i in 0..3u64 {
+            let y0 = std.f32.lerp(bottom + 0.11, top - 0.06, i.to_f32() / 3.0)
+            let y1 = std.f32.lerp(bottom + 0.11, top - 0.06, (i + 1).to_f32() / 3.0)
+            g.next_piece()
+            g.quad(v(a + 0.05, y0, z + 0.032), v(b - 0.05, y0, z + 0.032), v(b - 0.05, y1, z + 0.032), v(a + 0.05, y1, z + 0.032))
+        }
+    }
+    // The bar that hides where the casements meet, and its brass handle.
+    m.block(v(x - 0.022, low + 0.05, z - 0.008), v(x + 0.022, high - 0.05, z + 0.012), 0.004)
+    m.paint(building.BRASS)
+    m.lathe(building.Frame { origin: v(x, low + 1.05, z - 0.008), x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }, [building.v2(0.0, 0.0), building.v2(0.008, 0.0), building.v2(0.008, 0.03), building.v2(0.026, 0.04), building.v2(0.028, 0.055), building.v2(0.0, 0.062)], 20)
+    (m.mesh, g.mesh)
+}
+
+priv fn railings() -> stage.Mesh {
+    let m = building.Maker.new(building.IRON)
+    for (from, to) in [(-3.95f32, 7.35f32)] {
+        m.block(v(from, FLOOR + 0.98, 0.70), v(to, FLOOR + 1.01, 0.76), 0.004)
+        m.block(v(from, FLOOR + 0.09, 0.715), v(to, FLOOR + 0.105, 0.745), 0.0)
+        for i in 0..((to - from) / 0.115).to_u64() + 1 {
+            let x = from + i.to_f32() * 0.115
+            m.block(v(x - 0.007, FLOOR, 0.723), v(x + 0.007, FLOOR + 0.985, 0.737), 0.0)
+        }
+        for x in [from, to] { m.block(v(x - 0.01, FLOOR + 0.98, 0.0), v(x + 0.01, FLOOR + 1.0, 0.75), 0.0) }
+    }
+    m.mesh
+}
+
+/// Casing around the doorway, and a panelled door standing open in the second room.
+priv fn door() -> stage.Mesh {
+    let m = building.Maker.new(building.PAINT)
+    let casing = [building.v2(0.0, 0.0), building.v2(0.11, 0.0), building.v2(0.11, 0.028), building.v2(0.095, 0.034), building.v2(0.08, 0.024), building.v2(0.03, 0.02), building.v2(0.02, 0.012), building.v2(0.0, 0.012)]
+    let ring: Vec<math.Vec3> = [v(RIGHT, FLOOR, DOOR_FROM), v(RIGHT, DOOR_HIGH, DOOR_FROM), v(RIGHT, DOOR_HIGH, DOOR_TO), v(RIGHT, FLOOR, DOOR_TO)]
+    ring.reverse()
+    m.sweep(building.Sweep { section: casing.to_vec(), path: ring.clone(), up: v(-1.0, 0.0, 0.0) })
+    ring.reverse()
+    m.sweep(building.Sweep { section: casing.to_vec(), path: [p.add(v(NEXT_LEFT - RIGHT, 0.0, 0.0)) for p in ring], up: math.Vec3.X })
+    let turn = building.Frame.turned(v(NEXT_LEFT + 0.03, FLOOR, DOOR_FROM - 0.02), math.Quat.from_rotation_y(0.25))
+    m.next_piece()
+    let (wide, tall) = (0.98f32, DOOR_HIGH - FLOOR - 0.01)
+    m.block_on(turn, v(0.0, 0.008, -0.02), v(wide, tall, 0.02), 0.003)
+    let strip = [building.v2(0.0, 0.0), building.v2(0.035, 0.0), building.v2(0.03, 0.012), building.v2(0.015, 0.014), building.v2(0.0, 0.006)]
+    for (low, high) in [(0.16f32, 0.78f32), (0.90f32, 1.12f32), (1.24f32, 2.16f32)] {
+        m.sweep(building.Sweep { section: strip.to_vec(), path: [turn.point(p) for p in [v(0.13, low, 0.02), v(0.13, high, 0.02), v(wide - 0.13, high, 0.02), v(wide - 0.13, low, 0.02)]], path_closed: true, up: turn.z })
+    }
+    m.paint(building.BRASS)
+    m.lathe(building.Frame { origin: turn.point(v(wide - 0.06, 1.02, 0.02)), x: turn.x, y: turn.z, z: turn.y.neg() }, [building.v2(0.024, 0.0), building.v2(0.024, 0.006), building.v2(0.009, 0.01), building.v2(0.009, 0.03), building.v2(0.024, 0.04), building.v2(0.027, 0.052), building.v2(0.018, 0.064), building.v2(0.0, 0.068)], 28)
+    m.mesh
+}
+
+/// A white marble chimneypiece against the left wall.
+priv fn chimney() -> stage.Mesh {
+    let m = building.Maker.new(building.WHITE_MARBLE)
+    let (from, to) = (-4.05f32, -2.55f32)
+    for z in [from, to - 0.22] {
+        m.block(v(LEFT, FLOOR, z), v(LEFT + 0.30, FLOOR + 0.94, z + 0.22), 0.004)
+        m.block(v(LEFT, FLOOR, z - 0.012), v(LEFT + 0.325, FLOOR + 0.13, z + 0.232), 0.004)
+        m.block(v(LEFT, FLOOR + 0.2, z + 0.03), v(LEFT + 0.312, FLOOR + 0.72, z + 0.19), 0.01)
+        m.next_piece()
+    }
+    m.block(v(LEFT, FLOOR + 0.74, from + 0.22), v(LEFT + 0.285, FLOOR + 0.94, to - 0.22), 0.004)
+    m.next_piece()
+    m.sweep(building.Sweep {
+        section: [building.v2(0.0, 0.0), building.v2(0.33, 0.0), building.v2(0.34, 0.012), building.v2(0.36, 0.02), building.v2(0.385, 0.026), building.v2(0.39, 0.036), building.v2(0.385, 0.046), building.v2(0.0, 0.046)],
+        path: [v(LEFT, FLOOR + 0.94, from - 0.05), v(LEFT, FLOOR + 0.94, to + 0.05)],
+        up: math.Vec3.Y,
+    })
+    m.paint(building.IRON)
+    m.block(v(LEFT, FLOOR, from + 0.22), v(LEFT + 0.06, FLOOR + 0.74, to - 0.22), 0.0)
+    m.mesh
+}
+
+priv fn gilded_frame() -> stage.Mesh {
+    let m = building.Maker.new(building.GILDING)
+    m.sweep(building.Sweep {
+        section: [building.v2(-0.09, 0.0), building.v2(0.0, 0.0), building.v2(0.0, 0.018), building.v2(-0.012, 0.022), building.v2(-0.02, 0.018), building.v2(-0.05, 0.03), building.v2(-0.07, 0.045), building.v2(-0.082, 0.045), building.v2(-0.09, 0.035)],
+        path: [v(LEFT + 0.012, FLOOR + 1.22, -2.7), v(LEFT + 0.012, FLOOR + 1.22, -3.9), v(LEFT + 0.012, FLOOR + 2.72, -3.9), v(LEFT + 0.012, FLOOR + 2.72, -2.7)],
+        path_closed: true,
+        up: math.Vec3.X,
+    })
+    m.mesh
+}
+
+/// Heavy cloth in folds, on both sides of the windows, under a brass rod.
+priv fn curtains() -> stage.Mesh {
+    let m = building.Maker.new(building.CLOTH)
+    m.crease = 1.2
+    for x in WINDOWS {
+        for side in [-1.0f32, 1.0f32] {
+            let line: Vec<math.Vec2> = []
+            for i in 0..=72u64 {
+                let t = i.to_f32() / 72.0
+                let wave = std.f32.sin(t * 44.0 + x * 3.0) * (0.032 + 0.012 * std.f32.sin(t * 9.0 + x))
+                line.push(building.v2(t * 0.42, wave))
+            }
+            for i in 0..=72u64 {
+                let p = line[72 - i]
+                line.push(building.v2(p.x, p.y + 0.004))
+            }
+            // Standing upright: the outline lies in the floor plane.
+            let start = v(x + side * (WINDOW_HALF - 0.04), FLOOR + 0.015, FRONT - 0.13)
+            let f = building.Frame { origin: start, x: v(side, 0.0, 0.0), y: v(0.0, 0.0, -side), z: math.Vec3.Y }
+            m.wall(line, f, 0.0, 2.93)
+            m.next_piece()
+        }
+    }
+    m.paint(building.BRASS)
+    for x in WINDOWS { m.tube([v(x - 0.98, FLOOR + 2.95, FRONT - 0.13), v(x + 0.98, FLOOR + 2.95, FRONT - 0.13)], 0.014, 16, math.Vec3.Y) }
+    m.mesh
+}
+
+priv fn carpet() -> stage.Mesh {
+    let m = building.Maker.new(building.CARPET)
+    m.block(v(-1.3, FLOOR, -4.6), v(1.3, FLOOR + 0.012, -2.2), 0.004)
+    m.mesh
+}
+
+/// A small walnut table with a brass bowl and a marble ball, to judge polish.
+priv fn table() -> stage.Mesh {
+    let m = building.Maker.new(building.WALNUT)
+    let f = building.Frame.at(v(0.9, FLOOR + 0.012, -3.9))
+    m.lathe(f, [building.v2(0.0, 0.70), building.v2(0.40, 0.70), building.v2(0.42, 0.71), building.v2(0.425, 0.72), building.v2(0.42, 0.732), building.v2(0.41, 0.735), building.v2(0.0, 0.735)], 96)
+    m.next_piece()
+    m.lathe(f, [building.v2(0.20, 0.0), building.v2(0.20, 0.025), building.v2(0.10, 0.06), building.v2(0.05, 0.10), building.v2(0.045, 0.16), building.v2(0.075, 0.26), building.v2(0.07, 0.34), building.v2(0.035, 0.42), building.v2(0.03, 0.55), building.v2(0.05, 0.62), building.v2(0.12, 0.69), building.v2(0.12, 0.701)], 48)
+    m.paint(building.BRASS)
+    m.lathe(building.Frame.at(v(0.8, FLOOR + 0.747, -3.8)), [building.v2(0.05, 0.0), building.v2(0.052, 0.008), building.v2(0.02, 0.018), building.v2(0.02, 0.028), building.v2(0.07, 0.04), building.v2(0.11, 0.07), building.v2(0.13, 0.115), building.v2(0.126, 0.115), building.v2(0.105, 0.073), building.v2(0.066, 0.045), building.v2(0.0, 0.034)], 64)
+    m.paint(building.WHITE_MARBLE)
+    m.lathe(building.Frame.at(v(1.08, FLOOR + 0.747, -3.98)), building.arc(building.v2(0.0, 0.075), 0.075, -1.5707964, 1.5707964, 24), 48)
+    m.mesh
+}
+
+priv fn chandelier() -> stage.Mesh {
+    let m = building.Maker.new(building.BRASS)
+    let top = CEILING - 0.08
+    let f = building.Frame.at(v(0.0, CEILING - 1.16, -3.4))
+    m.lathe(f, [building.v2(0.0, 0.0), building.v2(0.02, 0.01), building.v2(0.03, 0.03), building.v2(0.015, 0.05), building.v2(0.05, 0.09), building.v2(0.075, 0.14), building.v2(0.06, 0.19), building.v2(0.02, 0.23), building.v2(0.016, 0.34), building.v2(0.03, 0.38), building.v2(0.012, 0.42), building.v2(0.007, 0.44), building.v2(0.007, top - CEILING + 1.12), building.v2(0.05, top - CEILING + 1.14), building.v2(0.055, top - CEILING + 1.165)], 32)
+    for i in 0..6u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / 6.0 * building.TURN)
+        let out = v(s, 0.0, c)
+        let line = building.bezier(building.v2(0.05, 0.14), building.v2(0.20, 0.0), building.v2(0.38, 0.06), building.v2(0.36, 0.20), 14)
+        m.next_piece()
+        m.tube([f.origin.add(out.scale(p.x)).add(v(0.0, p.y, 0.0)) for p in line], 0.007, 10, v(c, 0.0, -s))
+        let cup = building.Frame.at(f.origin.add(out.scale(0.36)).add(v(0.0, 0.2, 0.0)))
+        m.paint(building.BRASS)
+        m.lathe(cup, [building.v2(0.0, 0.0), building.v2(0.012, 0.0), building.v2(0.04, 0.012), building.v2(0.042, 0.018), building.v2(0.013, 0.02), building.v2(0.013, 0.022)], 20)
+        m.paint(building.PAINT)
+        m.lathe(cup, [building.v2(0.011, 0.02), building.v2(0.011, 0.098), building.v2(0.0, 0.1)], 16)
+        m.paint(building.BRASS)
+    }
+    // Wall lights in the second room.
+    for z in [-2.4f32, -4.9f32] {
+        m.lathe(building.Frame { origin: v(NEXT_RIGHT, FLOOR + 1.72, z), x: math.Vec3.Z, y: math.Vec3.X.neg(), z: math.Vec3.Y }, [building.v2(0.06, 0.0), building.v2(0.06, 0.01), building.v2(0.03, 0.025), building.v2(0.0, 0.03)], 24)
+        m.tube([v(NEXT_RIGHT - 0.02, FLOOR + 1.72, z), v(NEXT_RIGHT - 0.10, FLOOR + 1.70, z), v(NEXT_RIGHT - 0.14, FLOOR + 1.74, z), v(NEXT_RIGHT - 0.14, FLOOR + 1.85, z)], 0.008, 10, math.Vec3.Z)
+        m.next_piece()
+    }
+    m.mesh
+}

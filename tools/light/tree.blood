@@ -1,0 +1,151 @@
+namespace light
+
+// A tree of boxes: rays skip whatever lies in a box they miss.
+
+@derive(Copy)
+pub struct Box3 {
+    pub low: math.Vec3
+    pub high: math.Vec3
+}
+
+pub const NOTHING: Box3 = Box3 { low: math.Vec3 { x: 1e30, y: 1e30, z: 1e30 }, high: math.Vec3 { x: -1e30, y: -1e30, z: -1e30 } }
+
+pub fn Box3.with(b: Box3, p: math.Vec3) -> Box3 { Box3 { low: b.low.min(p), high: b.high.max(p) } }
+
+pub fn Box3.join(a: Box3, b: Box3) -> Box3 { Box3 { low: a.low.min(b.low), high: a.high.max(b.high) } }
+
+pub fn Box3.middle(b: Box3) -> math.Vec3 { b.low.add(b.high).scale(0.5) }
+
+/// Half of the surface.
+pub fn Box3.surface(b: Box3) -> f32 {
+    let d = b.high.sub(b.low)
+    if d.x < 0.0 { 0.0 } else { d.x * d.y + d.y * d.z + d.z * d.x }
+}
+
+/// A leaf holds `count` items from `first`. A branch has `count` 0 and its two halves at `first` and `first + 1`.
+@derive(Copy)
+pub struct Node {
+    pub low: math.Vec3
+    pub first: u32
+    pub high: math.Vec3
+    pub count: u32
+}
+
+pub struct Tree {
+    pub nodes: Vec<Node>
+    /// Items in the order the leaves count them.
+    pub order: Vec<u32>
+}
+
+const BINS: u64 = 12
+
+pub fn axis_of(v: math.Vec3, axis: u64) -> f32 { if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z } }
+
+pub fn Tree.over(boxes: [Box3], leaf: u64) -> Tree {
+    let t = Tree { nodes: [], order: [i.to_u32() for i in 0..boxes.len()] }
+    if boxes.is_empty() {
+        t.nodes.push(Node { low: NOTHING.low, first: 0, high: NOTHING.high, count: 0 })
+        return t
+    }
+    t.nodes.push(Node { low: math.Vec3.ZERO, first: 0, high: math.Vec3.ZERO, count: 0 })
+    let work: Vec<(u64, u64, u64)> = [(0u64, 0u64, boxes.len())]
+    while !work.is_empty() {
+        let (node, from, to) = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let whole = NOTHING
+        let middles = NOTHING
+        for i in from..to {
+            let b = boxes[t.order[i].to_u64()]
+            whole = whole.join(b)
+            middles = middles.with(b.middle())
+        }
+        let count = to - from
+        let split: u64 = 0
+        if count > leaf {
+            let size = middles.high.sub(middles.low)
+            let axis: u64 = if size.x >= size.y && size.x >= size.z { 0 } else if size.y >= size.z { 1 } else { 2 }
+            let start = axis_of(middles.low, axis)
+            let wide = axis_of(size, axis)
+            if wide > 1e-7 {
+                let place = BINS.to_f32() * 0.9999 / wide
+                let bins: [Box3; 12] = [NOTHING; 12]
+                let amounts: [u64; 12] = [0; 12]
+                for i in from..to {
+                    let b = boxes[t.order[i].to_u64()]
+                    let k = ((axis_of(b.middle(), axis) - start) * place).to_u64()
+                    bins[k] = bins[k].join(b)
+                    amounts[k] += 1
+                }
+                let after: [f32; 12] = [0.0; 12]
+                let sum = NOTHING
+                let n: u64 = 0
+                for j in 1..BINS {
+                    let k = BINS - j
+                    sum = sum.join(bins[k])
+                    n += amounts[k]
+                    after[k] = sum.surface() * n.to_f32()
+                }
+                let best: f32 = 1e30
+                let cut: u64 = 0
+                sum = NOTHING
+                n = 0
+                for k in 1..BINS {
+                    sum = sum.join(bins[k - 1])
+                    n += amounts[k - 1]
+                    let cost = sum.surface() * n.to_f32() + after[k]
+                    if n > 0 && n < count && cost < best {
+                        best = cost
+                        cut = k
+                    }
+                }
+                if cut > 0 && (best < whole.surface() * count.to_f32() || count > 16) {
+                    let (i, j) = (from, to)
+                    while i < j {
+                        let k = ((axis_of(boxes[t.order[i].to_u64()].middle(), axis) - start) * place).to_u64()
+                        if k < cut { i += 1 } else {
+                            j -= 1
+                            let swap = t.order[i]
+                            t.order[i] = t.order[j]
+                            t.order[j] = swap
+                        }
+                    }
+                    split = i
+                }
+            } else if count > 16 {
+                split = from + count / 2
+            }
+        }
+        if split == 0 {
+            t.nodes[node] = Node { low: whole.low, first: from.to_u32(), high: whole.high, count: count.to_u32() }
+        } else {
+            let first = t.nodes.len()
+            t.nodes[node] = Node { low: whole.low, first: first.to_u32(), high: whole.high, count: 0 }
+            t.nodes.push(t.nodes[node])
+            t.nodes.push(t.nodes[node])
+            work.push((first, from, split))
+            work.push((first + 1, split, to))
+        }
+    }
+    t
+}
+
+/// Distance at which a ray enters a box, or a huge number when it misses.
+@inline(always)
+pub fn Node.enter(n: Node, from: math.Vec3, over: math.Vec3, far: f32) -> f32 {
+    let ax = (n.low.x - from.x) * over.x
+    let bx = (n.high.x - from.x) * over.x
+    let ay = (n.low.y - from.y) * over.y
+    let by = (n.high.y - from.y) * over.y
+    let az = (n.low.z - from.z) * over.z
+    let bz = (n.high.z - from.z) * over.z
+    let near = more(more(less(ax, bx), less(ay, by)), more(less(az, bz), 0.0))
+    let end = less(less(more(ax, bx), more(ay, by)), less(more(az, bz), far))
+    if near <= end { near } else { 1e30 }
+}
+
+// `std.f32.min` also orders zeros and NaN, which costs a third of the whole run here.
+@inline(always)
+priv fn less(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+@inline(always)
+priv fn more(a: f32, b: f32) -> f32 { if a > b { a } else { b } }

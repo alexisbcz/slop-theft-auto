@@ -1,0 +1,518 @@
+namespace light
+
+// Light at the probes. Every number is kept apart for each source ("part"): two halves of the sky, each sun direction,
+// each group of lamps. The shaders add the parts up again with the brightness of the moment.
+
+/// For one probe and one part: red, green and blue, each as the average direction of the light times its brightness,
+/// and then the brightness itself.
+pub const TERMS: u64 = 12
+/// Rays from each probe: spread evenly, then aimed at the squares of the sphere that turned out bright, such as a far
+/// window, and for all later bounces.
+const EVEN_RAYS: u64 = 1536
+const AIMED_RAYS: u64 = 1536
+const LATER_RAYS: u64 = 400
+/// The sphere around a probe is folded onto this many squares a side.
+const SQUARES: u64 = 16
+const BOUNCES: u64 = 9
+/// Side of the little picture of distances around each probe.
+pub const SIGHT: u64 = 8
+/// The distances of one probe, and then how much of the rain it gets, 0 to 1.
+pub const SIGHT_ROW: u64 = SIGHT * SIGHT * 2 + 1
+pub const LAMP_SIGHT: u64 = 126
+
+pub struct Bake {
+    pub parts: u64
+    pub probes: Vec<f32>
+    /// Per probe, SIGHT x SIGHT times the distance and its square, then its rain.
+    pub sight: Vec<f32>
+}
+
+priv struct Bounce {
+    d: math.Vec3
+    normal: math.Vec3
+    color: math.Vec3
+    share: f32        // of the whole sphere
+    from: Corners
+}
+
+/// The eight probes around a point and how much each one counts there.
+pub struct Corners {
+    probe: [u32; 8]
+    share: [f32; 8]
+    known: bool
+}
+
+pub fn World.parts(w: World) -> u64 {
+    let groups: u64 = 0
+    for l in w.lights { groups = std.num.max(groups, l.group + 1) }
+    2 + w.suns.len() + groups
+}
+
+/// Evenly spread directions.
+pub fn direction(i: u64, count: u64) -> math.Vec3 {
+    let y = 1.0 - (i.to_f32() * 2.0 + 1.0) / count.to_f32()
+    let (s, c) = std.f32.sin_cos(std.f32.fract(i.to_f32() * 0.618034) * std.f32.TAU)
+    let r = std.f32.sqrt(std.f32.max(0.0, 1.0 - y * y))
+    math.Vec3.new(s * r, y, c * r)
+}
+
+/// The direction for a place on the unfolded eight-sided square, both in 0..1.
+pub fn unfold(u: f32, v: f32) -> math.Vec3 {
+    let (x, y) = (u * 2.0 - 1.0, v * 2.0 - 1.0)
+    let z = 1.0 - x.abs() - y.abs()
+    let t = std.f32.max(-z, 0.0)
+    math.Vec3.new(x - std.f32.copysign(t, x), y - std.f32.copysign(t, y), z).normalize_or_zero()
+}
+
+pub fn fold(d: math.Vec3) -> math.Vec2 {
+    let sum = d.x.abs() + d.y.abs() + d.z.abs()
+    let (x, y) = (d.x / sum, d.y / sum)
+    if d.z < 0.0 {
+        let fx = (1.0 - y.abs()) * std.f32.copysign(1.0, x)
+        y = (1.0 - x.abs()) * std.f32.copysign(1.0, y)
+        x = fx
+    }
+    math.Vec2 { x: x * 0.5 + 0.5, y: y * 0.5 + 0.5 }
+}
+
+priv fn add_light(mut parts: [f32], part: u64, c: math.Vec3) {
+    parts[part * 3] += c.x
+    parts[part * 3 + 1] += c.y
+    parts[part * 3 + 2] += c.z
+}
+
+/// What a ray sees that leaves the model: the two halves of the sky, or a street nobody modelled. Must agree with
+/// `sky_light` and `surroundings` in sky.wgsl.
+priv fn World.open_air(w: World, d: math.Vec3, mut parts: [f32]) {
+    if d.y >= w.skyline {
+        let deep = std.f32.pow(std.f32.max(d.y, 0.0), 0.45)
+        add_light(mut parts, 0, math.Vec3.splat(1.0 - deep))
+        add_light(mut parts, 1, math.Vec3.splat(deep))
+        return
+    }
+    let wall = math.Vec3.new(0.42, 0.38, 0.31).scale(std.f32.lerp(0.55, 1.0, std.f32.smoothstep(-0.2, 0.5, d.y)))
+    add_light(mut parts, 0, wall.scale(0.45))
+    add_light(mut parts, 1, wall.scale(0.45))
+    for i in 0..w.suns.len() { add_light(mut parts, 2 + i, wall.scale(0.22 * std.f32.max(w.suns[i].y, 0.0))) }
+}
+
+/// Sun and lamp light that a surface sends back.
+priv fn World.lit(w: World, at: math.Vec3, normal: math.Vec3, color: math.Vec3, mut parts: [f32]) {
+    let off = at.add(normal.scale(0.002))
+    for i in 0..w.suns.len() {
+        let facing = normal.dot(w.suns[i])
+        if facing <= 0.0 || !w.sunny(off, i) { continue }
+        add_light(mut parts, 2 + i, color.scale(facing))
+    }
+    for i in 0..w.lights.len() {
+        let l = w.lights[i]
+        let to = l.position.sub(at)
+        let far2 = to.length_sq()
+        if far2 >= l.reach * l.reach || far2 < 1e-6 { continue }
+        let far = std.f32.sqrt(far2)
+        let d = to.scale(1.0 / far)
+        let facing = normal.dot(d)
+        if facing <= 0.0 || !w.lamp_seen(off, i, LAMP_SIGHT) { continue }
+        add_light(mut parts, 2 + w.suns.len() + l.group, color.mul(l.color).scale(facing * lamp_fade(far2, l.reach)))
+    }
+}
+
+/// The same as in model.wgsl.
+priv fn lamp_fade(far2: f32, reach: f32) -> f32 {
+    let q = far2 / (reach * reach)
+    let fade = 1.0 - q * q
+    fade * fade / std.f32.max(far2, 0.01)
+}
+
+/// Follows a ray by way of up to three mirrors.
+pub fn World.look(w: World, start: math.Vec3, toward: math.Vec3) -> (math.Vec3, math.Vec3, math.Vec3, Option<Hit>) { w.follow(start, toward, w.see(start, toward)) }
+
+/// The same for a ray whose first hit is known already.
+priv fn World.follow(w: World, start: math.Vec3, toward: math.Vec3, first: Option<Hit>) -> (math.Vec3, math.Vec3, math.Vec3, Option<Hit>) {
+    let (from, d) = (start, toward)
+    let tint = math.Vec3.ONE
+    for turn in 0..3u64 {
+        let seen = if turn == 0 { first } else { w.see(from, d) }
+        let .Some(h) = seen else { return (from, d, tint, .None) }
+        if !h.mirror || h.behind { return (from, d, tint, .Some(h)) }
+        from = from.add(d.scale(h.far)).add(h.normal.scale(0.002))
+        d = d.sub(h.normal.scale(2.0 * d.dot(h.normal)))
+        tint = tint.mul(math.Vec3.new(0.80, 0.83, 0.80))
+    }
+    (from, d, math.Vec3.ZERO, .None)
+}
+
+pub fn World.bake(w: World) -> Bake needs { std.tasks.Tasks } {
+    let parts = w.parts()
+    let rays: Vec<math.Vec3> = [direction(i, EVEN_RAYS) for i in 0..EVEN_RAYS]
+    let squares = sphere_squares()
+    let (sight, first, wish) = w.look_everywhere(rays, squares, parts)
+    let none = Bounce { d: math.Vec3.ZERO, normal: math.Vec3.ZERO, color: math.Vec3.ZERO, share: 0.0, from: Corners { probe: [0; 8], share: [0.0; 8], known: false } }
+    let bounces: Vec<Bounce> = Vec.filled(w.probes * LATER_RAYS, none)
+    std.tasks.par_for_chunks_mut(mut bounces, LATER_RAYS) { p, mut out =>
+        let at = w.probe(p).0
+        if sight[p * SIGHT_ROW] > 0.0 {
+            // Bright squares, such as a far window with a sunny street behind it, get most of the rays.
+            let later = shared_out(wish[p * squares.len()..(p + 1) * squares.len()], squares)
+            for i in 0..later.len() {
+                let way = later[i].truncate()
+                let (from, d, tint, seen) = w.look(at, way)
+                if seen is .Some(h) && !h.behind {
+                    let place = from.add(d.scale(h.far))
+                    out[i] = Bounce { d: way, normal: h.normal, color: h.color.mul(tint), share: later[i].w, from: w.corners(place, h.normal, sight) }
+                }
+            }
+        }
+    }
+    let now = first.clone()
+    for _ in 0..BOUNCES {
+        let next = first.clone()
+        std.tasks.par_for_chunks_mut(mut next, parts * TERMS) { p, mut out =>
+            let sum: Vec<f32> = Vec.filled(parts * TERMS, 0.0f32)
+            for i in 0..LATER_RAYS {
+                let b = bounces[p * LATER_RAYS + i]
+                if !b.from.known { continue }
+                for k in 0..sum.len() { sum[k] = 0.0 }
+                blend(now, b.from, parts, mut sum)
+                for part in 0..parts {
+                    let base = part * TERMS
+                    let share = b.share
+                    let r = arriving(sum, base, b.normal) * b.color.x * share
+                    let g = arriving(sum, base + 4, b.normal) * b.color.y * share
+                    let e = arriving(sum, base + 8, b.normal) * b.color.z * share
+                    add_terms(mut out, base, b.d, r)
+                    add_terms(mut out, base + 4, b.d, g)
+                    add_terms(mut out, base + 8, b.d, e)
+                }
+            }
+        }
+        now = move next
+    }
+    Bake { parts, probes: move now, sight: move sight }
+}
+
+@inline
+priv fn add_terms(mut out: [f32], at: u64, d: math.Vec3, value: f32) {
+    out[at] += d.x * value
+    out[at + 1] += d.y * value
+    out[at + 2] += d.z * value
+    out[at + 3] += value
+}
+
+/// Adds up the eight probes around a point, all parts at once.
+pub fn blend(probes: [f32], from: Corners, parts: u64, mut sum: [f32]) {
+    let n = parts * TERMS
+    for c in 0..8u64 {
+        let share = from.share[c]
+        if share <= 0.0 { continue }
+        let row = probes[from.probe[c].to_u64() * n..from.probe[c].to_u64() * n + n]
+        for k in 0..n { sum[k] += row[k] * share }
+    }
+}
+
+/// Light on a surface that faces `n`, so that a white one sends back exactly this much.
+@inline
+pub fn arriving(terms: [f32], at: u64, n: math.Vec3) -> f32 {
+    std.f32.max(0.0, terms[at + 3] + 2.0 * (terms[at] * n.x + terms[at + 1] * n.y + terms[at + 2] * n.z))
+}
+
+/// Where a probe stands, and the longest distance worth knowing around it.
+pub fn World.probe(w: World, index: u64) -> (math.Vec3, f32) {
+    for v in w.volumes {
+        let count = v.size[0] * v.size[1] * v.size[2]
+        if index < v.first + count {
+            let i = index - v.first
+            let at = math.Vec3.new((i % v.size[0]).to_f32(), (i / v.size[0] % v.size[1]).to_f32(), (i / (v.size[0] * v.size[1])).to_f32())
+            return (v.low.add(at.mul(v.step)), v.step.length() * 1.5)
+        }
+    }
+    (math.Vec3.ZERO, 1.0)
+}
+
+/// Middle of each square, and its share of the sphere.
+priv fn sphere_squares() -> Vec<math.Vec4> {
+    let squares: Vec<math.Vec4> = []
+    let whole: f32 = 0.0
+    for i in 0..SQUARES * SQUARES {
+        let d = unfold(((i % SQUARES).to_f32() + 0.5) / SQUARES.to_f32(), ((i / SQUARES).to_f32() + 0.5) / SQUARES.to_f32())
+        let share: f32 = 0.0
+        for k in 0..64u64 { share += stretch(unfold(((i % SQUARES).to_f32() + ((k & 7).to_f32() + 0.5) / 8.0) / SQUARES.to_f32(), ((i / SQUARES).to_f32() + ((k >> 3).to_f32() + 0.5) / 8.0) / SQUARES.to_f32())) }
+        squares.push(d.extend(share))
+        whole += share
+    }
+    for i in 0..squares.len() { squares[i].w /= whole }
+    squares
+}
+
+/// Directions for the later bounces, each with its share of the sphere: one for every square, more for bright ones.
+priv fn shared_out(wish: [f32], squares: [math.Vec4]) -> Vec<math.Vec4> {
+    let out: Vec<math.Vec4> = Vec.with_capacity(LATER_RAYS)
+    let spare = (LATER_RAYS - squares.len()).to_f32()
+    for s in 0..squares.len() {
+        let count = 1 + (wish[s] * spare).to_u64()
+        let start = out.len()
+        let sum: f32 = 0.0
+        for i in 0..count {
+            if out.len() >= LATER_RAYS { break }
+            let u = ((s % SQUARES).to_f32() + std.f32.fract(0.5 + i.to_f32() * 0.7548777)) / SQUARES.to_f32()
+            let v = ((s / SQUARES).to_f32() + std.f32.fract(0.5 + i.to_f32() * 0.5698403)) / SQUARES.to_f32()
+            let d = unfold(u, v)
+            out.push(d.extend(stretch(d)))
+            sum += stretch(d)
+        }
+        for k in start..out.len() { out[k].w *= squares[s].w / sum }
+    }
+    out
+}
+
+/// Distances around each probe, and the light that reaches it straight from a source or after one bounce.
+/// Last come the squares worth a closer look, for each probe.
+priv fn World.look_everywhere(w: World, rays: [math.Vec3], squares: [math.Vec4], parts: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) needs { std.tasks.Tasks } {
+    let light = SIGHT_ROW + parts * TERMS
+    let row = light + squares.len()
+    let both: Vec<f32> = Vec.filled(w.probes * row, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut both, row) { p, mut out => w.look_around(p, rays, squares, mut out) }
+    let sight: Vec<f32> = Vec.with_capacity(w.probes * SIGHT_ROW)
+    let first: Vec<f32> = Vec.with_capacity(w.probes * parts * TERMS)
+    let wish: Vec<f32> = Vec.with_capacity(w.probes * squares.len())
+    for p in 0..w.probes {
+        for k in 0..SIGHT_ROW { sight.push(both[p * row + k]) }
+        for k in SIGHT_ROW..light { first.push(both[p * row + k]) }
+        for k in light..row { wish.push(both[p * row + k]) }
+    }
+    (move sight, move first, move wish)
+}
+
+/// How much of the sphere a small patch of the folded square covers there.
+@inline
+pub fn stretch(d: math.Vec3) -> f32 {
+    let m = d.x.abs() + d.y.abs() + d.z.abs()
+    m * m * m
+}
+
+/// `out` gets the row of distances and then the light, or stays zero for a probe that stands inside something.
+priv fn World.look_around(w: World, p: u64, rays: [math.Vec3], squares: [math.Vec4], mut out: [f32]) {
+    let (at, longest) = w.probe(p)
+    let parts = (out.len() - SIGHT_ROW - squares.len()) / TERMS
+    let n = parts * 3
+    let weights: [f32; 64] = [0.0; 64]
+    let inside: u64 = 0
+    let (rain, dry): (f32, f32) = (0.0, 0.0)
+    let ways: Vec<math.Vec3> = [unfold(((i % SIGHT).to_f32() + 0.5) / SIGHT.to_f32(), ((i / SIGHT).to_f32() + 0.5) / SIGHT.to_f32()) for i in 0..SIGHT * SIGHT]
+    let light: Vec<f32> = Vec.filled(squares.len() * n, 0.0f32)
+    let count: Vec<f32> = Vec.filled(squares.len(), 0.0f32)
+    let seen: Vec<f32> = Vec.filled(n, 0.0f32)
+    for d in rays {
+        let met = w.see(at, d)
+        let far = longest
+        if met is .Some(h) {
+            if h.behind { inside += 1 }
+            far = std.f32.min(far, h.far)
+        }
+        // Rain falls steeply; a roof ten metres up keeps nothing dry.
+        if d.y > 0.4 {
+            if met is .Some(h) && h.far < 10.0 { dry += d.y } else { rain += d.y }
+        }
+        for i in 0..SIGHT * SIGHT {
+            let near = d.dot(ways[i])
+            if near < 0.86 { continue }
+            let near2 = near * near
+            let near4 = near2 * near2
+            let near8 = near4 * near4
+            let near16 = near8 * near8
+            let share = near16 * near16 * near16
+            weights[i] += share
+            out[i * 2] += far * share
+            out[i * 2 + 1] += far * far * share
+        }
+        for k in 0..n { seen[k] = 0.0 }
+        w.first_light(at, d, met, mut seen)
+        let s = square_of(d)
+        count[s] += 1.0
+        for k in 0..n { light[s * n + k] += seen[k] }
+    }
+    if inside * 4 > rays.len() {
+        for i in 0..SIGHT_ROW { out[i] = 0.0 }
+        out[SIGHT_ROW - 1] = 1.0
+        return
+    }
+    out[SIGHT_ROW - 1] = rain / std.f32.max(rain + dry, 1e-6)
+    for i in 0..SIGHT * SIGHT {
+        let share = 1.0 / std.f32.max(weights[i], 1e-6)
+        out[i * 2] *= share
+        out[i * 2 + 1] *= share
+    }
+
+    // Every part counts the same here, so that lamps get rays as well as the sun.
+    let total: Vec<f32> = Vec.filled(parts, 0.0f32)
+    for s in 0..squares.len() {
+        for part in 0..parts { total[part] += light[s * n + part * 3 + 1] }
+    }
+    let wish: Vec<f32> = Vec.filled(squares.len(), 0.0f32)
+    let sum: f32 = 0.0
+    for s in 0..squares.len() {
+        for part in 0..parts {
+            if total[part] > 0.0 { wish[s] += light[s * n + part * 3 + 1] / total[part] }
+        }
+    }
+    // Six rays may all miss the edge of a window, so the squares around a bright one get rays too.
+    let spread = wish.clone()
+    for s in 0..squares.len() {
+        for step in [-1i64, 1i64] {
+            let (x, y) = ((s % SQUARES).to_i64(), (s / SQUARES).to_i64())
+            let side = SQUARES.to_i64()
+            if x + step >= 0 && x + step < side { spread[s] = std.f32.max(spread[s], 0.4 * wish[(y * side + x + step).to_u64()]) }
+            if y + step >= 0 && y + step < side { spread[s] = std.f32.max(spread[s], 0.4 * wish[((y + step) * side + x).to_u64()]) }
+        }
+        sum += spread[s]
+    }
+    wish = move spread
+    for s in 0..squares.len() { out[SIGHT_ROW + parts * TERMS + s] = wish[s] / std.f32.max(sum, 1e-9) }
+    for s in 0..squares.len() {
+        let more = std.f32.min(wish[s] / std.f32.max(sum, 1e-9) * AIMED_RAYS.to_f32(), 200.0).to_u64()
+        if more < 4 { continue }
+        for i in 0..more {
+            let u = ((s % SQUARES).to_f32() + std.f32.fract(0.5 + i.to_f32() * 0.7548777)) / SQUARES.to_f32()
+            let v = ((s / SQUARES).to_f32() + std.f32.fract(0.5 + i.to_f32() * 0.5698403)) / SQUARES.to_f32()
+            let d = unfold(u, v)
+            for k in 0..n { seen[k] = 0.0 }
+            w.first_light(at, d, w.see(at, d), mut seen)
+            let share = stretch(d) / (squares[s].w * squares.len().to_f32() * std.f32.PI)
+            count[s] += share
+            for k in 0..n { light[s * n + k] += seen[k] * share }
+        }
+    }
+    for s in 0..squares.len() {
+        if count[s] <= 0.0 { continue }
+        let share = squares[s].w / count[s]
+        for part in 0..parts {
+            for c in 0..3u64 {
+                let value = light[s * n + part * 3 + c]
+                if value > 0.0 { add_terms(mut out, SIGHT_ROW + part * TERMS + c * 4, squares[s].truncate(), value * share) }
+            }
+        }
+    }
+}
+
+priv fn square_of(d: math.Vec3) -> u64 {
+    let uv = fold(d)
+    std.num.min((uv.y * SQUARES.to_f32()).to_u64(), SQUARES - 1) * SQUARES + std.num.min((uv.x * SQUARES.to_f32()).to_u64(), SQUARES - 1)
+}
+
+/// What a ray sees of the sources themselves and of surfaces that they light. Where no probe can tell the rest, a guess.
+priv fn World.first_light(w: World, start: math.Vec3, ray: math.Vec3, first: Option<Hit>, mut seen: [f32]) {
+    let (from, d, tint, met) = w.follow(start, ray, first)
+    let parts = seen.len() / 3
+    if met is .Some(h) {
+        if !h.behind {
+            let place = from.add(d.scale(h.far))
+            w.lit(place, h.normal, h.color, mut seen)
+            if !w.covers(place) {
+                let up = h.normal.y * 0.5 + 0.5
+                add_light(mut seen, 0, h.color.scale(0.12 + 0.3 * up))
+                add_light(mut seen, 1, h.color.scale(0.12 + 0.3 * up))
+            }
+        }
+    } else {
+        w.open_air(d, mut seen)
+    }
+    for part in 0..parts {
+        seen[part * 3] *= tint.x
+        seen[part * 3 + 1] *= tint.y
+        seen[part * 3 + 2] *= tint.z
+    }
+}
+
+/// Whether some probes stand around a point.
+priv fn World.covers(w: World, at: math.Vec3) -> bool {
+    for v in w.volumes {
+        let g = at.sub(v.low).div(v.step)
+        if g.x > -0.6 && g.y > -0.6 && g.z > -0.6 && g.x < v.size[0].to_f32() - 0.4 && g.y < v.size[1].to_f32() - 0.4 && g.z < v.size[2].to_f32() - 0.4 { return true }
+    }
+    false
+}
+
+/// The same choice of probes as `probe_light` in baked.wgsl.
+pub fn World.corners(w: World, at: math.Vec3, normal: math.Vec3, sight: [f32]) -> Corners {
+    let out = Corners { probe: [0; 8], share: [0.0; 8], known: false }
+    for v in w.volumes {
+        let local = at.sub(v.low)
+        let g = math.Vec3.new(local.x / v.step.x, local.y / v.step.y, local.z / v.step.z)
+        // Walls stand a little outside the box, and still belong to it.
+        if g.x < -0.6 || g.y < -0.6 || g.z < -0.6 || g.x > v.size[0].to_f32() - 0.4 || g.y > v.size[1].to_f32() - 0.4 || g.z > v.size[2].to_f32() - 0.4 { continue }
+        let c: [u64; 3] = [0; 3]
+        let f: [f32; 3] = [0.0; 3]
+        for a in 0..3u64 {
+            let x = std.f32.clamp(axis_of(g, a), 0.0, (v.size[a] - 1).to_f32())
+            c[a] = std.num.min(x.to_u64(), v.size[a] - 2)
+            f[a] = x - c[a].to_f32()
+        }
+        let eye = at.add(normal.scale(0.25 * std.f32.min(v.step.x, std.f32.min(v.step.y, v.step.z))))
+        let sum: f32 = 0.0
+        for i in 0..8u64 {
+            let (ox, oy, oz) = (i & 1, i >> 1 & 1, i >> 2 & 1)
+            let index = v.first + (c[0] + ox) + v.size[0] * ((c[1] + oy) + v.size[1] * (c[2] + oz))
+            let stand = v.low.add(math.Vec3.new((c[0] + ox).to_f32() * v.step.x, (c[1] + oy).to_f32() * v.step.y, (c[2] + oz).to_f32() * v.step.z))
+            let slack = 0.3 * std.f32.min(v.step.x, std.f32.min(v.step.y, v.step.z))
+            let share = (if ox == 1 { f[0] } else { 1.0 - f[0] }) * (if oy == 1 { f[1] } else { 1.0 - f[1] }) * (if oz == 1 { f[2] } else { 1.0 - f[2] })
+            let toward = stand.sub(at).normalize_or_zero()
+            let wrap = toward.dot(normal) * 0.5 + 0.5
+            share = std.f32.max(share, 0.001) * (wrap * wrap + 0.05) * sees(sight, index, eye.sub(stand), slack)
+            out.probe[i] = index.to_u32()
+            out.share[i] = share
+            sum += share
+        }
+        if sum > 1e-6 {
+            for i in 0..8u64 { out.share[i] /= sum }
+            out.known = true
+            return out
+        }
+    }
+    out
+}
+
+/// How likely a probe sees the end of `to`, from the distances around it.
+priv fn sees(sight: [f32], probe: u64, to: math.Vec3, slack: f32) -> f32 {
+    let far = to.length()
+    let base = probe * SIGHT_ROW
+    if sight[base] <= 0.0 { return 0.0 }
+    let uv = fold(to.scale(1.0 / std.f32.max(far, 1e-6)))
+    let x = std.num.min((uv.x * SIGHT.to_f32()).to_u64(), SIGHT - 1)
+    let y = std.num.min((uv.y * SIGHT.to_f32()).to_u64(), SIGHT - 1)
+    let at = base + (y * SIGHT + x) * 2
+    let mean = sight[at]
+    if far <= mean + slack { return 1.0 }
+    let spread = std.f32.max(sight[at + 1] - mean * mean, 0.0004)
+    let past = far - mean - slack
+    let chance = spread / (spread + past * past)
+    chance * chance * chance
+}
+
+/// All light coming along one ray, bounces included: what a mirror-like surface would show.
+pub fn World.picture(w: World, b: Bake, at: math.Vec3, ray: math.Vec3, mut seen: [f32]) {
+    let (from, d, tint, met) = w.look(at, ray)
+    if met is .Some(h) {
+        if h.behind { return }
+        let place = from.add(d.scale(h.far))
+        w.lit(place, h.normal, h.color, mut seen)
+        let around = w.corners(place, h.normal, b.sight)
+        if around.known {
+            let sum: Vec<f32> = Vec.filled(b.parts * TERMS, 0.0f32)
+            blend(b.probes, around, b.parts, mut sum)
+            for part in 0..b.parts {
+                let base = part * TERMS
+                add_light(mut seen, part, h.color.mul(math.Vec3.new(arriving(sum, base, h.normal), arriving(sum, base + 4, h.normal), arriving(sum, base + 8, h.normal))))
+            }
+        } else {
+            add_light(mut seen, 0, h.color.scale(0.25))
+            add_light(mut seen, 1, h.color.scale(0.25))
+        }
+    } else {
+        w.open_air(d, mut seen)
+    }
+    for part in 0..b.parts {
+        seen[part * 3] *= tint.x
+        seen[part * 3 + 1] *= tint.y
+        seen[part * 3 + 2] *= tint.z
+    }
+}

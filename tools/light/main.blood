@@ -1,0 +1,207 @@
+namespace light
+
+// light INPUT OUTPUT
+//
+// The output is one file that both hosts load as it is: a header of 8 words (magic, version, width, height and layers of
+// the light picture, width and height of the sight picture, bytes of the description), the description for the shaders,
+// the layers of the light picture in 16-bit floats, and the sight picture in pairs of 16-bit floats.
+
+const FILE_MAGIC: u32 = 0x4554_494c
+const FILE_VERSION: u32 = 1
+const WIDTH: u64 = 2048
+const MAX_SUNS: u64 = 16
+const MAX_VOLUMES: u64 = 64
+const MAX_ROOMS: u64 = 64
+
+/// Pictures of a room at five sharpnesses, next to each other. Each has a rim one texel wide.
+const SHARP: [u64; 5] = [128, 64, 32, 16, 8]
+const ROOM_WIDTH: u64 = 258
+const ROOM_HEIGHT: u64 = 130
+
+priv fn half(x: f32) -> u16 { std.f16.to_bits(std.f32.to_f16(std.f32.clamp(x, -60000.0, 60000.0))) }
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 2 { fail std.Malformed { at: 0 } }
+        let started = std.perf.now_ns()
+        let r = Reader { bytes: std.sys.Fs.read(args[0])?, at: 0 }
+        let w = World.read(mut r)?
+        if w.suns.len() > MAX_SUNS || w.volumes.len() > MAX_VOLUMES || w.rooms.len() > MAX_ROOMS || w.volumes.is_empty() { fail std.Malformed { at: r.at } }
+        let read = std.perf.now_ns()
+        w.prepare(LAMP_SIGHT)
+        let b = w.bake()
+        let baked = std.perf.now_ns()
+        let out = w.write(b)
+        std.sys.Fs.write_atomic(args[1], out.view_of())?
+        let done = std.perf.now_ns()
+        std.sys.Stdio.eprintln("light: ${w.probes} probes, ${b.parts} parts; read ${(read - started) / 1000000} ms, light ${(baked - read) / 1000000} ms, pictures ${(done - baked) / 1000000} ms")
+    }
+}
+
+priv fn World.write(w: World, b: Bake) -> std.bytes.Bytes needs { std.tasks.Tasks } {
+    let probe_row = WIDTH / 4
+    let probe_rows = (w.probes + probe_row - 1) / probe_row
+    let rooms_from = 1 + probe_rows
+    let room_row = WIDTH / ROOM_WIDTH
+    let height = rooms_from + (w.rooms.len() + room_row - 1) / room_row * ROOM_HEIGHT
+    let light: Vec<u16> = Vec.filled(WIDTH * height * b.parts * 4, 0u16)
+    for p in 0..w.probes {
+        let (x, y) = (p % probe_row * 4, 1 + p / probe_row)
+        for part in 0..b.parts {
+            for k in 0..TERMS { light[((part * height + y) * WIDTH + x) * 4 + k] = half(b.probes[(p * b.parts + part) * TERMS + k]) }
+        }
+        light[(y * WIDTH + x + 3) * 4] = half(b.sight[p * SIGHT_ROW + SIGHT_ROW - 1])
+    }
+    for i in 0..w.rooms.len() {
+        let corner = (i % room_row * ROOM_WIDTH, rooms_from + i / room_row * ROOM_HEIGHT)
+        let sharp = w.photograph(b, w.stand(i))
+        let x = corner.0
+        let picture = sharp.clone()
+        for level in 0..5u64 {
+            let side = SHARP[level]
+            if level > 0 { picture = blur(sharp, b.parts, level) }
+            for ty in 0..side + 2 {
+                for tx in 0..side + 2 {
+                    let (sx, sy) = inside(tx, ty, side)
+                    for part in 0..b.parts {
+                        for c in 0..3u64 {
+                            light[((part * height + corner.1 + ty) * WIDTH + x + tx) * 4 + c] = half(picture[((sy * side + sx) * b.parts + part) * 3 + c])
+                        }
+                    }
+                }
+            }
+            x += side + 2
+        }
+    }
+
+    let tile = SIGHT + 2
+    let sight_row = WIDTH / tile
+    let lamps_from = (w.probes + sight_row - 1) / sight_row * tile
+    let lamp_tile = LAMP_SIGHT + 2
+    let lamp_row = WIDTH / lamp_tile
+    let sight_height = std.num.max(1, lamps_from + (w.lights.len() + lamp_row - 1) / lamp_row * lamp_tile)
+    let sight: Vec<u16> = Vec.filled(WIDTH * sight_height * 2, 0u16)
+    for p in 0..w.probes {
+        for ty in 0..tile {
+            for tx in 0..tile {
+                let (sx, sy) = inside(tx, ty, SIGHT)
+                let to = ((p / sight_row * tile + ty) * WIDTH + p % sight_row * tile + tx) * 2
+                let from = p * SIGHT_ROW + (sy * SIGHT + sx) * 2
+                sight[to] = half(b.sight[from])
+                sight[to + 1] = half(b.sight[from + 1])
+            }
+        }
+    }
+    for i in 0..w.lights.len() {
+        for ty in 0..lamp_tile {
+            for tx in 0..lamp_tile {
+                let (sx, sy) = inside(tx, ty, LAMP_SIGHT)
+                sight[((lamps_from + i / lamp_row * lamp_tile + ty) * WIDTH + i % lamp_row * lamp_tile + tx) * 2] = half(w.lamp_far[i][sy * LAMP_SIGHT + sx])
+            }
+        }
+    }
+
+    let about = std.bytes.Bytes.new()
+    for n in [w.volumes.len(), w.rooms.len(), w.suns.len(), b.parts, rooms_from, lamps_from, 0u64, 0u64] { about.push_u32_le(n.to_u32()) }
+    for i in 0..MAX_SUNS { put_row(mut about, if i < w.suns.len() { w.suns[i] } else { math.Vec3.ZERO }, 0) }
+    for i in 0..MAX_VOLUMES {
+        let v = if i < w.volumes.len() { w.volumes[i] } else { Volume { low: math.Vec3.ZERO, step: math.Vec3.ONE, size: [0; 3], first: 0 } }
+        put_row(mut about, v.low, v.first.to_u32())
+        put_row(mut about, v.step, 0)
+        for a in 0..3u64 { about.push_u32_le(v.size[a].to_u32()) }
+        about.push_u32_le(0)
+    }
+    for i in 0..MAX_ROOMS {
+        let room = if i < w.rooms.len() { w.rooms[i] } else { Box3 { low: math.Vec3.ZERO, high: math.Vec3.ZERO } }
+        put_row(mut about, room.low, 0)
+        put_row(mut about, room.high, 0)
+        put_row(mut about, if i < w.rooms.len() { w.stand(i) } else { math.Vec3.ZERO }, 0)
+    }
+
+    let out = std.bytes.Bytes.with_capacity(32 + about.len() + light.len() * 2 + sight.len() * 2)
+    for n in [FILE_MAGIC, FILE_VERSION, WIDTH.to_u32(), height.to_u32(), b.parts.to_u32(), WIDTH.to_u32(), sight_height.to_u32(), about.len().to_u32()] { out.push_u32_le(n) }
+    out.push_bytes(about.view_of())
+    for h in light { out.push_u16_le(h) }
+    for h in sight { out.push_u16_le(h) }
+    out
+}
+
+priv fn put_row(mut out: std.bytes.Bytes, v: math.Vec3, last: u32) {
+    for x in [v.x, v.y, v.z] { out.push_u32_le(x.to_bits()) }
+    out.push_u32_le(last)
+}
+
+/// Where the picture of a room is taken: its middle, at the height of the eyes.
+priv fn World.stand(w: World, i: u64) -> math.Vec3 {
+    let room = w.rooms[i]
+    let m = room.middle()
+    math.Vec3.new(m.x, std.f32.min(room.low.y + 1.5, m.y), m.z)
+}
+
+/// The texel whose value a tile shows at `x`, `y`: the rim repeats what lies across the folded edge.
+priv fn inside(x: u64, y: u64, side: u64) -> (u64, u64) {
+    let (sx, sy) = (x, y)
+    let last = side + 1
+    let corner = (x == 0 || x == last) && (y == 0 || y == last)
+    if corner {
+        sx = if x == 0 { side } else { 1 }
+        sy = if y == 0 { side } else { 1 }
+    } else if x == 0 || x == last {
+        sx = if x == 0 { 1 } else { side }
+        sy = last - y
+    } else if y == 0 || y == last {
+        sx = last - x
+        sy = if y == 0 { 1 } else { side }
+    }
+    (sx - 1, sy - 1)
+}
+
+priv fn World.photograph(w: World, b: Bake, at: math.Vec3) -> Vec<f32> needs { std.tasks.Tasks } {
+    let side = SHARP[0]
+    let out: Vec<f32> = Vec.filled(side * side * b.parts * 3, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut out, side * b.parts * 3) { y, mut row =>
+        for x in 0..side {
+            for k in 0..4u64 {
+                let u = (x.to_f32() + 0.25 + 0.5 * (k & 1).to_f32()) / side.to_f32()
+                let v = (y.to_f32() + 0.25 + 0.5 * (k >> 1).to_f32()) / side.to_f32()
+                let seen: Vec<f32> = Vec.filled(b.parts * 3, 0.0f32)
+                w.picture(b, at, unfold(u, v), mut seen)
+                for i in 0..seen.len() { row[x * b.parts * 3 + i] += seen[i] * 0.25 }
+            }
+        }
+    }
+    out
+}
+
+/// What a surface of roughness `level` / 4 reflects.
+priv fn blur(sharp: [f32], parts: u64, level: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let from = SHARP[0]
+    let side = SHARP[level]
+    let rough = level.to_f32() / 4.0
+    let a2 = rough * rough * rough * rough
+    let out: Vec<f32> = Vec.filled(side * side * parts * 3, 0.0f32)
+    let ways: Vec<math.Vec3> = [unfold(((i % from).to_f32() + 0.5) / from.to_f32(), ((i / from).to_f32() + 0.5) / from.to_f32()) for i in 0..from * from]
+    std.tasks.par_for_chunks_mut(mut out, side * parts * 3) { y, mut row =>
+        for x in 0..side {
+            let n = unfold((x.to_f32() + 0.5) / side.to_f32(), (y.to_f32() + 0.5) / side.to_f32())
+            let total: f32 = 0.0
+            let base = x * parts * 3
+            for i in 0..ways.len() {
+                let near = ways[i].dot(n)
+                if near <= 0.0 { continue }
+                // Half of the angle between the two is the tilt of the little facet that joins them.
+                let nh2 = (near + 1.0) * 0.5
+                let q = nh2 * (a2 - 1.0) + 1.0
+                // Texels of the folded square cover less of the sphere near its corners.
+                let m = ways[i].x.abs() + ways[i].y.abs() + ways[i].z.abs()
+                let share = a2 / (q * q) * near * m * m * m
+                if share < 0.0005 { continue }
+                total += share
+                for k in 0..parts * 3 { row[base + k] += sharp[i * parts * 3 + k] * share }
+            }
+            for k in 0..parts * 3 { row[base + k] /= std.f32.max(total, 1e-6) }
+        }
+    }
+    out
+}

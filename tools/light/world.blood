@@ -1,0 +1,433 @@
+namespace light
+
+// What rays can hit: parts with their own trees, and a tree over the copies that stand in the world.
+
+@derive(Copy)
+priv struct Triangle {
+    a: math.Vec3
+    ab: math.Vec3
+    ac: math.Vec3
+    color: math.Vec3
+}
+
+/// Some triangles of the model and where they stand inside a shape.
+@derive(Copy)
+priv struct Piece {
+    first: u64
+    count: u64
+    position: math.Vec3
+    rotation: math.Quat
+    tint: math.Vec3
+}
+
+/// Seen from the sun: the height of the first thing in each square.
+pub struct Shade {
+    across: math.Vec3
+    down: math.Vec3
+    left: f32
+    top: f32
+    square: f32
+    wide: u64
+    tall: u64
+    high: Vec<f32>
+}
+
+priv struct Shape {
+    nodes: Vec<Node>
+    triangles: Vec<Triangle>
+}
+
+@derive(Copy)
+priv struct Copy {
+    shape: u64
+    position: math.Vec3
+    rotation: math.Quat
+    tint: math.Vec3
+    mirror: bool
+}
+
+@derive(Copy)
+pub struct Hit {
+    pub far: f32
+    pub normal: math.Vec3
+    pub color: math.Vec3
+    pub mirror: bool
+    /// Seen from behind, which means that the ray started inside something.
+    pub behind: bool
+}
+
+@derive(Copy)
+pub struct Light {
+    pub position: math.Vec3
+    pub reach: f32
+    pub color: math.Vec3
+    pub size: f32
+    pub group: u64
+}
+
+@derive(Copy)
+pub struct Volume {
+    pub low: math.Vec3
+    pub step: math.Vec3
+    pub size: [u64; 3]
+    pub first: u64
+}
+
+pub struct World {
+    shapes: Vec<Shape>
+    copies: Vec<Copy>
+    nodes: Vec<Node>
+    order: Vec<u32>
+    /// For each sun, how high along its direction the first thing stands.
+    pub shade: Vec<Shade>
+    /// For each lamp, distances all around it.
+    pub lamp_far: Vec<Vec<f32>>
+    /// Colour of each material, and whether it is worth hitting.
+    paints: Vec<math.Vec4>
+    pub suns: Vec<math.Vec3>
+    pub lights: Vec<Light>
+    pub volumes: Vec<Volume>
+    pub rooms: Vec<Box3>
+    pub skyline: f32
+    pub probes: u64
+}
+
+/// Reads numbers one after another.
+pub struct Reader {
+    pub bytes: Vec<u8>
+    pub at: u64
+}
+
+pub fn Reader.word_at(r: Reader, at: u64) -> u32 {
+    r.bytes[at].to_u32() | (r.bytes[at + 1].to_u32() << 8) | (r.bytes[at + 2].to_u32() << 16) | (r.bytes[at + 3].to_u32() << 24)
+}
+
+pub fn Reader.word(mut r: Reader) -> u32 {
+    let w = r.word_at(r.at)
+    r.at += 4
+    w
+}
+
+pub fn Reader.number(mut r: Reader) -> f32 { std.f32.from_bits(r.word()) }
+
+/// Three numbers and one that is skipped.
+pub fn Reader.row(mut r: Reader) -> math.Vec3 {
+    let v = math.Vec3.new(r.number(), r.number(), r.number())
+    r.at += 4
+    v
+}
+
+pub const PAINTS: u64 = 64
+pub const MODEL_MAGIC: u32 = 0x4c44_4f4d
+pub const LIGHT_MAGIC: u32 = 0x5448_474c
+
+/// The input: 64 material colours (the fourth number is 0 for things light passes through), the model as the hosts get
+/// it, and the request from `stage.Lighting.encode`.
+pub fn World.read(mut r: Reader) -> World needs { std.tasks.Tasks } fails { std.Malformed } {
+    let paints: Vec<math.Vec4> = []
+    for _ in 0..PAINTS { paints.push(math.Vec4.new(r.number(), r.number(), r.number(), r.number())) }
+    if r.word() != MODEL_MAGIC { fail std.Malformed { at: r.at } }
+    let vertex_count = r.word().to_u64()
+    let index_count = r.word().to_u64()
+    r.at += 4
+    let vertices = r.at
+    let indices = vertices + vertex_count * 32
+    r.at = indices + index_count * 4
+    if r.word() != LIGHT_MAGIC { fail std.Malformed { at: r.at } }
+    let copy_count = r.word()
+    let sun_count = r.word()
+    let light_count = r.word()
+    let volume_count = r.word()
+    let room_count = r.word()
+    let w = World { shapes: [], copies: [], nodes: [], order: [], paints: move paints, suns: [], shade: [], lamp_far: [], lights: [], volumes: [], rooms: [], skyline: r.number(), probes: 0 }
+    r.at += 4
+    let ranges: Vec<(u64, u64)> = []
+    for _ in 0..copy_count {
+        let position = r.row()
+        let rotation = math.Quat.from_xyzw(r.number(), r.number(), r.number(), r.number())
+        let tint = r.row()
+        let (first, count, layer) = (r.word().to_u64(), r.word().to_u64(), r.word())
+        r.at += 4
+        // Window glass takes so little light that rays go straight through.
+        if layer == 1 { continue }
+        let shape: u64 = ranges.len()
+        for i in 0..ranges.len() {
+            if ranges[i].0 == first && ranges[i].1 == count { shape = i }
+        }
+        if shape == ranges.len() { ranges.push((first, count)) }
+        w.copies.push(Copy { shape, position, rotation, tint, mirror: layer == 2 })
+    }
+    // Whatever stands only once goes into one shape: one deep tree is quicker than many that overlap.
+    let uses: Vec<u64> = Vec.filled(ranges.len(), 0u64)
+    for c in w.copies { uses[c.shape] += 1 }
+    let jobs: Vec<Vec<Piece>> = [[]]
+    let kept: Vec<Copy> = []
+    let place: Vec<u64> = Vec.filled(ranges.len(), 0u64)
+    for c in w.copies {
+        let range = ranges[c.shape]
+        if uses[c.shape] == 1 && !c.mirror {
+            jobs[0].push(Piece { first: range.0, count: range.1, position: c.position, rotation: c.rotation, tint: c.tint })
+            continue
+        }
+        if place[c.shape] == 0 {
+            place[c.shape] = jobs.len()
+            jobs.push([Piece { first: range.0, count: range.1, position: math.Vec3.ZERO, rotation: math.Quat.IDENTITY, tint: math.Vec3.ONE }])
+        }
+        kept.push(Copy { shape: place[c.shape], ..c })
+    }
+    kept.push(Copy { shape: 0, position: math.Vec3.ZERO, rotation: math.Quat.IDENTITY, tint: math.Vec3.ONE, mirror: false })
+    w.copies = move kept
+    w.shapes = std.tasks.par_map_dynamic(jobs, 1) { job => read_shape(r, vertices, indices, job, w.paints) }
+    let boxes: Vec<Box3> = []
+    for c in w.copies {
+        let root = w.shapes[c.shape].nodes[0]
+        let b = NOTHING
+        if root.low.x <= root.high.x {
+            for i in 0..8u64 {
+                let p = math.Vec3.new(if i & 1 == 0 { root.low.x } else { root.high.x }, if i & 2 == 0 { root.low.y } else { root.high.y }, if i & 4 == 0 { root.low.z } else { root.high.z })
+                b = b.with(c.position.add(c.rotation.mul_vec3(p)))
+            }
+        } else {
+            b = Box3 { low: c.position, high: c.position }
+        }
+        boxes.push(b)
+    }
+    let tree = Tree.over(boxes, 1)
+    w.nodes = tree.nodes.clone()
+    w.order = tree.order.clone()
+
+    for _ in 0..sun_count { w.suns.push(r.row()) }
+    for _ in 0..light_count {
+        let position = math.Vec3.new(r.number(), r.number(), r.number())
+        let reach = r.number()
+        let color = math.Vec3.new(r.number(), r.number(), r.number())
+        let size = r.number()
+        r.at += 4
+        w.lights.push(Light { position, reach, color, size, group: r.word().to_u64() })
+        r.at += 8
+    }
+    for _ in 0..volume_count {
+        let (low, high, wish) = (r.row(), r.row(), r.row())
+        let size: [u64; 3] = [0; 3]
+        let step = math.Vec3.ZERO
+        // The probes fill the box exactly, so the step gives way a little.
+        let long = high.sub(low)
+        for a in 0..3u64 { size[a] = std.f32.ceil(axis_of(long, a) / axis_of(wish, a) - 0.05).to_u64() + 1 }
+        step = math.Vec3.new(long.x / (size[0] - 1).to_f32(), long.y / (size[1] - 1).to_f32(), long.z / (size[2] - 1).to_f32())
+        w.volumes.push(Volume { low, step, size, first: w.probes })
+        w.probes += size[0] * size[1] * size[2]
+    }
+    for _ in 0..room_count { w.rooms.push(Box3 { low: r.row(), high: r.row() }) }
+    w
+}
+
+priv fn read_shape(r: Reader, vertices: u64, indices: u64, pieces: [Piece], paints: [math.Vec4]) -> Shape {
+    let triangles: Vec<Triangle> = []
+    let boxes: Vec<Box3> = []
+    for p in pieces {
+    let first = p.first
+    let i: u64 = 0
+    while i + 2 < p.count {
+        let (va, vb, vc) = (corner_at(r, vertices, indices, first + i), corner_at(r, vertices, indices, first + i + 1), corner_at(r, vertices, indices, first + i + 2))
+        i += 3
+        let paint = r.word_at(va + 24) & 255
+        if paint.to_u64() < PAINTS && paints[paint.to_u64()].w == 0.0 { continue }
+        let a = p.position.add(p.rotation.mul_vec3(point_at(r, va)))
+        let b = p.position.add(p.rotation.mul_vec3(point_at(r, vb)))
+        let c = p.position.add(p.rotation.mul_vec3(point_at(r, vc)))
+        triangles.push(Triangle { a, ab: b.sub(a), ac: c.sub(a), color: paints[paint.to_u64() % PAINTS].truncate().mul(p.tint) })
+        boxes.push(NOTHING.with(a).with(b).with(c))
+    }
+    }
+    let tree = Tree.over(boxes, 4)
+    Shape { nodes: tree.nodes.clone(), triangles: [triangles[i.to_u64()] for i in tree.order] }
+}
+
+priv fn corner_at(r: Reader, vertices: u64, indices: u64, i: u64) -> u64 { vertices + r.word_at(indices + i * 4).to_u64() * 32 }
+
+priv fn point_at(r: Reader, at: u64) -> math.Vec3 {
+    math.Vec3.new(std.f32.from_bits(r.word_at(at)), std.f32.from_bits(r.word_at(at + 4)), std.f32.from_bits(r.word_at(at + 8)))
+}
+
+priv fn over(d: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(one_over(d.x), one_over(d.y), one_over(d.z))
+}
+
+@inline
+priv fn one_over(x: f32) -> f32 { if x.abs() < 1e-9 { if x < 0.0 { -1e9 } else { 1e9 } } else { 1.0 / x } }
+
+/// The nearest triangle a ray meets, nearer than `far`: distance and place. With `any`, the first one found.
+priv fn Shape.meet(s: Shape, from: math.Vec3, d: math.Vec3, far: f32, any: bool) -> (f32, u32) {
+    let nodes = s.nodes.view_of()
+    let triangles = s.triangles.view_of()
+    let turned = over(d)
+    let best = far
+    let found: u32 = std.u32.MAX
+    let stack: [u32; 64] = [0; 64]
+    let top: u64 = 0
+    let at: u32 = 0
+    if nodes[0].enter(from, turned, best) >= 1e30 { return (best, found) }
+    while true {
+        let n = nodes[at.to_u64()]
+        if n.count > 0 {
+            for i in n.first..n.first + n.count {
+                let t = triangles[i.to_u64()]
+                let p = d.cross(t.ac)
+                let det = t.ab.dot(p)
+                if det.abs() < 1e-14 { continue }
+                let inv = 1.0 / det
+                let to = from.sub(t.a)
+                let u = to.dot(p) * inv
+                if u < 0.0 || u > 1.0 { continue }
+                let q = to.cross(t.ab)
+                let v = d.dot(q) * inv
+                if v < 0.0 || u + v > 1.0 { continue }
+                let away = t.ac.dot(q) * inv
+                if away > 1e-5 && away < best {
+                    best = away
+                    found = i
+                    if any { return (best, found) }
+                }
+            }
+        } else {
+            let a = nodes[n.first.to_u64()].enter(from, turned, best)
+            let b = nodes[n.first.to_u64() + 1].enter(from, turned, best)
+            if a < 1e30 || b < 1e30 {
+                if a <= b {
+                    if b < 1e30 {
+                        stack[top] = n.first + 1
+                        top += 1
+                    }
+                    at = n.first
+                } else {
+                    if a < 1e30 {
+                        stack[top] = n.first
+                        top += 1
+                    }
+                    at = n.first + 1
+                }
+                continue
+            }
+        }
+        if top == 0 { break }
+        top -= 1
+        at = stack[top]
+    }
+    (best, found)
+}
+
+/// Follows a ray through the world. Returns the distance, the copy and the triangle, or a copy of MAX for nothing.
+priv fn World.meet(w: World, from: math.Vec3, d: math.Vec3, far: f32, any: bool) -> (f32, u64, u32) {
+    let nodes = w.nodes.view_of()
+    let turned = over(d)
+    let best = far
+    let copy = std.u64.MAX
+    let found: u32 = 0
+    let stack: [u32; 64] = [0; 64]
+    let top: u64 = 1
+    while top > 0 {
+        top -= 1
+        let n = nodes[stack[top].to_u64()]
+        if n.enter(from, turned, best) >= 1e30 { continue }
+        if n.count == 0 {
+            if w.copies.is_empty() { break }
+            // The nearer half goes on top.
+            let a = nodes[n.first.to_u64()].enter(from, turned, best)
+            let b = nodes[n.first.to_u64() + 1].enter(from, turned, best)
+            let near_first = a <= b
+            if a < 1e30 && !near_first { stack[top] = n.first; top += 1 }
+            if b < 1e30 { stack[top] = n.first + 1; top += 1 }
+            if a < 1e30 && near_first { stack[top] = n.first; top += 1 }
+            continue
+        }
+        for i in n.first..n.first + n.count {
+            let k = w.order[i.to_u64()].to_u64()
+            let c = w.copies[k]
+            let back = c.rotation.conjugate()
+            let (t, tri) = w.shapes[c.shape].meet(back.mul_vec3(from.sub(c.position)), back.mul_vec3(d), best, any)
+            if tri != std.u32.MAX {
+                best = t
+                copy = k
+                found = tri
+                if any { return (best, copy, found) }
+            }
+        }
+    }
+    (best, copy, found)
+}
+
+priv fn World.hidden(w: World, from: math.Vec3, d: math.Vec3, far: f32) -> bool { w.meet(from, d, far, true).1 != std.u64.MAX }
+
+const SQUARE: f32 = 0.04
+const MOST_SQUARES: f32 = 2048.0
+
+/// Looks down from every sun and around every lamp, so that asking what they light needs no more rays.
+pub fn World.prepare(mut w: World, side: u64) needs { std.tasks.Tasks } {
+    for sun in w.suns {
+        let across = (if sun.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).cross(sun).normalize_or_zero()
+        let down = sun.cross(across)
+        let (low, high) = (math.Vec2 { x: 1e30, y: 1e30 }, math.Vec2 { x: -1e30, y: -1e30 })
+        for v in w.volumes {
+            for i in 0..8u64 {
+                let far = v.step.mul(math.Vec3.new((v.size[0] - 1).to_f32(), (v.size[1] - 1).to_f32(), (v.size[2] - 1).to_f32()))
+                let p = v.low.add(far.mul(math.Vec3.new((i & 1).to_f32(), (i >> 1 & 1).to_f32(), (i >> 2 & 1).to_f32())))
+                low = math.Vec2 { x: std.f32.min(low.x, p.dot(across) - 1.0), y: std.f32.min(low.y, p.dot(down) - 1.0) }
+                high = math.Vec2 { x: std.f32.max(high.x, p.dot(across) + 1.0), y: std.f32.max(high.y, p.dot(down) + 1.0) }
+            }
+        }
+        let square = std.f32.max(SQUARE, std.f32.max(high.x - low.x, high.y - low.y) / MOST_SQUARES)
+        let s = Shade { across, down, left: low.x, top: low.y, square, wide: ((high.x - low.x) / square).to_u64() + 1, tall: ((high.y - low.y) / square).to_u64() + 1, high: [] }
+        if sun.y > 0.0 {
+            s.high = Vec.filled(s.wide * s.tall, 0.0f32)
+            std.tasks.par_for_chunks_mut(mut s.high, s.wide) { y, mut row =>
+                for x in 0..row.len() {
+                    let at = across.scale(low.x + (x.to_f32() + 0.5) * square).add(down.scale(low.y + (y.to_f32() + 0.5) * square)).add(sun.scale(400.0))
+                    row[x] = 400.0 - w.distance(at, sun.neg(), 1000.0)
+                }
+            }
+        }
+        w.shade.push(move s)
+    }
+    for l in w.lights {
+        let far: Vec<f32> = Vec.filled(side * side, 0.0f32)
+        std.tasks.par_for_chunks_mut(mut far, side) { y, mut row =>
+            for x in 0..side {
+                row[x] = w.distance(l.position, unfold((x.to_f32() + 0.5) / side.to_f32(), (y.to_f32() + 0.5) / side.to_f32()), l.reach)
+            }
+        }
+        w.lamp_far.push(move far)
+    }
+}
+
+pub fn World.sunny(w: World, at: math.Vec3, sun: u64) -> bool {
+    let d = w.suns[sun]
+    if d.y <= 0.0 { return false }
+    let s = w.shade[sun].high.view_of()
+    let (across, down, left, top, square) = (w.shade[sun].across, w.shade[sun].down, w.shade[sun].left, w.shade[sun].top, w.shade[sun].square)
+    let x = (at.dot(across) - left) / square
+    let y = (at.dot(down) - top) / square
+    if x < 0.0 || y < 0.0 || x >= w.shade[sun].wide.to_f32() || y >= w.shade[sun].tall.to_f32() { return !w.hidden(at, d, 1000.0) }
+    at.dot(d) + 0.08 > s[y.to_u64() * w.shade[sun].wide + x.to_u64()]
+}
+
+pub fn World.lamp_seen(w: World, at: math.Vec3, lamp: u64, side: u64) -> bool {
+    let to = at.sub(w.lights[lamp].position)
+    let uv = fold(to)
+    let x = std.num.min((uv.x * side.to_f32()).to_u64(), side - 1)
+    let y = std.num.min((uv.y * side.to_f32()).to_u64(), side - 1)
+    to.length() * 0.98 - 0.03 < w.lamp_far[lamp][y * side + x]
+}
+
+pub fn World.distance(w: World, from: math.Vec3, d: math.Vec3, far: f32) -> f32 { w.meet(from, d, far, false).0 }
+
+pub fn World.see(w: World, from: math.Vec3, d: math.Vec3) -> Option<Hit> {
+    let (far, copy, tri) = w.meet(from, d, 1e6, false)
+    if copy == std.u64.MAX { return .None }
+    let c = w.copies[copy]
+    let t = w.shapes[c.shape].triangles[tri.to_u64()]
+    let normal = c.rotation.mul_vec3(t.ab.cross(t.ac)).normalize_or_zero()
+    let behind = normal.dot(d) > 0.0
+    // Nothing real gives back more than this.
+    let color = t.color.mul(c.tint).min(math.Vec3.splat(0.82))
+    .Some(Hit { far, normal: if behind { normal.neg() } else { normal }, color, mirror: c.mirror, behind })
+}

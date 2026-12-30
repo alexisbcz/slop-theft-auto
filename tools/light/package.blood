@@ -1,0 +1,7 @@
+/// `light`: works out how light spreads through a place that stands still. See `docs/lighting.md`.
+Package {
+    name: "light"
+    src: "."
+    entry: "light.main"
+    deps: [Dep { name: "math", source: .Blood }]
+}
