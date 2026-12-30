@@ -25,5 +25,18 @@ stair runners, damask and doormat are our own designs, drawn by `tools/assets/te
 `car/` is the car, made by `tools/assets/bake_car.ts` from a free model by Sergejs (SDX-LV), Apache License 2.0. Its
 licence text and the notice in `car/README.md` must stay with it. https://github.com/SDX-LV/model_of_Saab_9000
 
+`private/looks.pack` is a dressed person that can stand in for the mannequin. It is **never committed**: git ignores `private/`,
+and without the file everyone is a mannequin. It is made from the "Quantum Modular Character Free Sample" by Quantum Assets,
+free on Fab: https://www.fab.com/listings/8e200050-3158-4762-b297-f785b5b1533d. Its licence allows any engine and private
+sharing, but not passing the character on by itself, so do not put the downloads, the pack or anything made from them in this
+public repo. To make it, download `fbx_all_assets.zip` and `pbr_textures.zip` from that page, install Blender and ffmpeg, and run
+
+```sh
+deno run -A --no-config --no-lock tools/assets/bake_character.ts fbx_all_assets.zip pbr_textures.zip WORK_FOLDER
+```
+
+`WORK_FOLDER` is any folder outside the repo with 2 GB free. `fit_character.py` bends the character into the mannequin's rest
+pose and gives it the mannequin's bones. Run it again whenever the mannequin in `people.motion` changes.
+
 We never pay for assets. Anything added here is either free to use or made by us, and its origin is written in
 this file.
