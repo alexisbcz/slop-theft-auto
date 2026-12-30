@@ -1,5 +1,6 @@
 #import "window.h"
 #import "tools.h"
+#import "saves.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
@@ -49,6 +50,7 @@ static NSString *printed(uint16_t code) {
   CAMetalLayer *_metal;
   id<MTLRenderPipelineState> _copy;
   NSString *settings;
+  NSString *saves;
   NSArray<NSDictionary *> *keyList;
   // Key codes held now, and those pressed since the last tick, so that a quick tap still counts.
   NSMutableSet<NSNumber *> *_keys, *_tapped;
@@ -259,6 +261,7 @@ static NSString *printed(uint16_t code) {
       [demo tick:(const uint8_t *)&input];
       _owed -= 1.0 / 60;
     }
+    storeSaves(demo, saves);
     double moved = CACurrentMediaTime();
     id<CAMetalDrawable> drawable = [_metal nextDrawable];
     if (!drawable) return;
@@ -305,7 +308,7 @@ static NSString *printed(uint16_t code) {
 @end
 
 void runWindow(Demo *demo, Gpu *gpu, NSString *title, NSUInteger width, NSUInteger height, double scale,
-               NSString *shaders, NSString *inputs, NSString *keys, NSString *settings, ToolOptions tools) {
+               NSString *shaders, NSString *inputs, NSString *keys, NSString *settings, NSString *saves, ToolOptions tools) {
   [NSApplication sharedApplication];
   NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
   NSWindow *window = [[NSWindow alloc]
@@ -327,6 +330,7 @@ void runWindow(Demo *demo, Gpu *gpu, NSString *title, NSUInteger width, NSUInteg
 #if STAGE_TOOLS
   view->tools = tools;
 #endif
+  view->saves = saves;
   NSData *json = [NSData dataWithContentsOfFile:keys];
   view->keyList = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil][@"keys"] : nil;
   if (!view->keyList) fail(@"cannot read %@", keys);
@@ -339,6 +343,8 @@ void runWindow(Demo *demo, Gpu *gpu, NSString *title, NSUInteger width, NSUInteg
   [NSApp activate];
   [NSApp run];
   [view capture:NO];
+  [demo leave];
+  storeSaves(demo, saves);
   if (inputs) {
     [demo.inputs writeToFile:inputs atomically:YES];
     fprintf(stderr, "saved %llu ticks of input to %s\n", demo.ticks, inputs.UTF8String);

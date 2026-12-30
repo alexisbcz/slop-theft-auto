@@ -3,6 +3,6 @@
 Package {
     name: "stage"
     src: "."
-    deps: [Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "save", caps: [] }, Dep { name: "math", source: .Blood }]
     caps: []
 }

@@ -11,12 +11,42 @@ const KEYS_FROM: u64 = 3
 pub fn Session.rows(s: Session) -> u64 {
     match s.page {
         .Closed => 0
-        .Main => if s.tools.ready { 5 } else { 4 }
+        .Main => s.ways().len()
         .Picture => 6
         .Controls => KEYS_FROM + ACTION_COUNT + 1
         .Tools => TOOL_ROWS
+        .Save => SLOTS + 1
+        .Load => ALL_SLOTS + 1
     }
 }
+
+/// Rows of the main page. Those about saves are only there for demos that have them, and the developer tools only where
+/// a host offers them.
+@derive(Copy, Eq)
+priv enum Way {
+    Resume
+    Save
+    Load
+    Picture
+    Controls
+    Developer
+    Quit
+}
+
+priv fn Session.ways(s: Session) -> Vec<Way> {
+    let all = [Way.Resume]
+    if s.shelf.on() {
+        all.push(.Save)
+        all.push(.Load)
+    }
+    all.push(.Picture)
+    all.push(.Controls)
+    if s.tools.ready { all.push(.Developer) }
+    all.push(.Quit)
+    all
+}
+
+priv fn Session.way(s: Session, row: u64) -> Way { s.ways()[row] }
 
 /// Top of the first row.
 pub fn Session.top(s: Session) -> f32 { (SCREEN_HEIGHT - s.rows().to_f32() * ROW) * 0.5 + 30.0 }
@@ -52,6 +82,8 @@ pub fn Session.menu(mut s: Session, raw: Raw) {
             if s.steps() { across = if raw.pointer_x < VALUE_X { -1 } else { 1 } } else { chosen = true }
         }
     }
+    // A question that was asked about one row is not about the next.
+    if s.shelf.sure is .Some(row) && row != s.row { s.shelf.hush() }
     if s.steps() {
         if chosen && across == 0 { across = 1 }
         if across != 0 { s.step(across) }
@@ -79,11 +111,21 @@ pub fn Session.steps(s: Session) -> bool {
 
 pub fn Session.choose(mut s: Session) {
     match s.page {
-        .Main => match s.row {
-            0 => s.go(.Closed)
-            1 => s.go(.Picture)
-            2 => s.go(.Controls)
-            _ => if s.row == 3 && s.tools.ready { s.go(.Tools) } else { s.quit = true }
+        .Main => match s.way(s.row) {
+            .Resume => s.go(.Closed)
+            .Save => s.go(.Save)
+            .Load => s.go(.Load)
+            .Picture => s.go(.Picture)
+            .Controls => s.go(.Controls)
+            .Developer => s.go(.Tools)
+            .Quit => {
+                s.quit = true
+                s.shelf.tell(TELL_LEAVING, [])
+            }
+        }
+        .Save | .Load => {
+            if s.row + 1 == s.rows() { return s.go(.Main) }
+            s.shelf.choose(s.page, s.row)
         }
         .Controls => {
             if s.row < KEYS_FROM + ACTION_COUNT { s.waiting = .Some(s.row - KEYS_FROM) } else { s.go(.Main) }
@@ -155,6 +197,8 @@ pub fn Session.draw(s: Session, mut f: Frame) {
         .Picture => "PICTURE"
         .Controls => "CONTROLS"
         .Tools => "DEVELOPER"
+        .Save => "SAVE"
+        .Load => "LOAD"
         _ => "PAUSED"
     }
     f.text(title, left + 20.0, top - 92.0, 46.0, INK, .Left)
@@ -165,7 +209,10 @@ pub fn Session.draw(s: Session, mut f: Frame) {
         let ink = if on { Color.hex(0x111215) } else { INK.alpha(0.86) }
         f.text(s.row_name(row), left + 20.0, y + 9.0, 27.0, ink, .Left)
         let value = s.row_value(row)
-        if value.len() > 0 {
+        if s.page == .Save || s.page == .Load {
+            // These say more than a setting does, so they get the room up to the edge.
+            f.text(value, left + MENU_WIDTH - 20.0, y + 9.0, 27.0, ink, .Right)
+        } else if value.len() > 0 {
             f.text(value, middle + VALUE_X, y + 9.0, 27.0, ink, .Center)
             if s.page != .Controls || row < KEYS_FROM {
                 f.text("<", middle + VALUE_X - ARROWS, y + 9.0, 27.0, ink.alpha(0.6), .Center)
@@ -174,6 +221,7 @@ pub fn Session.draw(s: Session, mut f: Frame) {
         }
     }
     let hint = if s.waiting.is_some() { "PRESS THE NEW KEY, OR ESC TO KEEP THE OLD ONE" } else { "ARROWS OR MOUSE, ENTER TO CHOOSE, ESC TO GO BACK" }
+    if s.shelf.note.len() > 0 { hint = s.shelf.note.clone() }
     f.text(hint, middle, 1036.0, 20.0, INK.alpha(0.6), .Center)
 }
 
@@ -205,8 +253,17 @@ pub fn Session.draw_keys(s: Session, mut f: Frame) {
 
 pub fn Session.row_name(s: Session, row: u64) -> str {
     match s.page {
-        .Main => if row == 3 && s.tools.ready { "DEVELOPER" } else { ["RESUME", "PICTURE", "CONTROLS", "QUIT", "QUIT"][row].clone() }
         .Tools => if row < 2 { ["DISPLAY", "VIEW"][row].clone() } else if row - 2 < SWITCH_COUNT { SWITCHES[row - 2].clone() } else { "BACK" }
+        .Main => match s.way(row) {
+            .Resume => "RESUME"
+            .Save => "SAVE"
+            .Load => "LOAD"
+            .Picture => "PICTURE"
+            .Controls => "CONTROLS"
+            .Developer => "DEVELOPER"
+            .Quit => "QUIT"
+        }
+        .Save | .Load => if row + 1 == s.rows() { "BACK" } else { slot_name(row) }
         .Picture => ["QUALITY", "DRAWING SIZE", "SHADOWS", "CONTACT SHADOWS", "FIELD OF VIEW", "BACK"][row].clone()
         _ => {
             if row < KEYS_FROM { return ["KEYBOARD", "MOUSE SPEED", "MOUSE UP / DOWN"][row].clone() }
@@ -233,6 +290,9 @@ pub fn Session.row_value(s: Session, row: u64) -> str {
             1 => VIEWS[s.tools.view.to_u64()].clone()
             _ => if row - 2 >= SWITCH_COUNT { "" } else if s.tools.lacks(row - 2) { "LEFT OUT" } else { "ON" }
         }
+    }
+    if s.page == .Save || s.page == .Load {
+        return if row < ALL_SLOTS && row + 1 < s.rows() { s.shelf.row_value(s.page, row) } else { "" }
     }
     if s.page != .Controls { return "" }
     match row {

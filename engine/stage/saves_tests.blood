@@ -1,0 +1,189 @@
+namespace stage
+
+/// The smallest thing worth saving.
+@derive(Copy)
+priv struct Toy {
+    x: u64
+    broken: bool = false
+}
+
+impl Keeps for Toy {
+    fn save(t: Toy) -> save.File {
+        let g = save.Group.new()
+        g.set_count("x", t.x)
+        if t.broken { g.set_number("bad", 0.0 / 0.0) }
+        let f = save.File.new("toy", "x is ${t.x}")
+        f.add("toy", 1, g)
+        f
+    }
+
+    fn load(mut t: Toy, f: save.File) fails { save.Bad } {
+        let g = f.open("toy", 1, save.no_upgrade)?
+        t.x = g.count("x") ?? 0
+    }
+}
+
+priv fn keys(held: [u32]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..12u32 { b.push_u32_le(0) }
+    for word in 0..4u32 {
+        let bits: u32 = 0
+        for key in held { if key / 32 == word { bits = bits | (1 << (key % 32)) } }
+        b.push_u32_le(bits)
+    }
+    b
+}
+
+/// What `exports.blood` does with a tick.
+priv fn step(mut s: Session, mut t: Toy, held: [u32]) {
+    if s.tick(keys(held)).is_some() { t.x += 1 }
+    let _ = s.serve(mut t)
+}
+
+priv fn press(mut s: Session, mut t: Toy, list: [u32]) {
+    for key in list {
+        step(mut s, mut t, [key])
+        step(mut s, mut t, [])
+    }
+}
+
+priv fn stored(slot: u32, ok: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(slot)
+    b.push_u32_le(ok)
+    b
+}
+
+/// One file as a host hands it over.
+priv fn parcel(slot: u32, file: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(slot)
+    b.push_u32_le(file.len().to_u32())
+    b.push_bytes(file)
+    b
+}
+
+priv fn toy_file(x: u64, order: u64) -> std.bytes.Bytes {
+    let f = Toy { x }.save()
+    f.order = order
+    f.played = x
+    f.encode()
+}
+
+test "saving and loading through the menu" {
+    let s = Session.with_saves("toy")
+    let t = Toy { x: 0 }
+    for _ in 0..5u64 { step(mut s, mut t, []) }
+    assert s.fresh().len() == 0
+    press(mut s, mut t, [ESCAPE, ARROW_DOWN, ENTER, ENTER])
+    assert s.page == .Save && s.shelf.note == "SAVED" && t.x == 5
+    let out = s.fresh()
+    assert read_u32(out, 0) == 1
+    let f = save.File.decode(out.view_of()[4..])?
+    assert f.title == "x is 5" && f.played == 5 && f.order == 1
+    // It stays until the host says that it is stored.
+    assert s.fresh().len() > 0
+    s.tell(TELL_STORED, stored(1, 1))
+    assert s.fresh().len() == 0 && s.shelf.note == "SAVED"
+
+    press(mut s, mut t, [ESCAPE, ESCAPE])
+    assert s.page == .Closed
+    for _ in 0..10u64 { step(mut s, mut t, []) }
+    assert t.x > 14
+    // Loading takes two presses, and a move to another row takes the question back.
+    press(mut s, mut t, [ESCAPE, ARROW_DOWN, ARROW_DOWN, ENTER, ENTER])
+    assert s.shelf.sure == .Some(0) && t.x > 14
+    press(mut s, mut t, [ARROW_DOWN])
+    assert s.shelf.sure.is_none()
+    press(mut s, mut t, [ENTER])
+    assert s.shelf.sure.is_none()
+    press(mut s, mut t, [ARROW_UP, ENTER])
+    step(mut s, mut t, [ENTER])
+    assert s.page == .Closed && t.x == 5 && s.shelf.played == 5
+}
+
+test "a save is only replaced on the second press" {
+    let s = Session.with_saves("toy")
+    let t = Toy { x: 7 }
+    s.tell(TELL_SAVES, parcel(1, toy_file(3, 9)))
+    press(mut s, mut t, [ESCAPE, ARROW_DOWN, ENTER, ENTER])
+    assert s.shelf.slots[0].title == "x is 3" && s.fresh().len() == 0
+    press(mut s, mut t, [ENTER])
+    assert s.shelf.slots[0].title == "x is 7" && s.shelf.slots[0].order == 10
+}
+
+test "the older file helps out when the newer one is damaged" {
+    let bad = toy_file(4, 2).into_vec()
+    bad[30] = bad[30] ^ 1
+    let s = Session.with_saves("toy")
+    let both = parcel(2, toy_file(3, 1))
+    both.push_bytes(parcel(2, bad))
+    both.push_bytes(parcel(3, bad))
+    // A slot nobody has, and a size that is too big.
+    both.push_bytes(parcel(99, bad))
+    both.push_u32_le(1)
+    both.push_u32_le(std.u32.MAX)
+    s.tell(TELL_SAVES, both)
+    assert s.shelf.slots[1].state == .Good && s.shelf.slots[1].title == "x is 3"
+    assert s.shelf.slots[2].state == .Damaged && s.shelf.slots[0].state == .Empty
+    assert s.shelf.latest() == .Some(1)
+}
+
+test "play saves itself now and then, and when the player leaves" {
+    let s = Session.with_saves("toy")
+    let t = Toy { x: 0 }
+    let old = parcel(6, toy_file(1, 5))
+    old.push_bytes(parcel(7, toy_file(2, 4)))
+    s.tell(TELL_SAVES, old)
+    s.tell(TELL_LEAVING, [])
+    let _ = s.serve(mut t)
+    assert s.fresh().len() == 0
+    for _ in 0..AUTOSAVE_EVERY { step(mut s, mut t, []) }
+    // The older of the two goes, and the last session's stays.
+    assert read_u32(s.fresh(), 0) == 7 && s.shelf.slots[SLOTS].title == "x is 1"
+    s.tell(TELL_STORED, stored(7, 1))
+    for _ in 0..AUTOSAVE_LEAST { step(mut s, mut t, []) }
+    assert s.fresh().len() == 0
+    press(mut s, mut t, [ESCAPE, ARROW_UP, ENTER])
+    assert s.quit && read_u32(s.fresh(), 0) == 7
+    assert s.shelf.slots[SLOTS + 1].played == AUTOSAVE_EVERY + AUTOSAVE_LEAST
+}
+
+test "nonsense never replaces a good save, and a full disk is told" {
+    let s = Session.with_saves("toy")
+    s.tell(TELL_SAVES, parcel(1, toy_file(3, 1)))
+    let t = Toy { x: 9, broken: true }
+    press(mut s, mut t, [ESCAPE, ARROW_DOWN, ENTER, ENTER, ENTER])
+    assert s.shelf.slots[0].title == "x is 3" && s.fresh().len() == 0 && s.shelf.note == "THIS MOMENT CANNOT BE SAVED"
+    t.broken = false
+    press(mut s, mut t, [ENTER, ENTER])
+    s.tell(TELL_STORED, stored(1, 0))
+    assert s.fresh().len() == 0 && s.shelf.note.contains("COULD NOT BE WRITTEN")
+}
+
+test "beginning from a file, and refusing one from elsewhere" {
+    let s = Session.with_saves("toy")
+    let t = Toy { x: 0 }
+    s.tell(TELL_BEGIN, toy_file(42, 1))
+    assert s.serve(mut t) && t.x == 42 && s.shelf.played == 42
+    let other = Toy { x: 1 }.save()
+    other.demo = "house"
+    s.tell(TELL_BEGIN, other.encode())
+    assert !s.serve(mut t) && t.x == 42
+    let newer = Toy { x: 1 }.save()
+    newer.blocks[0].version = 2
+    s.tell(TELL_BEGIN, newer.encode())
+    assert !s.serve(mut t) && t.x == 42 && s.shelf.note.contains("NEWER")
+}
+
+test "without saves the menu does not speak of them" {
+    let s = Session.new()
+    let t = Toy { x: 0 }
+    s.tell(TELL_SAVES, parcel(1, toy_file(3, 1)))
+    for _ in 0..AUTOSAVE_EVERY + 1 { step(mut s, mut t, []) }
+    assert s.fresh().len() == 0
+    press(mut s, mut t, [ESCAPE, ARROW_DOWN])
+    assert s.rows() == 4 && s.row_name(s.row) == "PICTURE"
+    press(mut s, mut t, [ARROW_UP, ARROW_UP, ENTER])
+    assert s.quit
+}

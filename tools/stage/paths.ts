@@ -18,6 +18,7 @@ export const hostFile = join(out, "host_mac");
 export const plainHostFile = join(out, "host_mac_plain");
 
 export const lightTool = join(out, "light_tool");
+export const saveTool = join(out, "save_tool");
 
 export const demoFolder = (name: string) => join(root, "demos", name);
 export const libraryFile = (name: string) => join(out, "demos", `${name}.dylib`);
@@ -25,6 +26,19 @@ export const libraryFile = (name: string) => join(out, "demos", `${name}.dylib`)
 export const namedFile = (name: string) => join(out, "demos", `${name}.named.dylib`);
 export const wasmFile = (name: string) => join(out, "demos", `${name}.wasm`);
 export const goldenFile = (name: string, tick: number) => join(demoFolder(name), "golden", `${tick}.png`);
+
+/**
+ * What the player saved. It cannot be made again, so it is not under out/. An agent's folder is the exception: trying
+ * things out there must not touch the real saves.
+ */
+export function saveFolder(name: string): string {
+  const isAgent = Deno.statSync(join(root, ".git")).isFile;
+  const home = isAgent ? join(out, "saves") : join(Deno.env.get("HOME") ?? "", "Library/Application Support/Slop Theft Auto/saves");
+  return join(home, name);
+}
+
+/** Saves of older versions, which every newer version must still be able to load. */
+export const oldSaves = (name: string) => join(demoFolder(name), "saves");
 
 /** The light of a demo, when it asks for any. */
 export const lightFile = (name: string) => join(out, "light", `${name}.light`);

@@ -4,6 +4,7 @@ import * as agents from "./agents.ts";
 import { build, buildMac, buildShaders, buildWeb, type Target, webShaders } from "./build.ts";
 import { lateDerivatives } from "./derivatives.ts";
 import { ALLOWED, describe, difference, differencePicture } from "./compare.ts";
+import { buildSaveTool, listSaves, saveFile, showSave } from "./saves.ts";
 import { frames, hostArguments } from "./frames.ts";
 import { readPng, writePng, writeSheet, writeVideo } from "./images.ts";
 import { INPUT_BYTES } from "../../engine/host_web/demo.js";
@@ -19,9 +20,11 @@ Play
   run DEMO              live window; edits to Blood or shaders show up without a restart
       --scale 0.5         draw fewer pixels and let MetalFX rebuild them
       --save FILE         keep what you pressed, to replay in a video
+      --load SAVE         begin from a save: its slot number, or a file. Also works for everything under Look
   web DEMO              the same in the browser
       --tools             open the developer tools at once. Any window has them: the key above Tab, or the menu
       --no-tools          leave them out of the build
+  saves DEMO            the saves of a demo; saves DEMO 2 writes out what is in one of them
 
 Look
   shot DEMO             one picture           --tick 60
@@ -95,7 +98,12 @@ function size(otherwise: string): [number, number] {
 
 const output = (folder: string, file: string) => options.out ?? join(paths.out, folder, file);
 let looks: { view?: number; without?: number } = {};
-const shared = () => ({ scale: options.scale ? number("scale", 1) : undefined, input: options.input, ...looks });
+const shared = () => ({
+  scale: options.scale ? number("scale", 1) : undefined,
+  input: options.input,
+  load: options.load && saveFile(rest[0], options.load),
+  ...looks,
+});
 
 /** Numbers for `--view` and `--without`. */
 async function toolChoice(): Promise<{ view?: number; without?: number }> {
@@ -119,6 +127,7 @@ async function runWindow(name: string) {
   const args = hostArguments({ demo: name, width, height, from: 0, to: 0, step: 1, ...shared() });
   await Deno.mkdir(join(paths.out, "settings"), { recursive: true });
   args.push("--settings", join(paths.out, "settings", name));
+  args.push("--saves", paths.saveFolder(name));
   if (options.save) args.push("--save-input", options.save);
   if (tools) args.push("--tools", options.tools ? "2" : "0", "--measured", paths.measured(name));
   console.log(`Opening ${name}. Close its window to stop.`);
@@ -196,10 +205,10 @@ async function record(name: string) {
 }
 
 /** Draws the same ticks on Mac and web and measures the gap. */
-async function compare(name: string, ticks: number[], [width, height]: [number, number]): Promise<string[]> {
+async function compare(name: string, ticks: number[], [width, height]: [number, number], load = shared().load): Promise<string[]> {
   const problems: string[] = [];
   for (const tick of ticks) {
-    const request = { demo: name, width, height, from: tick, to: tick, step: 1, input: options.input };
+    const request = { demo: name, width, height, from: tick, to: tick, step: 1, input: options.input, load };
     const [[mac], [web]] = await Promise.all([frames("mac", request), frames("web", request)]);
     if (options.browser) web.pixels = await browserPixels(name, tick, width, height);
     const d = difference(mac.pixels, web.pixels);
@@ -284,6 +293,16 @@ async function checkThese(names: string[], packages?: string[]) {
     const all = await Promise.all(names.map((n) => compare(n, [90, 240], [1280, 720])));
     report(all.flat());
   });
+  await step("old saves still load", async () => report((await Promise.all(names.map(loadOldSaves))).flat()));
+}
+
+/** Loads every save of an older version on Mac and web, and checks that both go on in the same way. */
+async function loadOldSaves(name: string): Promise<string[]> {
+  const folder = paths.oldSaves(name);
+  const files = existsSync(folder) ? [...Deno.readDirSync(folder)].map((f) => f.name).filter((f) => f.endsWith(".slop")).sort() : [];
+  const problems: string[] = [];
+  for (const file of files) problems.push(...await compare(name, [0, 90], [640, 360], join(folder, file)));
+  return problems;
 }
 
 async function runProfile(name: string) {
@@ -393,6 +412,11 @@ const commands: Record<string, () => Promise<unknown>> = {
   profile: () => runProfile(demo()),
   live,
   capture: () => captureForXcode(demo()),
+  saves: async () => {
+    const name = demo();
+    await buildSaveTool();
+    await (rest[1] ? showSave(saveFile(name, rest[1])) : listSaves(name));
+  },
   new: () => create(rest[0]),
   build: () => build(rest.length ? rest : paths.demos(), ["mac", "web"]),
   agent: () => agent(rest),

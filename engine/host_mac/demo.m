@@ -9,6 +9,7 @@ typedef struct {
   int32_t (*mesh)(uint8_t *, size_t);
   int32_t (*model)(uint8_t *, size_t);  // may be missing
   int32_t (*light)(uint8_t *, size_t);  // may be missing
+  int32_t (*fresh)(uint64_t, uint8_t *, size_t);  // may be missing
   uint64_t (*open)(uint32_t, const uint8_t *, size_t);
   uint32_t (*tell)(uint64_t, uint32_t, const uint8_t *, size_t);
   int32_t (*wish)(uint64_t, uint8_t *, size_t);
@@ -65,6 +66,7 @@ typedef struct {
   Calls c = {
       .abi = dlsym(library, "stage_abi"),       .mesh = dlsym(library, "stage_mesh"),
       .model = dlsym(library, "stage_model"),   .light = dlsym(library, "stage_light"),
+      .fresh = dlsym(library, "stage_fresh"),
       .open = dlsym(library, "stage_open"),     .tell = dlsym(library, "stage_tell"),
       .wish = dlsym(library, "stage_wish"),     .tick = dlsym(library, "stage_tick"),
       .frame = dlsym(library, "stage_frame"),   .close = dlsym(library, "stage_close"),
@@ -107,9 +109,34 @@ typedef struct {
   return [NSData dataWithBytes:_buffer.bytes length:MAX(n, 0)];
 }
 
-- (void)tell:(uint32_t)kind bytes:(NSData *)bytes {
+- (BOOL)tell:(uint32_t)kind bytes:(NSData *)bytes {
+  if (kind == TELL_BEGIN && !_call.fresh) fail(@"this demo cannot be saved or loaded, see docs/saves.md");
   _told[@(kind)] = bytes;
-  _call.tell(_handle, kind, bytes.bytes, bytes.length);
+  uint32_t taken = _call.tell(_handle, kind, bytes.bytes, bytes.length);
+  [self check:"tell"];
+  return taken != 0;
+}
+
+- (NSData *)fresh {
+  if (!_call.fresh) return nil;
+  int32_t n = _call.fresh(_handle, _buffer.mutableBytes, _buffer.length);
+  [self check:"fresh"];
+  if (n < 0) {
+    _buffer.length = (NSUInteger)-(int64_t)n;
+    n = _call.fresh(_handle, _buffer.mutableBytes, _buffer.length);
+    [self check:"fresh"];
+  }
+  return [NSData dataWithBytes:_buffer.bytes length:MAX(n, 0)];
+}
+
+- (void)answer:(uint32_t)slot stored:(BOOL)stored {
+  uint32_t words[] = {slot, stored};
+  _call.tell(_handle, TELL_STORED, (const uint8_t *)words, sizeof words);
+  [self check:"tell"];
+}
+
+- (void)leave {
+  _call.tell(_handle, TELL_LEAVING, NULL, 0);
   [self check:"tell"];
 }
 
@@ -166,6 +193,14 @@ typedef struct {
   _call.close(_handle);
   _call = next;
   _handle = handle;
+  // The replay also made every save again. Those are on the disk already.
+  for (int i = 0; i < 16; i++) {
+    NSData *old = self.fresh;
+    if (old.length <= 4) break;
+    uint32_t slot;
+    memcpy(&slot, old.bytes, sizeof slot);
+    [self answer:slot stored:YES];
+  }
   return YES;
 }
 @end

@@ -1,0 +1,242 @@
+namespace stage
+
+/// What a demo offers so that it can be saved. The session does the rest: menu, slots, autosave and files.
+pub trait Keeps {
+    /// Everything needed to come back to this moment.
+    fn save(d: Self) -> save.File
+    /// Goes to a saved moment. When it fails it must leave the demo as it was, so read everything first.
+    fn load(mut d: Self, f: save.File) fails { save.Bad }
+}
+
+/// Saves the player makes, in the order of the menu, and those that make themselves.
+pub const SLOTS: u64 = 5
+pub const AUTOSAVES: u64 = 2
+const ALL_SLOTS: u64 = 7
+/// Ticks of play between two autosaves, and the least that is worth one when the player leaves.
+const AUTOSAVE_EVERY: u64 = 2 * 60 * 60
+const AUTOSAVE_LEAST: u64 = 10 * 60
+
+@derive(Copy, Eq)
+priv enum State {
+    Empty
+    Good
+    Damaged
+    /// Whole, but this version cannot read it.
+    Newer
+}
+
+priv struct Slot {
+    state: State = .Empty
+    /// The file as it is on the disk.
+    bytes: Vec<u8>
+    title: str = ""
+    played: u64 = 0
+    order: u64 = 0
+    /// The host still has to store it.
+    fresh: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Ask {
+    Nothing
+    /// Numbers of slots.
+    Save(u64)
+    Load(u64)
+    Autosave
+    /// Load the bytes in `begin`.
+    Begin
+}
+
+/// All saves of one demo, in memory. Saving and loading only touch these and happen inside a tick, so replayed input
+/// gives the same demo again. Hosts fill the shelf at the start and store what is new on it.
+pub struct Shelf {
+    demo: str
+    slots: Vec<Slot>
+    /// Ticks played in all, and since the demo last matched a save.
+    played: u64
+    since: u64
+    /// The autosave this session writes to. The other one stays as the last session left it.
+    auto: u64
+    ask: Ask
+    begin: Vec<u8>
+    /// The row that asks to be chosen once more, because it would lose something.
+    sure: Option<u64>
+    /// What just happened, in the menu's bottom line.
+    note: str
+}
+
+pub fn Shelf.new(demo: str) -> Shelf {
+    let slots: Vec<Slot> = []
+    for _ in 0..ALL_SLOTS { slots.push(Slot { bytes: [] }) }
+    Shelf { demo: demo.clone(), slots, played: 0, since: 0, auto: SLOTS, ask: .Nothing, begin: [], sure: .None, note: "" }
+}
+
+/// Whether the demo can be saved at all.
+pub fn Shelf.on(s: Shelf) -> bool { s.demo.len() > 0 }
+
+pub fn Shelf.tell(mut s: Shelf, kind: u32, bytes: [u8]) {
+    if !s.on() { return }
+    if kind == TELL_SAVES { s.fill(bytes) }
+    if kind == TELL_BEGIN {
+        s.begin = bytes.to_vec()
+        s.ask = .Begin
+    }
+    if kind == TELL_STORED && bytes.len() >= 8 {
+        let i = read_u32(bytes, 0).to_u64()
+        if i >= 1 && i <= ALL_SLOTS {
+            s.slots[i - 1].fresh = false
+            if read_u32(bytes, 4) == 0 { s.note = "THE SAVE COULD NOT BE WRITTEN TO THE DISK" }
+        }
+    }
+    if kind == TELL_LEAVING && s.since >= AUTOSAVE_LEAST { s.ask = .Autosave }
+}
+
+/// Takes files one after the other: slot number from 1, size, bytes. A slot may come more than once, older file first:
+/// the last good one counts.
+pub fn Shelf.fill(mut s: Shelf, b: [u8]) {
+    let at: u64 = 0
+    while at + 8 <= b.len() {
+        let slot = read_u32(b, at).to_u64()
+        let size = read_u32(b, at + 4).to_u64()
+        at += 8
+        if size > b.len() - at { break }
+        if slot >= 1 && slot <= ALL_SLOTS { s.put(slot - 1, b[at..at + size]) }
+        at += size
+    }
+    s.auto = if s.slots[SLOTS + 1].order < s.slots[SLOTS].order { SLOTS + 1 } else { SLOTS }
+}
+
+pub fn Shelf.put(mut s: Shelf, i: u64, bytes: [u8]) {
+    let next = try {
+        let f = save.File.decode(bytes)?
+        if f.demo != s.demo { fail save.Bad.Foreign }
+        Slot { state: .Good, bytes: bytes.to_vec(), title: f.title.clone(), played: f.played, order: f.order }
+    } catch { e => Slot { state: if e == .Newer { .Newer } else { .Damaged }, bytes: [] } }
+    if next.state == .Good || s.slots[i].state != .Good { s.slots[i] = next }
+}
+
+/// One tick of play has gone by.
+pub fn Shelf.pass(mut s: Shelf) {
+    if !s.on() { return }
+    s.played += 1
+    s.since += 1
+    if s.since >= AUTOSAVE_EVERY { s.ask = .Autosave }
+}
+
+pub fn Shelf.hush(mut s: Shelf) {
+    s.sure = .None
+    s.note = ""
+}
+
+/// The slot with the newest save.
+pub fn Shelf.latest(s: Shelf) -> Option<u64> {
+    let best: Option<u64> = .None
+    let order: u64 = 0
+    for i in 0..ALL_SLOTS {
+        if s.slots[i].state == .Good && s.slots[i].order >= order {
+            best = .Some(i)
+            order = s.slots[i].order
+        }
+    }
+    best
+}
+
+/// Does what the menu, the clock or the host asked for. Call it after every tick and every `tell`. Gives false when a
+/// save was refused.
+pub fn Session.serve<D: Keeps>(mut s: Session, mut demo: D) -> bool {
+    let ask = s.shelf.ask
+    s.shelf.ask = .Nothing
+    match ask {
+        .Nothing => true
+        .Save(i) => s.shelf.keep(i, demo.save())
+        .Autosave => s.shelf.keep(s.shelf.auto, demo.save())
+        .Load(i) => {
+            let bytes = s.shelf.slots[i].bytes.clone()
+            let done = s.shelf.bring(bytes, mut demo)
+            if done { s.go(.Closed) }
+            done
+        }
+        .Begin => {
+            let bytes = std.mem.replace(mut s.shelf.begin, [])
+            s.shelf.bring(bytes, mut demo)
+        }
+    }
+}
+
+pub fn Shelf.keep(mut s: Shelf, i: u64, move f: save.File) -> bool {
+    f.played = s.played
+    f.order = 1
+    for slot in s.slots { f.order = std.num.max(f.order, slot.order + 1) }
+    let bytes = f.encode()
+    // Read it back first: a demo that hands over nonsense must not replace a good save with it.
+    let whole = try { save.File.decode(bytes)? == f } catch { save.Bad.Foreign | save.Bad.Damaged | save.Bad.Newer | save.Bad.Incomplete => false }
+    if !whole || f.demo != s.demo {
+        s.note = "THIS MOMENT CANNOT BE SAVED"
+        return false
+    }
+    s.slots[i] = Slot { state: .Good, bytes: bytes.into_vec(), title: f.title.clone(), played: f.played, order: f.order, fresh: true }
+    s.since = 0
+    if i < SLOTS { s.note = "SAVED" }
+    true
+}
+
+pub fn Shelf.bring<D: Keeps>(mut s: Shelf, bytes: [u8], mut demo: D) -> bool {
+    try {
+        let f = save.File.decode(bytes)?
+        if f.demo != s.demo { fail save.Bad.Foreign }
+        demo.load(f)?
+        s.played = f.played
+        s.since = 0
+        true
+    } catch {
+        e => {
+            s.note = match e {
+                .Newer => "THIS SAVE IS FROM A NEWER VERSION"
+                .Foreign => "THIS SAVE BELONGS TO SOMETHING ELSE"
+                _ => "THIS SAVE IS DAMAGED"
+            }
+            false
+        }
+    }
+}
+
+/// The next file to store: slot number from 1, then its bytes. Empty when there is nothing to store. It stays the same
+/// until the host answers.
+pub fn Session.fresh(s: Session) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..ALL_SLOTS {
+        if s.shelf.slots[i].fresh {
+            out.push_u32_le((i + 1).to_u32())
+            out.push_bytes(s.shelf.slots[i].bytes)
+            return out
+        }
+    }
+    out
+}
+
+/// A row of the save or load page was chosen.
+pub fn Shelf.choose(mut s: Shelf, page: Page, row: u64) {
+    if page == .Load && s.slots[row].state == .Empty { return }
+    // Saving over something and loading both lose something, so they take two presses.
+    let costs = page == .Load || s.slots[row].state != .Empty
+    if costs && s.sure != .Some(row) {
+        s.sure = .Some(row)
+        s.note = ""
+        return
+    }
+    s.sure = .None
+    s.ask = if page == .Load { .Load(row) } else { .Save(row) }
+}
+
+priv fn slot_name(row: u64) -> str { if row < SLOTS { "SLOT ${row + 1}" } else { "AUTOSAVE ${row - SLOTS + 1}" } }
+
+pub fn Shelf.row_value(s: Shelf, page: Page, row: u64) -> str {
+    if s.sure == .Some(row) { return if page == .Load { "LOAD? CHOOSE AGAIN" } else { "REPLACE? CHOOSE AGAIN" } }
+    let slot = s.slots[row]
+    match slot.state {
+        .Empty => "EMPTY"
+        .Damaged => "DAMAGED"
+        .Newer => "FROM A NEWER VERSION"
+        .Good => "${if s.latest() == .Some(row) { "NEWEST   " } else { "" }}${slot.title}   ${save.clock(slot.played)}"
+    }
+}

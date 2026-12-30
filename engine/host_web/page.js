@@ -2,6 +2,7 @@
 import { Demo, INPUT_BYTES, TELL } from "./demo.js";
 import { Controls } from "./controls.js";
 import { Renderer } from "./renderer.js";
+import { fillSaves, storeSaves } from "./saves.js";
 
 const query = new URLSearchParams(location.search);
 const name = query.get("demo");
@@ -68,6 +69,11 @@ function play(demo, renderer, device, controls, tools) {
   let revision = 0;
   if (tools) demo.tell(TELL.tools, tools.toolState(true, Number(query.get("tools") ?? 0), Number(query.get("view") ?? 0), 0));
   let watch;
+  fillSaves(demo, name);
+  addEventListener("pagehide", () => {
+    demo.tell(TELL.leaving, new Uint8Array());
+    storeSaves(demo, name);
+  });
 
   let last = 0;
   let owed = 0;
@@ -96,6 +102,7 @@ function play(demo, renderer, device, controls, tools) {
         demo.tick(controls.record());
         owed -= 1 / 60;
       }
+      storeSaves(demo, name);
       const moved = performance.now();
       const packet = demo.frame(renderer.renderWidth, renderer.renderHeight);
       const built = performance.now();

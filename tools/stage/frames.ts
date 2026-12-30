@@ -24,6 +24,8 @@ export interface Request {
   /** A developer view, by number, and what to leave out, one bit for each switch. See engine/stage/tools.blood. */
   view?: number;
   without?: number;
+  /** A save to begin from. */
+  load?: string;
 }
 
 export interface Frame {
@@ -43,6 +45,7 @@ export function hostArguments(r: Request): string[] {
   if (r.scale) list.push("--scale", String(r.scale));
   if (r.input) list.push("--input", r.input);
   if (r.view || r.without) list.push("--view", String(r.view ?? 0), "--leave-out", String(r.without ?? 0));
+  if (r.load) list.push("--load", r.load);
   return list;
 }
 
@@ -89,6 +92,7 @@ export async function* webFrames(r: Request): AsyncGenerator<Frame> {
   let problem: string | undefined;
   device.addEventListener("uncapturederror", (e) => problem ??= (e as GPUUncapturedErrorEvent).error.message);
   const demo = await Demo.load(await Deno.readFile(paths.wasmFile(r.demo)), await Deno.readFile(paths.motionFile));
+  if (r.load) demo.begin(await Deno.readFile(r.load));
   const renderer = await Renderer.create(device, await webAssets(r.demo, demo, await webShaders()));
   if (r.view || r.without) demo.tell(TELL.tools, toolState(false, 0, r.view ?? 0, r.without ?? 0));
   renderer.resize(r.width, r.height, r.scale ?? 1);

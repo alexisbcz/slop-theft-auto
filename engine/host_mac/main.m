@@ -6,6 +6,8 @@
 //   --scale S              draw at S times the size and rebuild with MetalFX (1)
 //   --seed N               seed handed to the demo (1)
 //   --window               play live. --save-input FILE keeps what you pressed, --settings FILE the menu choices
+//   --saves DIR            where the saves of this demo are, for --window
+//   --load FILE            begin from this save
 //   --from A --to B --step N   otherwise: write ticks A..B, every Nth, to stdout as raw RGBA
 //   --input FILE           replay a saved input file
 //   --tools N              offer the developer tools and start with this much of them: 0 none, 1 frame rate, 2 all
@@ -19,6 +21,7 @@
 #import "demo.h"
 #import "gpu.h"
 #import "tools.h"
+#import "saves.h"
 #import "window.h"
 
 static NSString *option(NSString *name) { return [NSUserDefaults.standardUserDefaults stringForKey:name]; }
@@ -112,10 +115,14 @@ int main(int argc, const char **argv) {
                                     model:demo.model
                                 materials:required(@"materials")
                                     light:option(@"light") ? contents(@"light") : nil];
+    if (option(@"window")) fillSaves(demo, option(@"saves"));
+    if (option(@"load") && ![demo tell:TELL_BEGIN bytes:contents(@"load")]) {
+      fail(@"the demo refused %@: damaged, from a newer version, or of another demo", option(@"load"));
+    }
     if (option(@"window")) {
       ToolOptions tools = {.ready = option(@"tools") != nil, .show = number(@"tools", 0), .view = number(@"view", 0), .folder = option(@"measured")};
       runWindow(demo, gpu, option(@"title") ?: @"stage", width, height, scale, option(@"shaders"), option(@"save-input"),
-                required(@"keys"), option(@"settings"), tools);
+                required(@"keys"), option(@"settings"), option(@"saves"), tools);
     } else {
       [gpu resizeTo:width by:height scale:scale];
 #if STAGE_TOOLS

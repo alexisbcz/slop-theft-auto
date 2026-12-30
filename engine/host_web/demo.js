@@ -2,7 +2,8 @@
 
 const ABI_VERSION = 2;
 export const INPUT_BYTES = 64;
-export const TELL = { names: 1, settings: 2, tools: 3, measured: 4 };
+/** Numbers of engine/stage/session.blood. */
+export const TELL = { names: 1, settings: 2, tools: 3, measured: 4, saves: 6, begin: 7, stored: 8, leaving: 9 };
 export const IDLE = new Uint8Array(INPUT_BYTES);
 
 export class Demo {
@@ -65,8 +66,40 @@ export class Demo {
     return this.#receive((p, n) => this.x.stage_mesh(p, n));
   }
 
+  /** Gives false when a save was refused. */
   tell(kind, bytes) {
-    this.#send(bytes, (p, n) => this.x.stage_tell(this.handle, kind, p, n));
+    return this.#send(bytes, (p, n) => this.x.stage_tell(this.handle, kind, p, n)) !== 0;
+  }
+
+  /** Hands over every save on this computer, as pairs of slot number and file. */
+  tellSaves(files) {
+    const all = new Uint8Array(files.reduce((sum, [, file]) => sum + 8 + file.length, 0));
+    const view = new DataView(all.buffer);
+    let at = 0;
+    for (const [slot, file] of files) {
+      view.setUint32(at, slot, true);
+      view.setUint32(at + 4, file.length, true);
+      all.set(file, at + 8);
+      at += 8 + file.length;
+    }
+    this.tell(TELL.saves, all);
+  }
+
+  /** Goes to a saved moment, before the first tick. */
+  begin(file) {
+    if (!this.x.stage_fresh) throw new Error("this demo cannot be saved or loaded, see docs/saves.md");
+    if (!this.tell(TELL.begin, file)) throw new Error("the demo refused the save: damaged, from a newer version, or of another demo");
+  }
+
+  /** The next save to store, or undefined. Stays the same until `answer`. */
+  fresh() {
+    const bytes = this.x.stage_fresh && this.#receive((p, n) => this.x.stage_fresh(this.handle, p, n));
+    if (!bytes?.length) return undefined;
+    return { slot: new DataView(bytes.buffer).getUint32(0, true), file: bytes.subarray(4) };
+  }
+
+  answer(slot, stored) {
+    this.tell(TELL.stored, new Uint8Array(new Uint32Array([slot, stored ? 1 : 0]).buffer));
   }
 
   /** What the demo wants from its host; the bytes are listed in engine/stage/session.blood. */

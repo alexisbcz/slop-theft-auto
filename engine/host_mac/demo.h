@@ -3,6 +3,8 @@
 
 enum { INPUT_BYTES = 64 };
 enum { TELL_NAMES = 1, TELL_SETTINGS = 2, TELL_TOOLS = 3, TELL_MEASURED = 4 };
+// Numbers of engine/stage/session.blood that concern saves.
+enum { TELL_SAVES = 4, TELL_BEGIN = 5, TELL_STORED = 6, TELL_LEAVING = 7 };
 
 /// What the demo wants from its host, as written by engine/stage/session.blood.
 typedef struct {
@@ -20,7 +22,14 @@ typedef struct {
 
 /// `motion` is engine/assets/people.motion.
 - (instancetype)initWithLibrary:(NSString *)path seed:(uint32_t)seed motion:(NSData *)motion;
-- (void)tell:(uint32_t)kind bytes:(NSData *)bytes;
+/// Repeated after a reload. Returns NO when a save was refused.
+- (BOOL)tell:(uint32_t)kind bytes:(NSData *)bytes;
+/// The next save to store: slot number, then the file. Empty when there is none.
+- (NSData *)fresh;
+/// Says that a save is on the disk, or could not be written.
+- (void)answer:(uint32_t)slot stored:(BOOL)stored;
+/// The window closes: the last chance to save.
+- (void)leave;
 - (Wish)wish;
 /// The settings to keep, as of the last `wish`.
 @property(readonly) NSData *settings;
