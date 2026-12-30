@@ -9,6 +9,8 @@ const FAR_WALL: f32 = 19.8
 /// Kerb line of the side street, and its other side.
 const SIDE: f32 = -9.0
 const SIDE_FAR: f32 = -16.5
+/// Where the houses on the near side of the corner begin.
+const HOUSES: f32 = -5.7
 const TURN: f32 = 4.0
 const WEST: f32 = -60.0
 const EAST: f32 = 60.0
@@ -65,4 +67,22 @@ priv fn road_condition(x: f32, z: f32) -> f32 {
         }
     }
     std.f32.clamp(0.50 - worn * 0.42 + streets.bumps(x * 0.21, z * 0.5, 21) * 0.12, 0.0, 1.0)
+}
+
+/// What the road's surface needs to know: the middle of the nearest lane, and the nearest kerb.
+priv fn on_road(x: f32, z: f32) -> streets.Marks {
+    // The far corner is a mirror image of the near one.
+    let near = std.f32.min(-from_kerb(x, z), -from_kerb(SIDE + SIDE_FAR - x, z))
+    let kerb = std.f32.max(0.0, std.f32.min(near, (FAR - z).abs()))
+    if z >= NEAR { return streets.Marks { first: streets.nearest(z, [9.75, 13.15]), second: kerb } }
+    streets.Marks { first: (x - (SIDE + SIDE_FAR) * 0.5).abs(), second: kerb }
+}
+
+/// What a pavement needs to know: the nearest wall.
+priv fn on_walk(x: f32, z: f32) -> streets.Marks {
+    if z > NEAR { return streets.Marks { first: std.f32.max(0.0, FAR_WALL - z) } }
+    let wall = building.v2(-5.7, 0.0)
+    let near_x = if x < (SIDE + SIDE_FAR) * 0.5 { SIDE + SIDE_FAR - x } else { x }
+    let (a, b) = (std.f32.max(0.0, wall.x - near_x), std.f32.max(0.0, z))
+    streets.Marks { first: std.f32.sqrt(a * a + b * b) }
 }

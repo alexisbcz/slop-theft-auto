@@ -1,7 +1,10 @@
 // Sun shadows and highlights, for models and for people among them.
 
 fn shadow_in(map: texture_depth_2d, matrix: mat4x4f, world: vec3f, normal: vec3f, texel: f32, r: i32) -> vec2f {
-  let p = (matrix * vec4f(world + normal * texel * 1.6, 1.0)).xyz;
+  // Under a low sun the soft edge reaches deeper into flat ground, which would then shade itself in ripples.
+  let low = 1.0 - smoothstep(0.1, 0.35, abs(dot(normal, globals.sun.xyz)));
+  let off = texel * select(1.6, mix(1.6, 1.5 + f32(r), low), globals.look.y > 0.5);
+  let p = (matrix * vec4f(world + normal * off, 1.0)).xyz;
   let edge = max(abs(p.x), abs(p.y));
   if edge >= 1.0 || p.z >= 1.0 { return vec2f(1.0, 0.0); }
   let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
@@ -36,7 +39,13 @@ fn sun_reaching(world: vec3f, normal: vec3f) -> f32 {
 
 fn fresnel(f0: vec3f, c: f32) -> vec3f { return f0 + (1.0 - f0) * pow(1.0 - c, 5.0); }
 
-fn highlight(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
+// The sun is a disc of 0.53 degrees: one over the square of its radius seen from here.
+const SUN_LIMIT: f32 = 46000.0;
+
+// Light is counted by what a white wall sends back, which is pi times less than what arrives: hence no pi below the
+// line in `d`. The mirror image of a lamp is never brighter than the lamp, and `limit` says how bright that is: its
+// distance over its radius, squared.
+fn highlight(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f, limit: f32) -> vec3f {
   let h = normalize(v + l);
   let nl = max(dot(n, l), 0.0);
   let nv = max(dot(n, v), 1e-3);
@@ -44,9 +53,18 @@ fn highlight(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
   let a = rough * rough;
   let a2 = a * a;
   let q = nh * nh * (a2 - 1.0) + 1.0;
-  let d = a2 / (3.14159265 * q * q);
+  let d = a2 / (q * q);
   let k = nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2);
-  return fresnel(f0, max(dot(v, h), 0.0)) * min(d * 0.5 / max(k, 1e-5), 40.0) * nl;
+  let f = fresnel(f0, max(dot(v, h), 0.0));
+  // The paints and lamps of the studio were chosen by eye with weaker highlights.
+  if globals.look.y < 0.5 { return f * min(d / 3.14159265 * 0.5 / max(k, 1e-5), 40.0) * nl; }
+  return f * min(d * 0.5 / max(k, 1e-5) * nl, limit);
+}
+
+// The same limit for a lamp, from the square of its distance. No bulb is smaller than a centimetre.
+fn lamp_limit(lamp: Lamp, far2: f32) -> f32 {
+  let radius = max(lamp.size, 0.01);
+  return max(far2 / (radius * radius), 1.0);
 }
 
 // How much of light from all around a smooth surface reflects, after Karis.

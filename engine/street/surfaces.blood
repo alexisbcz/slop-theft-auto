@@ -1,0 +1,99 @@
+namespace streets
+
+// The ground shaders need to know where things are: the lane, the kerb, the nearest wall. Street materials have no
+// textures, so their texture coordinates carry these distances. The shader finds them by the large number added.
+
+/// Matches `MARKED` in `street_materials.wgsl`.
+const MARKED: f32 = 4096.0
+/// So far away that it changes nothing.
+pub const FAR_OFF: f32 = 90.0
+
+/// Two distances in metres that a ground shader reads.
+///
+/// ROAD, ROAD_PAINT and SETT: to the middle of the lane, and to the kerb. WALK: to the nearest wall or post, and to the
+/// kerb when it lies in the gutter. KERB: to the nearer end of the block, and up from the gutter.
+@derive(Copy)
+pub struct Marks {
+    pub first: f32 = FAR_OFF
+    pub second: f32 = FAR_OFF
+}
+
+priv fn Marks.uv(m: Marks) -> math.Vec2 {
+    building.v2(MARKED + std.f32.clamp(m.first, 0.0, FAR_OFF), MARKED + std.f32.clamp(m.second, 0.0, FAR_OFF))
+}
+
+/// Writes distances on ground that already lies in its place. `at` gets the world's x and z.
+pub fn mark(mut mesh: stage.Mesh, at: (f32, f32) -> Marks) {
+    for i in 0..mesh.vertices.len() {
+        let p = mesh.vertices[i].position
+        mesh.vertices[i].uv = at(p.x, p.z).uv()
+    }
+}
+
+/// Distance to the nearest of several lines that run along the road.
+pub fn nearest(z: f32, lines: [f32]) -> f32 {
+    let best = FAR_OFF
+    for l in lines { best = std.f32.min(best, (z - l).abs()) }
+    best
+}
+
+/// Tells each block of a kerb made by [[kerb]] where it ends and how high it stands over the gutter. Do it before the
+/// mesh is appended to another one.
+pub fn mark_kerb(mut mesh: stage.Mesh, gutter: (f32, f32) -> f32) {
+    // A sweep starts counting again at every block.
+    mark_blocks(mut mesh, gutter) { v => v.uv.x }
+}
+
+/// The same for blocks made by [[separator]], which run along x.
+pub fn mark_separator(mut mesh: stage.Mesh, road: (f32, f32) -> f32) { mark_blocks(mut mesh, road) { v => v.position.x } }
+
+priv fn mark_blocks(mut mesh: stage.Mesh, ground: (f32, f32) -> f32, along: stage.ModelVertex -> f32) {
+    let from: u64 = 0
+    while from < mesh.vertices.len() {
+        let piece = mesh.vertices[from].piece
+        let to = from
+        let (low, high) = (1.0e9f32, -1.0e9f32)
+        while to < mesh.vertices.len() && mesh.vertices[to].piece == piece {
+            low = std.f32.min(low, along(mesh.vertices[to]))
+            high = std.f32.max(high, along(mesh.vertices[to]))
+            to += 1
+        }
+        for i in from..to {
+            let v = mesh.vertices[i]
+            let a = along(v)
+            let end = std.f32.min(a - low, high - a)
+            mesh.vertices[i].uv = Marks { first: end, second: v.position.y - ground(v.position.x, v.position.z) }.uv()
+        }
+        from = to
+    }
+}
+
+/// A ring of dirty pavement round the foot of a post. It must continue the pavement it lies on, so `m` holds that
+/// pavement, already marked, and `piece` is the pavement's own number. `kept` moves a point that would lie beyond the
+/// pavement back to its edge.
+pub fn foot_stain(mut m: building.Maker, land: Land, piece: u32, at: math.Vec2, radius: f32, condition: f32, kept: math.Vec2 -> math.Vec2) {
+    let sides: u32 = 20
+    let steps = [-0.02f32, 0.0, 0.04, 0.10, 0.20, 0.45]
+    let first = m.mesh.vertices.len().to_u32()
+    let (own_piece, own_open) = (m.piece, m.open)
+    m.piece = piece
+    m.open = condition
+    for i in 0..steps.len() {
+        for k in 0..sides {
+            let (s, c) = std.f32.sin_cos(k.to_f32() / sides.to_f32() * building.TURN)
+            let r = radius + steps[i]
+            let q = kept(building.v2(at.x + c * r, at.y + s * r))
+            let (x, z) = (q.x, q.y)
+            let _ = m.vertex(building.v3(x, land.height(x, z) + 0.0014, z), land.normal(x, z), Marks { first: std.f32.max(steps[i], 0.0) }.uv())
+        }
+    }
+    m.piece = own_piece
+    m.open = own_open
+    for i in 0..steps.len().to_u32() - 1 {
+        for k in 0..sides {
+            let (a, b) = (first + i * sides + k, first + i * sides + (k + 1) % sides)
+            m.triangle(a, b, b + sides)
+            m.triangle(a, b + sides, a + sides)
+        }
+    }
+}

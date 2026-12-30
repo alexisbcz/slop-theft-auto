@@ -123,13 +123,12 @@ priv fn Shown.put(mut out: Shown, s: Shape, p: Pose, seed: u32) {
     for part in s.parts { out.copies.push(stage.Placement { part: part.0, position: p.at, rotation: p.turn, tint: part.1, seed }) }
 }
 
-/// `at` is the middle of a lens. The light leaves from just in front of it.
-priv fn Shown.shine(mut out: Shown, p: Pose, ahead: f32, color: LampColor, strength: f32, reach: f32) {
-    let c = color.light()
+/// `at` is the middle of a lens. The light leaves from just in front of it, `cd` candela strong.
+priv fn Shown.shine(mut out: Shown, p: Pose, ahead: f32, color: LampColor, cd: f32, reach: f32) {
     out.lamps.push(stage.Lamp {
         position: p.at.add(p.turn.mul_vec3(building.v3(0.0, 0.0, ahead))),
         reach,
-        color: rgb(c.r * strength, c.g * strength, c.b * strength),
+        color: stage.candela(cd, color.light()),
         size: ahead * 0.5,
     })
 }
@@ -145,7 +144,7 @@ priv fn Shown.lenses(mut out: Shown, heights: [f32], lens: Lens, hood: Shape, li
         // Hoods are fitted by hand, and one is often knocked askew.
         let knock = if chance(seed, 90) > 0.6 && i.to_u32() == seed % 3 { 0.10f32 } else { 0.02 }
         out.put(hood, Pose { at: at.at, turn: at.turn.mul(math.Quat.from_rotation_z(jitter(seed, 91 + i.to_u32(), knock))) }, seed)
-        if on { if big { out.shine(at, 0.09, color, 0.10, 1.1) } else { out.shine(at, 0.045, color, 0.025, 0.45) } }
+        if on { if big { out.shine(at, 0.09, color, 200.0, 1.1) } else { out.shine(at, 0.045, color, 40.0, 0.45) } }
     }
 }
 
@@ -176,8 +175,8 @@ priv fn Signals.people_signal(s: Signals, mut out: Shown, light: Light, post: Po
     out.put(if l.red { s.waits.1 } else { s.waits.0 }, red, seed)
     out.put(if l.green { s.walks.1 } else { s.walks.0 }, green, seed)
     let up = building.v3(0.0, 0.11, 0.0)
-    if l.red { out.shine(red.inside(up, 0.0), 0.045, .Red, 0.006, 0.4) }
-    if l.green { out.shine(green.inside(up, 0.0), 0.045, .Green, 0.006, 0.4) }
+    if l.red { out.shine(red.inside(up, 0.0), 0.045, .Red, 20.0, 0.4) }
+    if l.green { out.shine(green.inside(up, 0.0), 0.045, .Green, 20.0, 0.4) }
 }
 
 /// The post at the stop line, on the right-hand pavement about 0.6 m from the kerb. Its big head looks at arriving

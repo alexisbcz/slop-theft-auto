@@ -2,7 +2,7 @@ namespace stage
 
 /// Raise this when the packet layout changes, together with `packet.version` in
 /// `engine/render/graph.json`. Hosts refuse a version they were not built for.
-pub const PACKET_VERSION: u32 = 5
+pub const PACKET_VERSION: u32 = 6
 /// `STAF` in ASCII.
 pub const PACKET_MAGIC: u32 = 0x4641_5453
 pub const HEADER_BYTES: u64 = 128
@@ -50,6 +50,8 @@ pub struct Mood {
     /// 0 keeps `exposure` as it is. Towards 1 the picture brightens in dark places, as an eye or a camera would. Needs
     /// [[Frame.light]].
     pub adapt: f32 = 0.0
+    /// Colour of the light that the camera shows as white, in kelvin. 5500 is daylight; about 3800 suits streets lit by lamps.
+    pub white: f32 = 5500.0
 }
 
 pub fn Mood.studio() -> Mood {
@@ -171,7 +173,7 @@ pub fn Frame.encode(f: Frame, tick: u64, width: u32, height: u32) -> std.bytes.B
     out.push_u32_le(lamps.len().to_u32())
     out.push_u32_le(if f.lit { 1 } else { 0 })
     for g in glass { for n in g.window { out.push_u32_le(n) } }
-    out.push_u32_le(0)
+    out.push_u32_le(if f.mood.open_sky { 1 } else { 0 })
     out.push_u32_le(f.view)
     push_globals(mut out, f, lens, width.to_f32(), height.to_f32(), glass, lamps.len())
     for s in f.shapes {
@@ -295,7 +297,7 @@ priv fn push_globals(mut out: std.bytes.Bytes, f: Frame, l: Lens, width: f32, he
     let p = f.lamp_power
     push4(mut out, p[0], p[1], p[2], p[3])
     push4(mut out, p[4], p[5], p[6], p[7])
-    push4(mut out, if f.lit { 1.0 } else { 0.0 }, f.mood.adapt, 0.0, 0.0)
+    push4(mut out, if f.lit { 1.0 } else { 0.0 }, f.mood.adapt, f.mood.white, 0.0)
     for i in 0..2u64 {
         let (m, g) = (l.mirrors[i], glass[i])
         push_mat4(mut out, m.camera)

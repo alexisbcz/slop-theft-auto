@@ -21,12 +21,15 @@ pub fn LampColor.light(c: LampColor) -> stage.Color {
     }
 }
 
-/// Tint that makes `building.GLOW` send out `color` times `strength`. Undoes the colour and strength of that material.
-/// `white` is added to every part, as when a camera is dazzled.
-priv fn glow(color: stage.Color, strength: f32, white: f32) -> stage.Color {
-    let k = strength / 9.0
-    rgb((color.r + white) * k, (color.g + white) * k / 0.80, (color.b + white) * k / 0.55)
+/// Tint that makes `building.GLOW` send out `color` with so many candela per square metre. Undoes the colour and
+/// strength of that material. A lit lens gives the same light by day and by night; only the camera changes.
+pub fn glow(color: stage.Color, nits: f32) -> stage.Color {
+    let k = stage.nits(nits) / 3.0
+    rgb(color.r * k, color.g * k / 0.72, color.b * k / 0.38)
 }
+
+/// 200 candela from a lens 0.2 m wide.
+const LENS_NITS: f32 = 6400.0
 
 priv fn mm2(x: f32, y: f32) -> math.Vec2 { building.v2(x * 0.001, y * 0.001) }
 
@@ -269,8 +272,8 @@ pub fn lit_lens(radius: f32, color: LampColor) -> Vec<Piece> {
     rays.lathe(towards_reader(building.v3(0.0, 0.0, lift)), [building.v2(radius * 0.13, dome(radius, proud, radius * 0.13)), building.v2(0.0, proud)], 12)
     spokes(mut rays, radius, 18, radius * 0.008, 0.055)
     [
-        Piece { mesh: m.mesh, tint: glow(color.light(), 0.55, 0.0) },
-        Piece { mesh: rays.mesh, tint: glow(color.light(), 1.7, 0.035) },
+        Piece { mesh: m.mesh, tint: glow(color.light(), LENS_NITS * 0.8) },
+        Piece { mesh: rays.mesh, tint: glow(color.light(), LENS_NITS * 2.4) },
     ]
 }
 
@@ -280,7 +283,7 @@ priv fn figure(outline: [math.Vec2], size: f32, color: Option<LampColor>, grey: 
     let shape = [p.scale(size) for p in outline]
     m.polygon(shape, facing_plane(0.0), true)
     let tint = match color {
-        .Some(c) => glow(c.light(), 0.85, 0.01)
+        .Some(c) => glow(c.light(), LENS_NITS)
         .None => rgb(grey, grey, grey * 0.97)
     }
     Piece { mesh: m.mesh, tint }

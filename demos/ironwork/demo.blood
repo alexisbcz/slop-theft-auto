@@ -85,7 +85,7 @@ pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
         fog: 0.0,
         shadow_area: std.f32.clamp(distance * 1.6, 5.0, 40.0),
         far_shadow_area: 70.0,
-        exposure: 0.9,
+        exposure: 0.42,
         ..stage.Mood.studio()
     }
     let copies = d.scene.copies.clone()

@@ -1,6 +1,6 @@
 {
   "about": "The whole renderer, as data. Both hosts read this file, so a new pass is added here and in shaders/, not in the hosts.",
-  "packet": { "version": 5, "header": 128, "globals": 656, "placement": 48, "draw": 16, "lamp": 48, "shape": 64, "glyph": 48, "person": 32, "bone": 48, "bones": 52, "sign": 64},
+  "packet": { "version": 6, "header": 128, "globals": 656, "placement": 48, "draw": 16, "lamp": 48, "shape": 64, "glyph": 48, "person": 32, "bone": 48, "bones": 52, "sign": 64},
   "bindings": {
     "globals": 0, "shapes": 1, "vertices": 2, "glyphs": 3,
     "shadow_map": 4, "shadow_sampler": 5, "normal_map": 6, "depth_map": 7,
@@ -9,7 +9,7 @@
     "image": 16, "placements": 17, "model": 18, "lamps": 19,
     "far_shadow_map": 20, "mirror_map": 21, "surface_color": 22, "surface_detail": 23,
     "repeat_sampler": 15,
-    "light_info": 25, "light_parts": 26, "light_map": 27, "light_sight": 28, "meter_map": 29, "bloom_a": 30, "bloom_b": 31, "ao_raw_map": 32, "second_mirror_map": 33,
+    "light_info": 25, "light_parts": 26, "light_map": 27, "light_sight": 28, "meter_map": 29, "glow": 30, "scene_ms": 31, "ao_raw_map": 32, "second_mirror_map": 33,
     "look_color": 34, "look_normal": 35, "look_surface": 36
   },
   "samplers": {
@@ -34,11 +34,17 @@
     "depth_map": { "size": "render", "format": "depth32float" },
     "ao_raw_map": { "size": "render", "format": "r8unorm" },
     "ao_map": { "size": "render", "format": "r8unorm" },
-    "scene_ms": { "size": "render", "format": "rgba8unorm", "samples": 4},
+    "studio_ms": { "size": "render", "format": "rgba8unorm", "samples": 4},
+    "scene_ms": { "size": "render", "format": "rgba16float", "samples": 4},
     "scene_depth": { "size": "render", "format": "depth32float", "samples": 4},
     "image": { "size": "render", "format": "rgba8unorm" },
-    "bloom_a": { "size": [480, 270], "format": "rgba16float" },
-    "bloom_b": { "size": [480, 270], "format": "rgba16float" }
+    "glow_1": { "size": "render", "divide": 2, "format": "rgba16float" },
+    "glow_2": { "size": "render", "divide": 4, "format": "rgba16float" },
+    "glow_3": { "size": "render", "divide": 8, "format": "rgba16float" },
+    "glow_4": { "size": "render", "divide": 16, "format": "rgba16float" },
+    "glow_5": { "size": "render", "divide": 32, "format": "rgba16float" },
+    "glow_6": { "size": "render", "divide": 64, "format": "rgba16float" },
+    "glow_7": { "size": "render", "divide": 128, "format": "rgba16float" }
   },
   "passes": [
     {
@@ -139,8 +145,10 @@
       ]
     },
     {
-      "name": "scene",
-      "color": { "texture": "scene_ms", "clear": [0, 0, 0, 1], "resolve": "image" },
+      "name": "studio",
+      "about": "The lit picture of the plain studio, straight in display colours. It draws the same things as the scene pass.",
+      "when": "studio",
+      "color": { "texture": "studio_ms", "clear": [0, 0, 0, 1], "resolve": "image" },
       "depth": { "texture": "scene_depth", "clear": 0},
       "draws": [
         { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map"] },
@@ -156,36 +164,136 @@
       ]
     },
     {
-      "name": "bright",
-      "about": "This pass and the next three add the soft shine around bulbs and bright windows.",
-      "when": "lit",
-      "color": { "texture": "bloom_a", "clear": [0, 0, 0, 1] },
+      "name": "scene",
+      "about": "The lit picture under the open sky, in linear light. The tone pass reads all four samples of a pixel.",
+      "when": "open",
+      "color": { "texture": "scene_ms", "clear": [0, 0, 0, 1] },
+      "depth": { "texture": "scene_depth", "clear": 0},
       "draws": [
-        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_bright", "bind": ["image", "linear_sampler"] }
+        { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map"] },
+        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "lamps", "shadow_map", "shadow_sampler", "ao_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person", "fragment": "fs_person", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "looks", "shader": "people", "vertex": "vs_look", "fragment": "fs_look", "cull": "back", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look", "fragment": "fs_look_cut", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_depth", "cull": "back", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
+        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_model", "cull": "back", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "mirrors", "shader": "mirror", "vertex": "vs_mirror", "fragment": "fs_mirror", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "mirror_map", "second_mirror_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "glass", "shader": "model", "vertex": "vs_model", "fragment": "fs_glass", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "signs", "shader": "signs", "vertex": "vs_sign", "fragment": "fs_sign", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "signs", "font_map", "linear_sampler"] }
       ]
     },
     {
-      "name": "bloom_across",
-      "when": "lit",
-      "color": { "texture": "bloom_b", "clear": [0, 0, 0, 1] },
+      "name": "glow_1",
+      "about": "Lens glow: seven pictures, each half the size of the one before, and then up again, each added to the next.",
+      "when": "open",
+      "color": { "texture": "glow_1", "clear": [0, 0, 0, 1] },
       "draws": [
-        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_across", "bind": ["bloom_a", "linear_sampler"] }
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_first", "bind": ["scene_ms"] }
       ]
     },
     {
-      "name": "bloom_down",
-      "when": "lit",
-      "color": { "texture": "bloom_a", "clear": [0, 0, 0, 1] },
+      "name": "glow_2",
+      "when": "open",
+      "color": { "texture": "glow_2", "clear": [0, 0, 0, 1] },
       "draws": [
-        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_down", "bind": ["bloom_b", "linear_sampler"] }
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_halve", "bind": ["glow", "linear_sampler"], "read": { "glow": "glow_1" } }
       ]
     },
     {
-      "name": "glow",
-      "when": "lit",
-      "color": { "texture": "image" },
+      "name": "glow_3",
+      "when": "open",
+      "color": { "texture": "glow_3", "clear": [0, 0, 0, 1] },
       "draws": [
-        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_glow", "blend": "premultiplied", "bind": ["globals", "bloom_a", "linear_sampler"] }
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_halve", "bind": ["glow", "linear_sampler"], "read": { "glow": "glow_2" } }
+      ]
+    },
+    {
+      "name": "glow_4",
+      "when": "open",
+      "color": { "texture": "glow_4", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_halve", "bind": ["glow", "linear_sampler"], "read": { "glow": "glow_3" } }
+      ]
+    },
+    {
+      "name": "glow_5",
+      "when": "open",
+      "color": { "texture": "glow_5", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_halve", "bind": ["glow", "linear_sampler"], "read": { "glow": "glow_4" } }
+      ]
+    },
+    {
+      "name": "glow_6",
+      "when": "open",
+      "color": { "texture": "glow_6", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_halve", "bind": ["glow", "linear_sampler"], "read": { "glow": "glow_5" } }
+      ]
+    },
+    {
+      "name": "glow_7",
+      "when": "open",
+      "color": { "texture": "glow_7", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_halve", "bind": ["glow", "linear_sampler"], "read": { "glow": "glow_6" } }
+      ]
+    },
+    {
+      "name": "rise_6",
+      "when": "open",
+      "color": { "texture": "glow_6" },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_rise_first", "blend": "premultiplied", "bind": ["globals", "glow", "linear_sampler"], "read": { "glow": "glow_7" } }
+      ]
+    },
+    {
+      "name": "rise_5",
+      "when": "open",
+      "color": { "texture": "glow_5" },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_rise", "blend": "premultiplied", "bind": ["globals", "glow", "linear_sampler"], "read": { "glow": "glow_6" } }
+      ]
+    },
+    {
+      "name": "rise_4",
+      "when": "open",
+      "color": { "texture": "glow_4" },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_rise", "blend": "premultiplied", "bind": ["globals", "glow", "linear_sampler"], "read": { "glow": "glow_5" } }
+      ]
+    },
+    {
+      "name": "rise_3",
+      "when": "open",
+      "color": { "texture": "glow_3" },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_rise", "blend": "premultiplied", "bind": ["globals", "glow", "linear_sampler"], "read": { "glow": "glow_4" } }
+      ]
+    },
+    {
+      "name": "rise_2",
+      "when": "open",
+      "color": { "texture": "glow_2" },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_rise", "blend": "premultiplied", "bind": ["globals", "glow", "linear_sampler"], "read": { "glow": "glow_3" } }
+      ]
+    },
+    {
+      "name": "rise_1",
+      "when": "open",
+      "color": { "texture": "glow_1" },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_rise", "blend": "premultiplied", "bind": ["globals", "glow", "linear_sampler"], "read": { "glow": "glow_2" } }
+      ]
+    },
+    {
+      "name": "tone",
+      "about": "Adds the glow and turns light into a picture: film, white balance, dither.",
+      "when": "open",
+      "color": { "texture": "image", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "tone", "vertex": "vs_tone", "fragment": "fs_tone", "bind": ["globals", "scene_ms", "glow", "linear_sampler"], "read": { "glow": "glow_1" } }
       ]
     },
     {

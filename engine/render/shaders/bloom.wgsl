@@ -1,46 +1,36 @@
-// The soft shine around bulbs and bright windows, as a lens gives it. Works on the finished picture: what is nearly
-// white is copied small, blurred twice, and laid over the picture so that nothing passes white.
+// The glow a lens puts around light. A small share of all light, from bright things and dark ones alike, lands beside
+// its place, so a lamp glows by how bright it is and a white wall hardly at all. The picture is halved again and again
+// (glow_1 to glow_7), then the small pictures are added up from the smallest to the largest.
 
 @vertex
-fn vs_bloom(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
-}
+fn vs_bloom(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return fullscreen(i); }
 
-const SMALL = vec2f(480.0, 270.0);
-
+// Every sample counts the same, so that a lamp smaller than a pixel still gives all its light.
 @fragment
-fn fs_bright(@builtin(position) at: vec4f) -> @location(0) vec4f {
+fn fs_first(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let last = vec2i(textureDimensions(scene_ms)) - 1;
+  let corner = vec2i(at.xy) * 2;
   var sum = vec3f(0.0);
   for (var i = 0; i < 16; i++) {
-    let o = (vec2f(f32(i & 3), f32(i >> 2u)) - 1.5) * 0.25;
-    let c = textureSampleLevel(image, linear_sampler, (at.xy + o) / SMALL, 0.0).rgb;
-    let top = max(c.r, max(c.g, c.b));
-    sum += c * smoothstep(0.86, 1.0, top);
+    sum += textureLoad(scene_ms, min(corner + vec2i(i & 1, (i >> 1u) & 1), last), i >> 2u).rgb;
   }
   return vec4f(sum / 16.0, 1.0);
 }
 
-fn spread(map: texture_2d<f32>, at: vec2f, step: vec2f) -> vec4f {
-  var sum = vec3f(0.0);
-  var whole = 0.0;
-  for (var i = -12; i <= 12; i++) {
-    let x = f32(i);
-    // A narrow glow and a wide one.
-    let w = exp(-x * x / 6.0) + 0.22 * exp(-x * x / 70.0);
-    sum += textureSampleLevel(map, linear_sampler, (at + step * x) / SMALL, 0.0).rgb * w;
-    whole += w;
-  }
-  return vec4f(sum / whole, 1.0);
+@fragment
+fn fs_halve(@builtin(position) at: vec4f) -> @location(0) vec4f { return vec4f(around(at.xy * 2.0, 0.75), 1.0); }
+
+// Adds a small picture to the next larger one. The larger one keeps only its own share: blending multiplies it by what
+// alpha leaves. The smallest has not had its share taken yet, so `own` does that.
+fn risen(at: vec2f, own: f32) -> vec4f {
+  return vec4f(around(at * 0.5, 0.5) * own, 1.0 - lens_share(glow_level() - 1));
 }
 
-@fragment
-fn fs_across(@builtin(position) at: vec4f) -> @location(0) vec4f { return spread(bloom_a, at.xy, vec2f(1.0, 0.0)); }
+// Which picture of the chain `glow` is.
+fn glow_level() -> i32 { return i32(round(log2(globals.viewport.y / f32(textureDimensions(glow).y)))); }
 
 @fragment
-fn fs_down(@builtin(position) at: vec4f) -> @location(0) vec4f { return spread(bloom_b, at.xy, vec2f(0.0, 1.0)); }
+fn fs_rise_first(@builtin(position) at: vec4f) -> @location(0) vec4f { return risen(at.xy, lens_share(GLOWS)); }
 
 @fragment
-fn fs_glow(@builtin(position) at: vec4f) -> @location(0) vec4f {
-  let c = textureSampleLevel(bloom_a, linear_sampler, at.xy / globals.viewport.xy, 0.0).rgb * 0.45;
-  return vec4f(c, max(c.r, max(c.g, c.b)));
-}
+fn fs_rise(@builtin(position) at: vec4f) -> @location(0) vec4f { return risen(at.xy, 1.0); }

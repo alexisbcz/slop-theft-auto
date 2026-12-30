@@ -1,0 +1,9 @@
+/// `show_surfaces`: worn ground, stone and painted metal side by side, to look at closely.
+Package {
+    name: "show_surfaces"
+    src: "."
+    entry: "show_surfaces.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "streets", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

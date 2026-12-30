@@ -112,8 +112,9 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
   var s = surface(in, dx, dy, du, dv);
   // A lamp that is off is still white glass.
   let power = placements[in.copy].tint;
-  // A glow without a tint is a warm bulb. A tint says exactly what comes out, for milky globes and windows.
-  let bulb = select(s.color * 3.0, vec3f(12.0, 8.9, 5.2), all(power.rgb > vec3f(0.99)));
+  // A glow without a tint is a bulb of 3000 K, the colour of the light it gives. A tint says exactly what comes out, for
+  // milky globes and windows.
+  let bulb = select(s.color * 3.0, vec3f(16.4, 7.9, 2.5), all(power.rgb > vec3f(0.99)));
   let glowing = select(vec3f(0.0), bulb, in.paint == GLOW);
   if in.paint == GLOW { s.color = vec3f(0.6); }
   if in.paint >= 32u { s = street_surface(in, s, dx, dy); }
@@ -150,8 +151,8 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
   let facing = dot(flat_normal, globals.sun.xyz);
   if facing > 0.0 && globals.sun.w > 0.0 {
     let sun = sun_reaching(in.world, flat_normal) * sun_light();
-    var shine = highlight(s.normal, v, globals.sun.xyz, rough, f0);
-    if coated { shine = highlight(s.coat_normal, v, globals.sun.xyz, coat, vec3f(0.04)); }
+    var shine = highlight(s.normal, v, globals.sun.xyz, rough, f0, SUN_LIMIT);
+    if coated { shine = highlight(s.coat_normal, v, globals.sun.xyz, coat, vec3f(0.04), SUN_LIMIT); }
     light += (matt * max(dot(s.normal, globals.sun.xyz), 0.0) + shine) * sun;
   }
   let thin = in.paint == CLOTH;
@@ -186,7 +187,7 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
     // A ball that glows gives a wider and weaker highlight than a point.
     let top = select(rough, coat, coated);
     let wide = clamp(top + lamp.size / sqrt(far2) * 0.5, 0.0, 1.0);
-    let shine = highlight(select(s.normal, s.coat_normal, coated), v, l, wide, select(f0, vec3f(0.04), coated)) * pow(top / wide, 4.0);
+    let shine = highlight(select(s.normal, s.coat_normal, coated), v, l, wide, select(f0, vec3f(0.04), coated), lamp_limit(lamp, far2)) * pow(top / wide, 4.0);
     light += (matt * max(dot(s.normal, l), 0.0) + shine) * strength;
     if in.paint == FILM { light += film_return(s, l, v) * strength; }
   }
@@ -258,7 +259,7 @@ fn fs_sky_in_first(in: Sky) -> @location(0) vec4f { return sky_in_mirror(in, 0u)
 fn fs_sky_in_second(in: Sky) -> @location(0) vec4f { return sky_in_mirror(in, 1u); }
 
 // Window glass: it adds its reflection and takes a little of what is behind it.
-fn glass(in: Out, eye: vec3f) -> vec3f {
+fn glass(in: Out, eye: vec3f) -> vec4f {
   let v = normalize(eye - in.world);
   var n = normalize(in.normal);
   if dot(n, v) < 0.0 { n = -n; }
@@ -275,7 +276,7 @@ fn glass(in: Out, eye: vec3f) -> vec3f {
   // Panes sit deep in the wall, so look for the room or the street a little in front of them.
   let front = in.world + n * 0.35;
   let around = setting(front, n, n, 1.0);
-  let sun = highlight(n, v, globals.sun.xyz, 0.06, vec3f(0.043)) * sun_light() * sun_reaching(in.world, n);
+  let sun = highlight(n, v, globals.sun.xyz, 0.06, vec3f(0.043), SUN_LIMIT) * sun_light() * sun_reaching(in.world, n);
   let seen = reflected(around, front, reflect(-v, n), 0.0, 1.0) * share + sun;
   // Bulbs flash in it: in every cut face of a crystal, and as points in a window at night.
   var flash = vec3f(0.0);
@@ -286,20 +287,23 @@ fn glass(in: Out, eye: vec3f) -> vec3f {
     let l = to / sqrt(far2);
     // Light also comes through and leaves on the near side.
     let side = select(l, reflect(l, n), dot(l, n) < 0.0);
-    flash += highlight(n, v, side, 0.16, vec3f(0.06)) * lamps[i].color / max(far2, 0.02) * lamp_shape(lamps[i], -l);
+    flash += highlight(n, v, side, 0.16, vec3f(0.06), lamp_limit(lamps[i], far2)) * lamps[i].color / max(far2, 0.02) * lamp_shape(lamps[i], -l);
   }
-  return (seen + flash) * exposure();
+  // What the two faces send back does not pass, and the pane itself takes a little.
+  return vec4f((seen + flash) * exposure(), 1.0 - 0.92 * (1.0 - share));
 }
 
 @fragment
 fn fs_glass(in: Out) -> @location(0) vec4f {
-  let color = display(glass(in, globals.eye.xyz), in.clip.xy).rgb;
-  // Light adds up, but the picture holds display steps: this comes close to the sum without ever passing white.
+  let pane = glass(in, globals.eye.xyz);
+  let color = display(pane.rgb, in.clip.xy).rgb;
+  if globals.look.y > 0.5 { return vec4f(color, pane.a); }
+  // The studio adds display steps instead of light: this comes close to the sum without ever passing white.
   return vec4f(color, saturate(0.08 + 0.85 * brightness(color)));
 }
 
 fn glass_in_mirror(in: Out, which: u32) -> vec4f {
-  let color = squeezed(glass(in, mirrored_eye(which)));
+  let color = squeezed(glass(in, mirrored_eye(which)).rgb);
   if behind_mirror(in.world, which) { discard; }
   return vec4f(color, saturate(0.08 + 0.85 * brightness(color)));
 }

@@ -18,5 +18,7 @@ fn vs_sign(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Ou
 @fragment
 fn fs_sign(in: Out) -> @location(0) vec4f {
   let a = ink(in.uv) * in.color.a * exp(-in.far * globals.air.w);
+  // Under the open sky the picture is still linear, and painted signs shine as unlit shapes do.
+  if globals.look.y > 0.5 { return vec4f(max(in.color.rgb, vec3f(0.0)) * 1.6 * a, a); }
   return vec4f(pow(clamp(in.color.rgb, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)) * a, a);
 }

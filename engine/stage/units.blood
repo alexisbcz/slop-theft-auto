@@ -1,0 +1,22 @@
+namespace stage
+
+// Real quantities in the units of `docs/lighting.md`: light is counted by what a white wall sends back, and 1 lux is
+// worth `LUX`.
+
+const LUX: f32 = 1.904e-5
+
+/// `Mood.sun_strength` for so many lux on a surface that faces the sun. A clear noon gives 100 000.
+pub fn sun_lux(lux: f32) -> f32 { lux * 1.12e-5 }
+
+/// `Mood.sky_strength` for so many lux on open ground from the sky alone. A clear noon gives 20 000.
+pub fn sky_lux(lux: f32) -> f32 { lux * 2.25e-5 }
+
+/// `Lamp.color` for so many candela of light with this colour of brightness 1.
+pub fn candela(cd: f32, color: Color) -> Color { Color { r: color.r * cd * LUX, g: color.g * cd * LUX, b: color.b * cd * LUX } }
+
+/// What a glowing surface of so many candela per square metre sends out.
+pub fn nits(cd: f32) -> f32 { cd * LUX * 3.1415927 }
+
+/// `Mood.exposure` of a camera set to this exposure value at ISO 100: about 14.5 at a sunny noon, 3 in a lit street at
+/// night. A light meter means by it that 0.125 * 2^ev candela per square metre are shown as a grey card, 0.18.
+pub fn exposure_value(ev: f32) -> f32 { 0.18 / nits(0.125 * std.f32.exp2(ev)) }

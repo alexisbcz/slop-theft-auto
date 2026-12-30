@@ -1,0 +1,62 @@
+namespace building
+
+test "a lot is as long as its fronts" {
+    let (plain, none) = HouseKind.Plain.size()
+    assert (plain - plain_house().width()).abs() < 0.001
+    assert none == 0.0
+    assert (HouseKind.Rich.size().0 - rich_house().width()).abs() < 0.001
+    let (front, side) = HouseKind.CornerLeft.size()
+    assert front > 10.0 && side > 10.0
+    let (front2, side2) = HouseKind.CornerRight.size()
+    assert (front - front2).abs() < 0.001 && (side - side2).abs() < 0.001
+}
+
+test "the fronts of a corner meet without a gap" {
+    for kind in [HouseKind.CornerLeft, .CornerRight] {
+        let w = house_wings(kind)
+        let ends = [(w[i].frame.point(math.Vec3.ZERO), w[i].frame.point(v3(w[i].front.width(), 0.0, 0.0))) for i in 0..3u64]
+        // Main front, cut face, side front: on a left corner the cut face ends where the main front starts.
+        if kind == .CornerLeft {
+            assert ends[2].1.sub(ends[1].0).length() < 0.001
+            assert ends[1].1.sub(ends[0].0).length() < 0.001
+        } else {
+            assert ends[0].1.sub(ends[1].0).length() < 0.001
+            assert ends[1].1.sub(ends[2].0).length() < 0.001
+        }
+        for x in w {
+            // Fronts look away from the house, which lies behind both street lines.
+            assert (x.frame.x.cross(math.Vec3.Y).sub(x.frame.z)).length() < 0.001
+        }
+    }
+}
+
+test "every kind builds near and far" {
+    for kind in [HouseKind.Plain, .Rich, .CornerLeft, .CornerRight] {
+        for near in [false, true] {
+            let model = stage.Model.new()
+            let a = house_row(mut model, [HouseLot { at: Frame {}, kind, near, seed: 3 }])
+            assert a.copies.len() > 50
+            assert a.day.len() > 20 && a.night.len() >= a.day.len()
+        }
+    }
+}
+
+test "equal houses share their meshes" {
+    let one = stage.Model.new()
+    let single = house_row(mut one, [HouseLot { at: Frame {}, seed: 3 }])
+    let two = stage.Model.new()
+    let pair = house_row(mut two, [HouseLot { at: Frame {}, seed: 3 }, HouseLot { at: Frame.at(v3(11.4, 0.0, 0.0)), seed: 3 }])
+    assert one.parts.len() == two.parts.len()
+    assert pair.copies.len() == 2 * single.copies.len()
+}
+
+test "a distant house is light" {
+    for kind in [HouseKind.Plain, .Rich] {
+        let model = stage.Model.new()
+        let a = house_row(mut model, [HouseLot { at: Frame {}, kind, distant: true, seed: 3 }])
+        assert a.copies.len() <= 4 && a.day.is_empty() && !a.night.is_empty()
+        let n: u32 = 0
+        for p in model.parts { n += p.index_count / 3 }
+        assert n < 2000
+    }
+}

@@ -35,6 +35,13 @@ Keep probe boxes about 0.1 m away from walls, 0.4 m apart in rooms and 2 m apart
 
 Sun strength 1.12 and sky strength 0.45 make a clear noon. Lamps use the same scale, so a real bulb is near 0.001.
 
+Light is counted by what a white wall sends back: 1 lux is 0.000019. `engine/stage/units.blood` turns real values into it:
+`sun_lux`, `sky_lux`, `candela` for lamps, `nits` for things that glow, and `exposure_value` for the camera. From noon to night
+the camera moves by 11 to 12 steps; lamps and signals keep their strength and only look brighter.
+
+A glowing part (`building.GLOW`) sends out three times its row's colour times its tint. `streets.glow` finds the tint for a
+colour and a brightness in candela per square metre: 6400 for a traffic light, 24 000 for the tube of a street lamp.
+
 ## Limits
 
 - Light changes smoothly between probes, so shade smaller than about 0.4 m comes only from contact darkening.

@@ -1,0 +1,231 @@
+namespace building
+
+// Houses to line a street with: only what can be seen from outside, on any frame. Houses of one kind share their meshes.
+
+@derive(Copy, Eq)
+pub enum HouseKind {
+    Plain
+    Rich
+    /// Turns round a street corner with a cut face. The street line of its main front runs on to the right.
+    CornerLeft
+    /// The same with the main front on the left of the corner.
+    CornerRight
+}
+
+@derive(Copy)
+pub struct HouseLot {
+    /// Bottom left of the front as seen from the street. For a corner: where the two street lines would meet.
+    pub at: Frame
+    pub kind: HouseKind = .Plain
+    /// Full detail in the stone and the ground floor, for a front that people walk past.
+    pub near: bool = false
+    /// For 80 m and more: flat windows, three meshes for the whole house. Plain and rich houses only.
+    pub distant: bool = false
+    pub seed: u32 = 1
+}
+
+/// One front with the roof above it.
+struct HouseWing { front: Facade, top: Roof, frame: Frame }
+
+/// Length on the street of the main front, and down the side street: 0 without a corner.
+pub fn HouseKind.size(k: HouseKind) -> (f32, f32) {
+    let wings = house_wings(k)
+    match k {
+        .Plain | .Rich => (wings[0].front.width(), 0.0)
+        _ => (wings[0].front.width() + CORNER_LEG, wings[2].front.width() + CORNER_LEG)
+    }
+}
+
+fn house_wings(k: HouseKind) -> Vec<HouseWing> {
+    let seven = rich_roof(7)
+    if k == .Plain { return [HouseWing { front: plain_house(), top: plain_roof(4), frame: Frame {} }] }
+    if k == .Rich {
+        let front = Facade { eaves: 20.0, ..rich_house() }
+        let top = Roof { bays: [RoofBay { width: front.bays[i].width, ..seven.bays[i] } for i in 0..7u64], court: [], ..rich_roof(7) }
+        return [HouseWing { front, top, frame: Frame {} }]
+    }
+    let left = k == .CornerLeft
+    let r: f32 = 0.70710677
+    let wings: Vec<HouseWing> = []
+    let fronts = corner_house()
+    // Main front, cut face, side front.
+    for i in [2u64, 1, 0] {
+        let f = fronts[i].facade.clone()
+        let wide = f.width()
+        let bays: Vec<RoofBay> = if i == 1 { [RoofBay { width: CORNER_FACE, dormer: .Some(Dormer { make: .Stone, head: .Triangle, width: 1.2, height: 1.8, face: 0.08 }) }] } else { [RoofBay { width: f.bays[b].width, ..seven.bays[b] } for b in 0..f.bays.len()] }
+        let first = (i == 2) == left
+        let corner: RoofEnd = .Corner(if i == 1 { 0.0 } else { CORNER_LEG })
+        let front = if i == 1 { move f } else { Facade { left: if first { .Corner } else { .Party(0.4) }, right: if first { .Party(0.4) } else { .Corner }, ..f } }
+        let top = Roof { bays, court: [], eaves: front.eaves, left: if i == 1 || first { corner } else { .Party }, right: if i == 1 || !first { corner } else { .Party }, dome: i == 1, cornice: roof_line(front)[0].z, seed: front.seed, ..rich_roof(1) }
+        let frame = match (i, left) {
+            (2, true) => Frame.at(v3(CORNER_LEG, 0.0, 0.0))
+            (2, false) => Frame.at(v3(-CORNER_LEG - wide, 0.0, 0.0))
+            (1, true) => Frame { origin: v3(0.0, 0.0, -CORNER_LEG), x: v3(r, 0.0, r), z: v3(-r, 0.0, r) }
+            (1, false) => Frame { origin: v3(-CORNER_LEG, 0.0, 0.0), x: v3(r, 0.0, -r), z: v3(r, 0.0, r) }
+            (_, true) => Frame { origin: v3(0.0, 0.0, -CORNER_LEG - wide), x: math.Vec3.Z, z: math.Vec3.NEG_X }
+            (_, false) => Frame { origin: v3(0.0, 0.0, -CORNER_LEG), x: math.Vec3.NEG_Z, z: math.Vec3.X }
+        }
+        wings.push(HouseWing { front, top, frame })
+    }
+    wings
+}
+
+/// The copies of a row: `day` and `night` hold the rooms behind the windows, of which a scene shows one.
+pub fn house_row(mut model: stage.Model, lots: [HouseLot]) -> HouseAround {
+    let a = HouseAround { copies: [], posts: [], day: [], night: [] }
+    let shelf = HouseShelf.new()
+    for kind in [HouseKind.Plain, .Rich, .CornerLeft, .CornerRight] {
+        for near in [false, true] {
+            let mine = [l for l in lots if l.kind == kind && l.near == near && !l.distant]
+            if mine.is_empty() { continue }
+            for w in house_wings(kind) {
+                let body = house_shell(mut model, w.front, w.top, if near { .Near } else { .Far })
+                for l in mine { a.lot(mut model, mut shelf, w.front, w.top, body, HouseLot { at: window_on(l.at, w.frame), ..l }) }
+            }
+        }
+        let far = [l for l in lots if l.kind == kind && l.distant]
+        if far.is_empty() { continue }
+        let w = house_wings(kind)
+        let body = house_distant(mut model, w[0].front, w[0].top)
+        for l in far { a.distant(mut model, mut shelf, w[0].front, body, l) }
+    }
+    a
+}
+
+/// A house as a dozen pixels per window show it: a flat front with dark holes, ledges, black lines for the railings and the
+/// slopes of the roof.
+fn house_distant(mut model: stage.Model, front: Facade, top: Roof) -> Vec<stage.Placement> {
+    let (stone, dark, cover, zinc) = (Maker.new(STONE), Maker.new(PAINT), Maker.new(if top.covering == .Slate { SLATE } else { ZINC }), Maker.new(ZINC))
+    let (w, e) = (front.width(), front.eaves)
+    stone.block(v3(0.0, 0.0, -top.depth), v3(w, e, 0.0), 0.0)
+    stone.block(v3(0.0, e - 0.35, 0.0), v3(w, e, 0.42), 0.0)
+    for i in 1..front.walls() {
+        let y = front.storeys[i].floor
+        stone.next_piece()
+        let long = front.style.dress[i].balcony == .Long
+        stone.block(v3(0.0, y - 0.22, 0.0), v3(w, y, if long { 0.6 } else { 0.1 }), 0.0)
+        // Half the light gets through a railing, so a band of half its height is as dark.
+        if long { dark.block(v3(0.0, y + 0.3, 0.57), v3(w, y + 0.8, 0.6), 0.0) }
+    }
+    for o in opening_frames(front) {
+        let p = o.frame.origin
+        let half = o.width * 0.5
+        dark.quad(v3(p.x - half, p.y, 0.02), v3(p.x + half, p.y, 0.02), v3(p.x + half, p.y + o.height, 0.02), v3(p.x - half, p.y + o.height, 0.02))
+        if o.storey_index > 0 { stone.block(v3(p.x - half - 0.15, p.y + o.height, 0.0), v3(p.x + half + 0.15, p.y + o.height + 0.2, 0.12), 0.0) }
+    }
+    let line = top.profile.points.clone()
+    for i in 0..line.len() - 1 {
+        let (a, b) = (line[i], line[i + 1])
+        cover.quad(v3(0.0, e + a.y, -a.x), v3(w, e + a.y, -a.x), v3(w, e + b.y, -b.x), v3(0.0, e + b.y, -b.x))
+        // The party walls close the ends.
+        for x in [0.0f32, w - 0.4] { stone.block(v3(x, e, -top.depth + a.x), v3(x + 0.4, e + b.y + 0.3, -a.x), 0.0) }
+    }
+    for x in [0.0f32, w - 0.9] { stone.block(v3(x, e, -6.5), v3(x + 0.9, e + line[line.len() - 1].y + 1.6, -4.5), 0.0) }
+    for o in top.opening_frames() {
+        if o.court || o.hole != .Square { continue }
+        let p = o.frame.origin
+        let half = o.width * 0.5
+        zinc.block(v3(p.x - half - 0.15, p.y - 0.1, p.z - 2.0), v3(p.x + half + 0.15, p.y + o.height + 0.25, p.z), 0.0)
+        dark.quad(v3(p.x - half, p.y, p.z + 0.02), v3(p.x + half, p.y, p.z + 0.02), v3(p.x + half, p.y + o.height, p.z + 0.02), v3(p.x - half, p.y + o.height, p.z + 0.02))
+    }
+    let out: Vec<stage.Placement> = []
+    house_put(mut model, stone.mesh, .Solid, Frame {}, HOUSE_WHITE, mut out)
+    house_put(mut model, dark.mesh, .Solid, Frame {}, stage.Color { r: 0.045, g: 0.047, b: 0.050 }, mut out)
+    house_put(mut model, cover.mesh, .Solid, Frame {}, HOUSE_WHITE, mut out)
+    house_put(mut model, zinc.mesh, .Solid, Frame {}, HOUSE_WHITE, mut out)
+    out
+}
+
+fn HouseAround.distant(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseShelf, front: Facade, body: [stage.Placement], l: HouseLot) {
+    a.body(body, l)
+    for o in opening_frames(front) {
+        if o.storey_index == 0 { continue }
+        let one = l.seed * 101 + (o.storey_index * 11 + o.bay).to_u32()
+        if window_chance(one, 73) >= 0.5 { continue }
+        // The sheet of a lit window lies in front of its dark one.
+        let here = window_on(l.at, o.frame)
+        a.night.push(shelf.blind(mut model, Frame { origin: here.point(v3(0.0, 0.0, 0.46)), ..here }, o.width - 0.1, o.height - 0.1, one))
+    }
+}
+
+/// One house more on the frame of its lot. No two neighbours were cleaned in the same year.
+fn HouseAround.body(mut a: HouseAround, body: [stage.Placement], l: HouseLot) {
+    let turn = turn_to(l.at.z)
+    let soot = 0.80 + window_chance(l.seed, 71) * 0.22
+    let warm = window_chance(l.seed, 72) * 0.07
+    for c in body {
+        let t = stage.Color { r: c.tint.r * soot, g: c.tint.g * soot * (1.0 - warm * 0.4), b: c.tint.b * soot * (1.0 - warm) }
+        a.copies.push(stage.Placement { position: l.at.point(c.position), rotation: turn.mul(c.rotation), seed: c.seed + l.seed, tint: t, ..c })
+    }
+}
+
+/// Stone, roof, railings, and behind them a dark block that keeps daylight out of the rooms.
+fn house_shell(mut model: stage.Model, front: Facade, top: Roof, detail: Detail) -> Vec<stage.Placement> {
+    let out: Vec<stage.Placement> = []
+    for c in stonework(front, detail).place(mut model, Frame {}) { out.push(c) }
+    for c in roof(top, .Far).place(mut model, Frame {}) { out.push(c) }
+    let iron = house_ironwork([StoneFront { facade: front.clone(), frame: Frame {} }], IronDress { noble: .LongLoops, upper: .InterlacedBars }, if detail == .Near { .Street } else { .Far })
+    for c in iron.place(mut model, Frame {}, IRON_BLACK) { out.push(c) }
+    let m = Maker.new(RENDER)
+    let (w, e) = (front.width(), front.eaves)
+    let (left, right) = (front.left is .Corner, front.right is .Corner)
+    if !(left && right) {
+        // Beside a corner the other wing's rooms take the first metres.
+        m.block(v3(if left { 2.0 } else { 0.0 }, 0.0, -top.depth), v3(if right { w - 2.0 } else { w }, e, -4.2), 0.0)
+        if !left { m.block(v3(0.0, 0.0, -4.25), v3(0.12, e, -0.24), 0.0) }
+        if !right { m.block(v3(w - 0.12, 0.0, -4.25), v3(w, e, -0.24), 0.0) }
+    }
+    m.block(v3(0.05, e - 0.15, -4.25), v3(w - 0.05, e, -0.24), 0.0)
+    house_put(mut model, m.mesh, .Solid, Frame {}, HOUSE_WHITE, mut out)
+    out
+}
+
+fn HouseAround.lot(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseShelf, front: Facade, top: Roof, body: [stage.Placement], l: HouseLot) {
+    let (at, seed) = (l.at, l.seed)
+    a.body(body, l)
+    let paint = if seed % 3 == 0 { pale_green() } else { old_white() }
+    let street: Detail = if l.near { .Near } else { .Far }
+    let kind_of = if l.near { "near" } else { "far" }
+    for o in opening_frames(front) {
+        let here = window_on(at, o.frame)
+        let one = seed * 101 + (o.storey_index * 11 + o.bay).to_u32()
+        let size = house_size(o.width, o.height)
+        let i = o.storey_index
+        if i == 0 {
+            if o.door {
+                shelf.put(mut model, "$kind_of door $size", here, door_brown(), one, mut a.copies) { if o.width > 2.0 { carriage_door(o.width, o.height, street) } else { house_door(o.width, o.height, street) } }
+                continue
+            }
+            let kind = one % 4
+            let signs: [str; 4] = ["PAIN", "TISSUS", "CAFE", "MODES"]
+            let paints = [door_blue(), door_green(), door_brown(), door_red()]
+            shelf.put(mut model, "$kind_of shop $kind", here, paints[kind.to_u64()], one, mut a.copies) { shopfront(Shopfront { width: 2.5, sign: signs[kind.to_u64()].clone(), seed: kind }, street) }
+            let k = shelf.get(mut model, "$kind_of shop room $kind") { window_room(WindowRoom { width: 2.4, kind: .Shop, sill: -DOOR_STEP, height: 3.3, seed: kind + 40, ..WindowRoom {} }, street) }
+            let open = one % 3 == 0
+            a.room(shelf, k, here, one, open)
+            if open { a.night.push(shelf.blind(mut model, Frame { origin: here.point(v3(0.0, 0.0, 0.44 - STREET_WALL - WindowRoom {}.depth)), ..here }, 2.3, 3.0, one)) }
+            continue
+        }
+        let lit = window_chance(one, 73) < 0.5
+        let made = window_for(o.storey, o.width, o.height)
+        shelf.put(mut model, "window $size ${o.storey.sill}", here, paint, one, mut a.copies) { window_joinery(made, .Far) }
+        let flat = (seed * 7 + i.to_u32()) % 6
+        let dress = shelf.get(mut model, "dress $size $flat") { window_dress(made, flat_dress(flat), false, flat, .Far) }
+        for c in shelf.stocks[dress].copies(here, [], NO_TINT, one) { a.copies.push(c) }
+        let kind = one % 6
+        let k = shelf.get(mut model, "room $i $size $kind") { window_room(WindowRoom { width: 2.5, seed: kind, ..room_for(o.storey, kind) }, .Far) }
+        a.room(shelf, k, here, one, lit)
+        if lit && window_chance(one, 75) < 0.45 {
+            a.night.push(shelf.blind(mut model, here, o.width - 0.1, o.height - 0.1, one))
+        } else if lit {
+            // The far wall in lamplight, with the furniture dark before it.
+            let room = room_for(o.storey, kind)
+            let far = Frame { origin: here.point(v3(0.0, 0.0, 0.44 - room.wall - room.depth)), ..here }
+            a.night.push(shelf.blind(mut model, far, 2.4, o.height + 0.2, one + 50))
+        }
+    }
+    for o in top.opening_frames() {
+        if o.court || o.hole != .Square { continue }
+        shelf.put(mut model, "dormer ${house_size(o.width, o.height)}", window_on(at, o.frame), paint, seed, mut a.copies) { window_joinery(dormer_window(o.width, o.height), .Far) }
+    }
+}

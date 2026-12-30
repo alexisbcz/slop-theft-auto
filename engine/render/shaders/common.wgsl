@@ -27,7 +27,7 @@ struct Globals {
   far_sun_view_proj: mat4x4f,
   look: vec4f,      // exposure, open sky, far shadow texel in metres, number of lamps
   lamp_power: array<vec4f, 2>,  // for each group of lamps
-  mode: vec4f,      // whether light worked out beforehand is shown, how much the exposure adapts
+  mode: vec4f,      // whether light worked out beforehand is shown, how much the exposure adapts, white in kelvin
   mirrors: array<Mirror, 2>,
 }
 
@@ -175,8 +175,8 @@ struct LightInfo {
 @group(0) @binding(35) var look_normal: texture_2d_array<f32>;
 @group(0) @binding(36) var look_surface: texture_2d_array<f32>;
 @group(0) @binding(33) var second_mirror_map: texture_2d<f32>;
-@group(0) @binding(30) var bloom_a: texture_2d<f32>;
-@group(0) @binding(31) var bloom_b: texture_2d<f32>;
+@group(0) @binding(30) var glow: texture_2d<f32>;
+@group(0) @binding(31) var scene_ms: texture_multisampled_2d<f32>;
 
 const PERSON_BONES: u32 = 52u;
 

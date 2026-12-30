@@ -38,6 +38,21 @@ priv fn radius_at(outline: [math.Vec2], y: f32) -> f32 {
     outline[outline.len() - 1].x
 }
 
+/// What burns in [[old_street_lamp]] at night: a skin of light over its tube and dish. Place it together with a
+/// [[stage.Lamp]] of the same colour, 4.12 m above the foot.
+pub fn old_street_lamp_burning(lumens: f32, color: stage.Color) -> Vec<Piece> {
+    let o = building.Frame {}
+    let tube = building.Maker.new(building.GLOW)
+    tube.lathe(o, turned_mm([0.0, 4068.0, 26.0, 4074.0, 32.0, 4100.0, 32.0, 4170.0]), 14)
+    let dish = building.Maker.new(building.GLOW)
+    dish.lathe(o, turned_mm([0.0, 4166.0, 118.0, 4170.0, 150.0, 4194.0]), 20)
+    // The tube has 0.019 square metres and sends out most of the light. The white dish throws the rest back down.
+    let out: Vec<Piece> = []
+    put_piece(mut out, tube, glow(color, lumens * 0.6 / (0.019 * std.f32.PI)), o)
+    put_piece(mut out, dish, glow(color, lumens * 0.4 / (0.070 * std.f32.PI)), o)
+    out
+}
+
 /// The cast-iron post with a round lantern, 4.77 high. Leaves, scrolls and crown are our own pattern.
 pub fn old_street_lamp(seed: u32) -> Vec<Piece> {
     let o = building.Frame {}

@@ -228,9 +228,9 @@ function advice(r: Report, worst: Moment): string[] {
   }
   const big = r.costs.filter((c) => c !== pixels && c.sure && c.saves_ms > Math.max(0.5, r.full_ms * 0.1) && c.name !== "models");
   for (const c of big.slice(0, 3)) out.push(`Without ${c.name} it takes ${c.saves_ms} ms less.`);
-  const scene = worst.passes.find((p) => p.name === "scene")?.triangles ?? 0;
+  const scene = worst.passes.find((p) => p.name === "scene" || p.name === "studio")?.triangles ?? 0;
   for (const p of worst.passes) {
-    if (p.name !== "scene" && p.triangles > 500_000 && p.triangles > scene * 1.5) {
+    if (p.name !== "scene" && p.name !== "studio" && p.triangles > 500_000 && p.triangles > scene * 1.5) {
       out.push(`${p.name} draws ${p.triangles.toLocaleString("en")} triangles, ${round(p.triangles / Math.max(scene, 1))} times as many as the picture itself. Simpler shapes would do there.`);
     }
   }

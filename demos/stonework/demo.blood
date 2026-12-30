@@ -64,7 +64,7 @@ pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
         fog: 0.0,
         shadow_area: std.f32.clamp(distance * 1.6, 5.0, 40.0),
         far_shadow_area: 70.0,
-        exposure: 0.9,
+        exposure: 0.45,
         ..stage.Mood.studio()
     }
     f.place(d.scene.model, d.scene.copies)

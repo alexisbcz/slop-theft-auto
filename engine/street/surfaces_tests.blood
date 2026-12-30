@@ -1,0 +1,43 @@
+namespace streets
+
+test "marks reach the shader as distances" {
+    let m = building.Maker.new(ROAD)
+    m.quad(building.v3(0.0, 0.0, 1.0), building.v3(1.0, 0.0, 1.0), building.v3(1.0, 0.0, 0.0), building.v3(0.0, 0.0, 0.0))
+    mark(mut m.mesh) { _x, z => Marks { first: nearest(z, [0.25, 4.0]), second: z } }
+    for v in m.mesh.vertices {
+        assert (v.uv.x - MARKED - (v.position.z - 0.25).abs()).abs() < 0.001
+        assert (v.uv.y - MARKED - v.position.z).abs() < 0.001
+    }
+}
+
+test "kerb blocks know their ends and their height" {
+    let m = building.Maker.new(KERB)
+    kerb(mut m, DIRT, 0.3, 5.0, { d => building.v3(d, 0.15, 0.0) }, 3)
+    mark_kerb(mut m.mesh) { _x, _z => 0.0 }
+    let (ends, middles) = (0u32, 0u32)
+    for v in m.mesh.vertices {
+        assert v.uv.x >= MARKED && v.uv.y >= MARKED
+        if v.material != KERB { continue }
+        if v.uv.x - MARKED < 0.01 { ends += 1 }
+        if v.uv.x - MARKED > 0.2 { middles += 1 }
+        assert (v.uv.y - MARKED - std.f32.max(v.position.y, 0.0)).abs() < 0.001
+    }
+    assert ends > 0 && middles > 0
+}
+
+test "a foot stain faces up and keeps the pavement's number" {
+    let land = Land.new(building.v2(-1.0, -1.0), building.v2(1.0, 1.0), 0.25) { _x, _z => 0.0 }
+    let m = building.Maker.new(WALK)
+    foot_stain(mut m, land, 7, building.v2(0.0, 0.0), 0.05, 0.5) { q => building.v2(q.x, std.f32.min(q.y, 0.2)) }
+    assert m.mesh.indices.len() > 0
+    let i: u64 = 0
+    while i < m.mesh.indices.len() {
+        let a = m.mesh.vertices[m.mesh.indices[i].to_u64()]
+        let b = m.mesh.vertices[m.mesh.indices[i + 1].to_u64()]
+        let c = m.mesh.vertices[m.mesh.indices[i + 2].to_u64()]
+        assert a.position.z < 0.201
+        assert b.position.sub(a.position).cross(c.position.sub(a.position)).y >= -1.0e-6
+        assert a.piece == 7
+        i += 3
+    }
+}

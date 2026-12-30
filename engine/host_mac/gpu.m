@@ -364,7 +364,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
 - (id<MTLTexture>)targetWidth:(NSUInteger)w height:(NSUInteger)h format:(MTLPixelFormat)format samples:(NSUInteger)samples {
   MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
   d.storageMode = MTLStorageModePrivate;
-  d.usage = MTLTextureUsageRenderTarget | (samples == 1 ? MTLTextureUsageShaderRead : 0);
+  d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
   if (samples > 1) {
     d.textureType = MTLTextureType2DMultisample;
     d.sampleCount = samples;
@@ -379,8 +379,10 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
     BOOL light = [t[@"size"] isEqual:@"light"];
     BOOL fixed = light || [t[@"size"] isKindOfClass:NSArray.class];
     if (fixed && self->_textures[name]) return;
-    self->_textures[name] = [self targetWidth:light ? self->_lightWidth : fixed ? [t[@"size"][0] unsignedIntegerValue] : self->_renderWidth
-                                       height:light ? self->_lightHeight : fixed ? [t[@"size"][1] unsignedIntegerValue] : self->_renderHeight
+    // Some pictures are a half, a quarter and so on of the drawing size, rounded up.
+    NSUInteger part = [t[@"divide"] ?: @1 unsignedIntegerValue];
+    self->_textures[name] = [self targetWidth:light ? self->_lightWidth : fixed ? [t[@"size"][0] unsignedIntegerValue] : (self->_renderWidth + part - 1) / part
+                                       height:light ? self->_lightHeight : fixed ? [t[@"size"][1] unsignedIntegerValue] : (self->_renderHeight + part - 1) / part
                                        format:pixelFormat(t[@"format"])
                                       samples:[t[@"samples"] ?: @1 unsignedIntegerValue]];
   }];
@@ -430,9 +432,11 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
   return _depths[key];
 }
 
-- (void)bind:(NSArray *)names to:(id<MTLRenderCommandEncoder>)encoder {
-  for (NSString *name in names) {
-    NSUInteger slot = [_graph[@"bindings"][name] unsignedIntegerValue];
+// `read` lets a shader's name stand for another texture, so that one shader can work through a chain of them.
+- (void)bind:(NSArray *)names reading:(NSDictionary *)read to:(id<MTLRenderCommandEncoder>)encoder {
+  for (NSString *variable in names) {
+    NSUInteger slot = [_graph[@"bindings"][variable] unsignedIntegerValue];
+    NSString *name = read[variable] ?: variable;
     id<MTLBuffer> buffer = _meshes[name] ?: _buffers[_slot][name];
     if (buffer) {
       [encoder setVertexBuffer:buffer offset:0 atIndex:slot];
@@ -506,6 +510,8 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
     if (pass[@"mirror"] && !word(packet, window + 2)) continue;
     if ([pass[@"when"] isEqual:@"lit"] && !word(packet, 21)) continue;
     if (pass[@"view"] && word(packet, 31) != [pass[@"view"] unsignedIntValue]) continue;
+    if ([pass[@"when"] isEqual:@"open"] && !word(packet, 30)) continue;
+    if ([pass[@"when"] isEqual:@"studio"] && word(packet, 30)) continue;
     NSDictionary *color = pass[@"color"], *depth = pass[@"depth"];
     if ([pass[@"name"] isEqual:@"overlay"] && _scaler) {
       _scaler.colorTexture = _textures[@"image"];
@@ -551,7 +557,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
       NSString *kind = draw[@"draw"];
       if (layers[kind] && !layers[kind].unsignedIntValue) continue;
       if (crowd[kind] && !crowd[kind].length) continue;
-      [self bind:draw[@"bind"] to:encoder];
+      [self bind:draw[@"bind"] reading:draw[@"read"] to:encoder];
       if (layers[kind]) {
         uint32_t first = firsts[kind].unsignedIntValue;
         for (uint32_t i = first; i < first + layers[kind].unsignedIntValue; i++) {

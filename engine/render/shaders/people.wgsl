@@ -39,7 +39,7 @@ fn in_worked_light(in: Spot, eye: vec3f, contact: f32) -> vec3f {
   let f0 = in.f0;
   var light = base * around.sky * cornered(contact, base);
   if dot(n, globals.sun.xyz) > 0.0 && globals.sun.w > 0.0 {
-    light += (base * dot(n, globals.sun.xyz) + highlight(n, v, globals.sun.xyz, rough, f0)) * sun_light() * sun_reaching(in.world, in.flat_normal);
+    light += (base * dot(n, globals.sun.xyz) + highlight(n, v, globals.sun.xyz, rough, f0, SUN_LIMIT)) * sun_light() * sun_reaching(in.world, in.flat_normal);
   }
   light += reflected(around, in.world, reflect(-v, n), rough, contact) * mirrored(f0, rough, max(dot(n, v), 0.0)) * contact;
   for (var i = 0u; i < u32(globals.look.w); i++) {
@@ -50,7 +50,7 @@ fn in_worked_light(in: Spot, eye: vec3f, contact: f32) -> vec3f {
     let l = to / sqrt(far2);
     let q = far2 / (lamp.reach * lamp.reach);
     let fade = 1.0 - q * q;
-    light += (base * dot(n, l) + highlight(n, v, l, rough, f0)) * lamp.color * fade * fade / max(far2, 0.01) * lamp_reaches(lamp, in.world, n) * lamp_shape(lamp, -l);
+    light += (base * dot(n, l) + highlight(n, v, l, rough, f0, lamp_limit(lamp, far2))) * lamp.color * fade * fade / max(far2, 0.01) * lamp_reaches(lamp, in.world, n) * lamp_shape(lamp, -l);
   }
   return light * exposure();
 }
@@ -154,7 +154,7 @@ fn in_plain_light(in: Spot, open: f32) -> vec3f {
   let sky = mix(vec3f(0.55, 0.53, 0.52), vec3f(1.0), in.normal.y * 0.5 + 0.5) * globals.sky.rgb * globals.sky.w * open;
   let nv = max(dot(in.normal, view), 0.0);
   var light = in.base * (sky + sun * max(dot(in.normal, globals.sun.xyz), 0.0));
-  light += highlight(in.normal, view, globals.sun.xyz, in.rough, in.f0) * sun;
+  light += highlight(in.normal, view, globals.sun.xyz, in.rough, in.f0, SUN_LIMIT) * sun;
   light += surroundings(reflect(-view, in.normal), in.rough) * mirrored(in.f0, in.rough, nv) * open;
   return light;
 }

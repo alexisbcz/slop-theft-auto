@@ -17,9 +17,9 @@ const degrees = Math.PI / 180;
 
 const LOOKS = {
   "Studio": { turn: -51, height: 52, sun: 1.75, sky: 0.42, exposure: 1, open: false, lamps: 1 },
-  "Day": { turn: -51, height: 45, sun: 1.12, sky: 0.45, exposure: 1.1, open: true, lamps: 0 },
-  "Low sun": { turn: 65, height: 9, sun: 1.3, sky: 0.3, exposure: 1.2, open: true, lamps: 0 },
-  "Dusk with lamps": { turn: 100, height: 3, sun: 0.06, sky: 0.08, exposure: 2.6, open: true, lamps: 1 },
+  "Day": { turn: -51, height: 45, sun: 1.12, sky: 0.45, exposure: 0.55, open: true, lamps: 0 },
+  "Low sun": { turn: 65, height: 9, sun: 1.3, sky: 0.3, exposure: 0.6, open: true, lamps: 0 },
+  "Dusk with lamps": { turn: 100, height: 3, sun: 0.06, sky: 0.08, exposure: 1.6, open: true, lamps: 1 },
   "Night with lamps": { turn: 100, height: 20, sun: 0, sky: 0.03, exposure: 1.5, open: false, lamps: 1 },
 };
 const VIEWS = {

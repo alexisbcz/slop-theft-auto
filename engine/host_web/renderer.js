@@ -261,10 +261,11 @@ export class Renderer {
       const G = GPUTextureUsage;
       this.textures[name] = this.device.createTexture({
         label: name,
-        size: fixed ? size : [this.renderWidth, this.renderHeight],
+        // Some pictures are a half, a quarter and so on of the drawing size, rounded up.
+        size: fixed ? size : [this.renderWidth, this.renderHeight].map((x) => Math.ceil(x / (t.divide ?? 1))),
         format: t.format,
         sampleCount: samples,
-        usage: G.RENDER_ATTACHMENT | (samples === 1 ? G.TEXTURE_BINDING : 0) | (name === "image" ? G.COPY_SRC : 0),
+        usage: G.RENDER_ATTACHMENT | G.TEXTURE_BINDING | (name === "image" ? G.COPY_SRC : 0),
       });
     }
     if (this.enlarged) this.enlarged.destroy();
@@ -297,8 +298,9 @@ export class Renderer {
     if (!group) {
       group = this.device.createBindGroup({
         layout: this.pipelines.get(draw).getBindGroupLayout(0),
-        entries: draw.bind.map((name) => ({
-          binding: this.graph.bindings[name],
+        // `read` lets a shader's name stand for another texture, so that one shader can work through a chain of them.
+        entries: draw.bind.map((variable) => [variable, draw.read?.[variable] ?? variable]).map(([variable, name]) => ({
+          binding: this.graph.bindings[variable],
           resource: this.buffers[name]
             ? { buffer: this.buffers[name] }
             : this.textures[name]?.createView() ?? this.samplers[name],
@@ -353,6 +355,7 @@ export class Renderer {
     });
     const lamps = head.getUint32(80, true);
     const lit = head.getUint32(84, true);
+    const open = head.getUint32(120, true);
     // Where on the screen each mirror is: left, top, width, height.
     const windows = [88, 104].map((at) => [0, 4, 8, 12].map((o) => head.getUint32(at + o, true)));
     if (lit && !this.hasLight) throw new Error("the demo shows light, but nobody worked it out: is stage_light missing?");
@@ -378,6 +381,8 @@ export class Renderer {
       if (pass.name === "enlarge" && !this.enlarged) continue;
       if (pass.mirror !== undefined && !windows[pass.mirror][2]) continue;
       if (pass.when === "lit" && !lit) continue;
+      if (pass.when === "open" && !open) continue;
+      if (pass.when === "studio" && open) continue;
       const { color, depth } = pass;
       const view = (name) => this.textures[name].createView();
       const { cost, clocks } = this.meter?.pass(pass.name) ?? {};

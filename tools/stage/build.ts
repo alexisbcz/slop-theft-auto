@@ -21,6 +21,8 @@ const PARTS: Record<string, string[]> = {
   model: ["light", "noise", "sky", "baked", "lamps", "shine", "materials", "street_materials"],
   mirror: ["light", "noise", "sky", "baked", "shine"],
   people: ["light", "noise", "sky", "baked", "lamps", "shine"],
+  bloom: ["lens"],
+  tone: ["lens"],
   signs: ["font"],
   overlay: ["font"],
 };

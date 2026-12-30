@@ -286,3 +286,18 @@ test "an open screen gets Escape, and settings from before the map key still ope
     let moved = Settings.decode(taken.encode().view_of()[0..18])
     assert moved.keys[10] != KEY_M
 }
+
+test "real quantities fit the units of light" {
+    // The clear noon of docs/lighting.md.
+    assert (sun_lux(100000.0) - 1.12).abs() < 0.001
+    assert (sky_lux(20000.0) - 0.45).abs() < 0.001
+    // A white wall in 100 000 lux and a lamp surface of the same brightness look the same.
+    let wall = sun_lux(100000.0) * 1.7
+    assert (nits(100000.0 / std.f32.PI) - wall).abs() < 0.002
+    // One lamp of 1000 candela gives a wall 5 metres away 40 lux.
+    let lamp = candela(1000.0, Color { r: 1.0, g: 1.0, b: 1.0 })
+    assert (lamp.r / 25.0 - sun_lux(40.0) * 1.7).abs() < 0.00001
+    // Noon to night is 11.5 steps of the camera.
+    let steps = std.f32.log2(exposure_value(3.0) / exposure_value(14.5))
+    assert (steps - 11.5).abs() < 0.001
+}

@@ -134,13 +134,13 @@ world (or the `people.Place` that holds it), then call `Car.after(world)`.
   from parts, so any number costs only copies. `car_shape.Pose.glow` lights the lenses of the model.
 - A lamp lights models only. With `on_shapes` plain shapes and people get its light too.
 
-## The packet, version 5
+## The packet, version 6
 
 Little endian, in this order:
 
 | Part | Size | Holds |
 | --- | --- | --- |
-| Header | 128 | `0x46415453`, version, shape count, glyph count, tick, total size, people count, sign count, placement count, eleven draw counts, lamp count, whether worked-out light is on, the rectangles of two mirrors on the screen, one unused, the developer view (0 for the normal picture) |
+| Header | 128 | `0x46415453`, version, shape count, glyph count, tick, total size, people count, sign count, placement count, eleven draw counts, lamp count, whether worked-out light is on, the rectangles of two mirrors on the screen, whether the sky is open, the developer view (0 for the normal picture) |
 | Globals | 656 | Matrices, eye, light, sky, fog. Same order as `Globals` in `common.wgsl` |
 | Shapes | 64 each | Centre and radius, rotation, half size, colour and flags |
 | Glyphs | 48 each | Position and size, colour, character, two more numbers. The low ten bits say what it is: 0 a filled panel, 1 a line, 2 a triangle, from 32 a letter, from 128 a letter of the second typeface. The bits above, if any, are one more than the number of the panel that everything outside of is hidden. See `engine/stage/ink.blood` |
@@ -165,8 +165,12 @@ Text positions use a screen that is always 1080 units tall.
 4. `ao`, `ao_blur`: soft darkening where surfaces meet.
 5. `mirror` and `second_mirror`: what the two most important flat mirrors see, only where they are on the screen. Skipped
    when they are not in view. Like `scene`, they write the depth of all models first, so that hidden surfaces cost little.
-6. `scene`: the lit picture, with 4 samples per pixel.
-7. `bright`, `bloom_across`, `bloom_down`, `glow`: soft shine around bulbs and bright windows, with worked-out light only.
+6. `studio` or `scene`: the lit picture, with 4 samples per pixel. A demo without an open sky gets `studio`, which writes
+   display colours at once. `scene` keeps linear light in 16-bit floats, with the camera's exposure already in it: these
+   numbers could not hold a night without that.
+7. `glow_1` to `glow_7`, `rise_6` to `rise_1`, `tone`: under an open sky only. The picture is halved seven times and added
+   up again, which spreads a small share of all light as a lens does. There is no threshold: a lamp glows by how bright it is.
+   `tone` puts each of the 4 samples through the film and only then averages them, so edges of lamps stay smooth.
 8. `view_overdraw`, `view_triangles`, `view_lamps`: pictures for developers, only when asked for. See `docs/performance.md`.
 9. `enlarge`: only when the scene is drawn smaller than the window. The Mac uses MetalFX in its place.
 10. `overlay`: text and panels, at full size.

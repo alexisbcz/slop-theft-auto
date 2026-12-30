@@ -42,7 +42,7 @@ pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
         fog: 0.0,
         shadow_area: 14.0,
         far_shadow_area: 60.0,
-        exposure: 1.1,
+        exposure: 0.55,
         ..stage.Mood.studio()
     }
     f.mirror = .Some(stage.MirrorPlane { point: building.v3(0.0, 0.0, -1.95), normal: math.Vec3.Z })

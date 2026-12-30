@@ -1,0 +1,137 @@
+namespace show_surfaces
+
+// Two streets side by side: setts on the left, asphalt on the right, with a kerb and posts between them.
+
+@derive(Copy)
+priv struct View {
+    eye: math.Vec3
+    target: math.Vec3
+}
+
+const STAY: u64 = 240
+
+priv fn views() -> Vec<View> {
+    [
+        // Down the setts.
+        View { eye: building.v3(9.0, 1.65, -3.2), target: building.v3(0.0, -0.2, -2.6) },
+        View { eye: building.v3(3.0, 1.3, -2.2), target: building.v3(1.6, -0.12, -3.0) },
+        // Moss along the edge.
+        View { eye: building.v3(3.4, 0.7, -1.2), target: building.v3(2.2, -0.12, -0.35) },
+        // Straight along the kerb and its posts.
+        View { eye: building.v3(8.0, 1.6, 2.6), target: building.v3(0.0, 0.0, 0.8) },
+        View { eye: building.v3(1.6, 0.9, 1.9), target: building.v3(0.6, 0.35, 0.95) },
+        // Asphalt.
+        View { eye: building.v3(8.5, 1.6, 4.8), target: building.v3(0.0, -0.4, 4.9) },
+    ]
+}
+
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+}
+
+priv fn Scene.put(mut s: Scene, mesh: stage.Mesh, r: f32, g: f32, b: f32) {
+    s.copies.push(stage.Placement { part: s.model.add(mesh, .Solid), position: math.Vec3.ZERO, tint: stage.Color { r, g, b } })
+}
+
+/// Both streets fall towards the pavement between them, which lies from z = 0 to 1.8.
+priv fn road_height(x: f32, z: f32) -> f32 {
+    let away = std.f32.max(-z, z - 1.8)
+    -0.14 + std.f32.min(away, 0.4) * 0.04 + std.f32.max(away - 0.4, 0.0) * 0.025 + streets.bumps(x * 0.7, z * 0.8, 3) * 0.004
+}
+
+pub fn Scene.new() -> Scene {
+    let s = Scene { model: stage.Model.new(), copies: [] }
+    let (west, east): (f32, f32) = (-30.0, 12.0)
+    let lane: f32 = 4.9
+    let old = streets.Land.new(building.v2(west, -7.0), building.v2(east, 0.02), 0.25) { x, z => road_height(x, z) }
+    let setts = building.Maker.new(streets.SETT)
+    old.draw(mut setts) { _x, _z => 0.5 }
+    streets.mark(mut setts.mesh) { _x, z => streets.Marks { first: (z + 3.0).abs(), second: std.f32.max(-z, 0.0) } }
+    s.put(setts.mesh, 0.185, 0.178, 0.165)
+
+    let new = streets.Land.new(building.v2(west, 1.78), building.v2(east, 9.0), 0.25) { x, z => road_height(x, z) }
+    let road = building.Maker.new(streets.ROAD)
+    new.draw(mut road) { x, z => 0.42 + streets.bumps(x * 0.3, z * 0.5, 8) * 0.15 }
+    streets.mark(mut road.mesh) { _x, z => streets.Marks { first: (z - lane).abs(), second: std.f32.max(z - 1.8, 0.0) } }
+    s.put(road.mesh, 1.0, 1.0, 1.0)
+
+    let walk = streets.Land.new(building.v2(west, 0.29), building.v2(east, 1.51), 0.25) { _x, _z => 0.0 }
+    let middle = building.Maker.new(streets.WALK)
+    walk.draw(mut middle) { _x, _z => 0.45 }
+    streets.mark(mut middle.mesh) { _x, _z => streets.Marks {} }
+    let stone = building.Maker.new(streets.KERB)
+    streets.kerb(mut stone, streets.DIRT, 0.3, east - west, { d => building.v3(west + d, 0.0, 1.8) }, 4)
+    streets.mark_kerb(mut stone.mesh) { _x, _z => -0.14 }
+    let other = building.Maker.new(streets.KERB)
+    streets.kerb(mut other, streets.DIRT, 0.3, east - west, { d => building.v3(east - d, 0.0, 0.0) }, 9)
+    streets.mark_kerb(mut other.mesh) { _x, _z => -0.14 }
+    stone.append(other.mesh, building.Frame {})
+    s.put(stone.mesh, 0.23, 0.22, 0.20)
+
+    for i in 0..4u32 {
+        let x = 5.4 - i.to_f32() * 1.6
+        for p in streets.ball_bollard(if i % 2 == 0 { 1.2 } else { 0.8 }, i % 2 == 0, 3 + i) {
+            if p.mesh.indices.is_empty() { continue }
+            s.copies.push(stage.Placement { part: s.model.add(p.mesh, p.layer), position: building.v3(x, 0.0, 0.95), tint: p.tint, seed: i })
+        }
+        streets.foot_stain(mut middle, walk, 0, building.v2(x, 0.95), 0.045, 0.45) { q => q }
+    }
+    s.put(middle.mesh, 1.02, 1.0, 0.96)
+    s
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+    /// The tour stops for good as soon as someone takes over.
+    touring: bool
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo {
+    let d = Demo { ticks: 0, scene: Scene.new(), eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0, touring: true }
+    d.stand(0)
+    d
+}
+
+priv fn Demo.stand(mut d: Demo, place: u64) {
+    let all = views()
+    let v = all[place % all.len()]
+    let to = v.target.sub(v.eye).normalize_or_zero()
+    d.eye = v.eye
+    d.yaw = std.f32.atan2(to.z, to.x)
+    d.pitch = std.f32.asin(to.y)
+}
+
+/// Walk with the keys, look with the mouse.
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    let (look_x, look_y) = (input.look_x * 0.03 + input.mouse_x * 0.004, input.look_y * 0.02 + input.mouse_y * 0.003)
+    if look_x != 0.0 || look_y != 0.0 || input.move_x != 0.0 || input.move_y != 0.0 { d.touring = false }
+    if d.touring && d.ticks % STAY == 0 { d.stand(d.ticks / STAY) }
+    d.yaw += look_x
+    d.pitch = std.num.clamp(d.pitch - look_y, -1.4, 1.4)
+    let (s, c) = std.f32.sin_cos(d.yaw)
+    d.eye = d.eye.add(building.v3(c * input.move_y - s * input.move_x, 0.0, s * input.move_y + c * input.move_x).scale(0.04))
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let (sy, cy) = std.f32.sin_cos(d.yaw)
+    let (sp, cp) = std.f32.sin_cos(d.pitch)
+    f.camera = stage.Camera { eye: d.eye, target: d.eye.add(building.v3(cy * cp, sp, sy * cp)), fov: 50.0 }
+    f.mood = stage.Mood {
+        sun: building.v3(0.55, 0.62, 0.42),
+        sun_strength: 2.1,
+        sky_strength: 0.36,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 14.0,
+        far_shadow_area: 70.0,
+        exposure: 0.8,
+        ..stage.Mood.studio()
+    }
+    f.place(d.scene.model, d.scene.copies)
+}

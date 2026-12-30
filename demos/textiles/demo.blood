@@ -121,7 +121,7 @@ pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
         fog: 0.0,
         shadow_area: 9.0,
         far_shadow_area: 40.0,
-        exposure: if by_lamp { 1.5 } else { 1.15 },
+        exposure: if by_lamp { 1.5 } else { 0.75 },
         ..stage.Mood.studio()
     }
     if by_lamp {
