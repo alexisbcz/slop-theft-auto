@@ -1,0 +1,85 @@
+namespace house
+
+// Ground for the visitor who walks ahead of the camera. `engine/people` knows only upright boxes, so every tread is cut
+// into narrow strips, as in the `stairs` demo. Walls are left out: the visitor keeps to the path of the camera.
+
+/// Floors and flights from the street up to the flat.
+pub fn ground_of(h: building.House) -> people.Ground {
+    let blocks: Vec<people.Block> = []
+    let hall = h.hall_at()
+    let size = h.hall()
+    let cage = h.flight_at(0)
+    let depth = h.stair[0].cage_depth
+    blocks.push(people.Block { low: v(hall.x, -0.2, cage.z - depth), high: v(hall.x + size.width + 0.12, hall.y, hall.z + size.depth) })
+    for i in 0..FLAT {
+        for b in ground_blocks(h.stair[i], h.flight_at(i)) { blocks.push(b) }
+        for b in extra_floor(h.stair[i], h.flight_at(i)) { blocks.push(b) }
+    }
+    let up = h.floor(FLAT)
+    blocks.push(people.Block { low: v(0.0, up - 0.2, cage.z), high: v(h.front.width(), up, 0.8) })
+    people.Ground { blocks: move blocks }
+}
+
+/// Strips this wide keep the front edge of a turning step within about 2 cm.
+const STRIP: f32 = 0.07
+
+/// Boxes for one storey whose lower floor lies at `at`: treads, the upper landing, the rail and the walls.
+fn ground_blocks(s: building.Stair, at: math.Vec3) -> Vec<people.Block> {
+    let out: Vec<people.Block> = []
+    let surface = building.walk_surface(s)
+    for t in surface.treads { tread_blocks(t.outline, t.height, t.along, at, mut out) }
+    // The landing, up to the string and over the last riser.
+    let front = -s.landing + s.front_corner + s.string_thick * 0.5
+    let y = s.climb
+    for (x0, x1, z0, z1) in [(0.0f32, s.cage_width, front, 0.0f32), (0.0f32, s.width, -s.landing, front), (s.cage_width - s.width, s.cage_width, -s.landing - building.STAIR_NOSE, front)] {
+        out.push(people.Block { low: at.add(v(x0, y - 0.2, z0)), high: at.add(v(x1, y, z1)) })
+    }
+    // The rail stands on the string: a row of posts too close to slip through.
+    for p in surface.guard { out.push(people.Block { low: at.add(v(p.x - 0.05, p.y - 0.3, p.z - 0.05)), high: at.add(v(p.x + 0.05, p.y + 1.0, p.z + 0.05)) }) }
+    out
+}
+
+/// The floor that a storey with fewer steps leaves in front of its first riser. It lies on the storey's lower floor.
+fn extra_floor(s: building.Stair, at: math.Vec3) -> Vec<people.Block> {
+    let out: Vec<people.Block> = []
+    let until = s.riser_place(1)
+    let n = std.f32.ceil(until / 0.3).to_u64()
+    for i in 0..n {
+        let (a, b) = (until * i.to_f32() / n.to_f32(), until * (i + 1).to_f32() / n.to_f32())
+        let outline = [building.v2(p.x, p.z) for p in s.tread_outline(a, b, s.string_thick * 0.5)]
+        tread_blocks(outline, 0.0, v(0.0, 0.0, -1.0), at, mut out)
+    }
+    out
+}
+
+/// Cuts a flat outline into boxes that run along the way people climb.
+priv fn tread_blocks(outline: [math.Vec2], height: f32, along: math.Vec3, at: math.Vec3, mut out: Vec<people.Block>) {
+    let by_x = along.z.abs() > along.x.abs()
+    let low: f32 = 1e9
+    let high: f32 = -1e9
+    for p in outline {
+        let c = if by_x { p.x } else { p.y }
+        low = std.f32.min(low, c)
+        high = std.f32.max(high, c)
+    }
+    let n = std.f32.ceil((high - low) / STRIP).to_u64()
+    let wide = (high - low) / n.to_f32()
+    for i in 0..n {
+        let c = low + (i.to_f32() + 0.5) * wide
+        // Where the middle of the strip enters and leaves the outline.
+        let from: f32 = 1e9
+        let to: f32 = -1e9
+        for j in 0..outline.len() {
+            let (p, q) = (outline[j], outline[(j + 1) % outline.len()])
+            let (a, b, u, w) = if by_x { (p.x, q.x, p.y, q.y) } else { (p.y, q.y, p.x, q.x) }
+            if (a > c) == (b > c) { continue }
+            let cross = u + (w - u) * (c - a) / (b - a)
+            from = std.f32.min(from, cross)
+            to = std.f32.max(to, cross)
+        }
+        if to <= from { continue }
+        let (a, b) = (c - wide * 0.5, c + wide * 0.5)
+        let (p, q) = if by_x { (v(a, height - 0.12, from), v(b, height, to)) } else { (v(from, height - 0.12, a), v(to, height, b)) }
+        out.push(people.Block { low: at.add(p), high: at.add(q) })
+    }
+}

@@ -4,28 +4,73 @@ pub struct Demo {
     pub ticks: u64
     scene: Scene
     steps: Vec<Step>
+    motion: people.Motion
+    ground: people.Ground
+    /// Goes ahead of the camera on the third walk.
+    visitor: people.Walker
+    /// The moment of the walk whose place the visitor is heading for.
+    mark: f32
     /// Where the player looked, on top of what the walk shows.
     turn: f32
     tilt: f32
 }
 
-pub fn Demo.new(_start: stage.Start) -> Demo {
+pub fn Demo.new(start: stage.Start) -> Demo {
     let scene = Scene.new()
     let steps = steps(scene.house)
-    Demo { ticks: 0, scene: move scene, steps: move steps, turn: 0.0, tilt: 0.0 }
+    let motion = people.Motion.load(start.motion)
+    let ground = ground_of(scene.house)
+    let visitor = waiting(scene.house)
+    Demo { ticks: 0, scene: move scene, steps: move steps, motion: move motion, ground: move ground, visitor: move visitor, mark: 0.0, turn: 0.0, tilt: 0.0 }
 }
 
 pub fn Demo.tick(mut d: Demo, input: stage.Input) {
     d.ticks += 1
+    if d.motion.ready() { d.lead() }
     d.turn += input.look_x * 0.03 + input.mouse_x * 0.004
     d.tilt = std.num.clamp(d.tilt - input.look_y * 0.02 - input.mouse_y * 0.003, -1.2, 1.2)
 }
+
+/// Beside the carriage door, where the visitor waits until the camera has crossed the street.
+fn waiting(h: building.House) -> people.Walker { people.Walker.new(v(h.gate() - 0.5, 0.0, 1.3), 0.35) }
+
+/// Seconds that the visitor is ahead of the camera.
+const AHEAD: f32 = 1.9
+
+/// One step of the visitor along the path of the camera.
+fn Demo.lead(mut d: Demo) {
+    let (time, _) = d.hour()
+    if !d.led() { return }
+    if time < 0.02 {
+        d.visitor = waiting(d.scene.house)
+        d.mark = 13.6
+    }
+    let wish = people.Wish { look: d.visitor.yaw, walk: true }
+    if time > 11.6 {
+        // On the balcony the visitor steps aside to make room.
+        let last = WALK - 0.6
+        // Close along the path, so as not to cut the corners of the stair.
+        while d.mark < std.f32.min(time + AHEAD, last) && d.away(at_time(d.steps, d.mark).eye).length() < 0.5 { d.mark += 0.02 }
+        let goal = at_time(d.steps, d.mark).eye
+        if d.mark >= last { goal = goal.add(v(2.6, 0.0, 0.12)) }
+        let way = d.away(goal)
+        if way.length() > 0.12 { wish = people.Wish { go: way.normalize_or_zero().scale(std.f32.min(way.length() * 2.4, 1.0)), look: d.visitor.yaw, walk: time + AHEAD - d.mark < 1.0 } }
+    }
+    d.visitor.move_on(d.motion, d.ground, wish)
+    d.visitor.animate(d.motion, d.ground)
+}
+
+/// From the visitor to a place, level with the ground.
+fn Demo.away(d: Demo, place: math.Vec3) -> math.Vec3 { v(place.x - d.visitor.at.x, 0.0, place.z - d.visitor.at.z) }
+
+/// Whether this walk is the one behind a visitor.
+fn Demo.led(d: Demo) -> bool { (d.ticks.to_f32() / 60.0 / WALK).to_u64() % 3 == 2 }
 
 /// Seconds into the walk, and whether it is the evening one.
 pub fn Demo.hour(d: Demo) -> (f32, bool) {
     let time = d.ticks.to_f32() / 60.0
     let round = (time / WALK).to_u64()
-    (time - round.to_f32() * WALK, round % 2 == 1)
+    (time - round.to_f32() * WALK, round % 3 == 1)
 }
 
 pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
@@ -33,20 +78,27 @@ pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
     let step = at_time(d.steps, time)
     let turned = math.Quat.from_rotation_y(d.turn).mul_vec3(step.look.sub(step.eye).normalize_or_zero()).add(v(0.0, d.tilt, 0.0)).normalize_or_zero()
     f.camera = stage.Camera { eye: step.eye, target: step.eye.add(turned.scale(4.0)), fov: FIELD }
+    let outdoors = std.f32.smoothstep(-0.6, 1.2, step.eye.z)
+    // Someone who steps in from the sun soon sees into the passage.
+    let doorway = if step.eye.y < 3.0 { std.f32.smoothstep(1.5, 0.3, step.eye.z) * std.f32.smoothstep(-1.4, -0.5, step.eye.z) } else { 0.0 }
+    // Nobody on the balcony sees the lamps behind, but the camera would take their colour for white.
+    let indoors_too = if step.eye.y > 5.0 { 1.0 - 0.97 * std.f32.smoothstep(-0.7, 0.0, step.eye.z) } else { 1.0 }
     f.mood = stage.Mood {
-        sun: SUN,
+        sun: if dusk { DUSK_SUN } else { SUN },
         sun_strength: if dusk { 0.0 } else { 1.12 },
         sky_strength: if dusk { 0.0005 } else { 0.45 },
         open_sky: true,
         fog: 0.0,
         shadow_area: 20.0,
         far_shadow_area: 90.0,
-        exposure: if dusk { 0.72 } else { 1.0 },
+        // Pale stone in the sun keeps its joints when the picture is a little darker.
+        exposure: if dusk { std.f32.lerp(if d.scene.place_of(step.eye) == .Stair { 1.45 } else { 1.25 }, 1.0, outdoors) } else { std.f32.lerp(1.0, if step.eye.y < 3.0 { 0.76 } else { 0.95 }, outdoors) * (1.0 + 1.5 * doorway) },
         adapt: 1.0,
         ..stage.Mood.studio()
     }
+    if d.led() && d.motion.ready() { f.add_person(d.visitor.gait.body.person(d.motion, stage.Color.hex(0xd9dad8), stage.Color.hex(0x2d2f36))) }
     f.place(d.scene.model, d.scene.seen(step.eye, dusk))
-    f.light(d.scene.lighting, if dusk { [1.6, 1.6, 1.0, 0.0] } else { [0.0, 0.0, 14.0, 1.0] })
+    f.light(d.scene.lighting, if dusk { [std.f32.lerp(1.6, 0.3, outdoors) * indoors_too, 0.35 * indoors_too, indoors_too, 0.0, 1.0] } else { [0.0, 0.0, 14.0, 1.0, 0.0] })
     // Every pixel asks every lamp, so leave out those that light nothing in the picture.
     let indoors = step.eye.z < -0.35
     let lamps: Vec<stage.Lamp> = []
@@ -55,24 +107,20 @@ pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
         if in_view(step.eye, turned, l.position, l.reach) { lamps.push(l) }
     }
     f.lamps = move lamps
-    // One true mirror for each picture: the hall's, or the best of the flat.
+    // The two mirrors that fill most of the view reflect truly, the others show a picture of their room.
     let hall = d.scene.house.hall_at()
-    if step.eye.y < 3.0 && step.eye.z < -0.5 {
-        if d.scene.work.hall.best_mirror(step.eye.sub(hall), turned) is .Some(g) {
-            let plane = g.plane()
-            f.mirror = .Some(stage.MirrorPlane { point: plane.point.add(hall), ..plane })
-            f.place(d.scene.model, [stage.Placement { part: d.scene.work.hall_glass[0], position: hall }])
-        }
+    // A wall with a door has no mirror, and no glass in the list.
+    let glass: u64 = 0
+    for i in 0..2u64 {
+        if step.eye.y > 5.0 { break }
+        let .Some(g) = d.scene.work.hall.mirror(i) else { continue }
+        let plane = g.plane()
+        let weight = if step.eye.z < -0.5 { g.weight(step.eye.sub(hall), turned) } else { 0.0 }
+        f.reflect(stage.MirrorPlane { point: plane.point.add(hall), normal: plane.normal }, weight)
+        f.place(d.scene.model, [stage.Placement { part: d.scene.work.hall_glass[glass], position: hall }])
+        glass += 1
     }
-    let best: f32 = 0.0
-    for m in d.scene.work.mirrors {
-        if m.storey != FLAT { continue }
-        let w = m.mirror.weight(m.glass.position, m.glass.rotation, step.eye, turned)
-        if w > best && step.eye.y > 5.0 {
-            best = w
-            f.mirror = .Some(building.mirror_plane(m.glass.position, m.glass.rotation))
-        }
-    }
+    for (plane, weight) in d.scene.mirrors_seen(step.eye, turned) { f.reflect(plane, weight) }
 }
 
 /// Degrees from the top of the picture to the bottom.

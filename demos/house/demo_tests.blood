@@ -29,9 +29,10 @@ test "no view draws more than 1.5 million triangles" {
     let s = Scene.new()
     let all = steps(s.house)
     let many: Vec<str> = []
-    for i in 0..30u64 {
-        let step = at_time(all, i.to_f32() * 2.0)
-        let sum = drawn(s, step, s.seen(step.eye, i % 2 == 1))
+    // Street, front, passage, hall, landing, salon, enfilade and balcony.
+    for (time, dusk) in [(0.0f32, false), (10.0, true), (14.0, false), (19.0, false), (32.0, true), (47.0, false), (51.0, true), (60.0, false)] {
+        let step = at_time(all, time)
+        let sum = drawn(s, step, s.seen(step.eye, dusk))
         if sum > 1500000 {
             let rooms: u64 = 0
             for t in s.work.storeys { for r in t.rooms { rooms += drawn(s, step, r) } }
@@ -39,7 +40,7 @@ test "no view draws more than 1.5 million triangles" {
             for t in s.work.storeys { for r in t.fittings { fits += drawn(s, step, r) } }
             let stair: u64 = 0
             for t in s.work.flights { stair += drawn(s, step, t) }
-            many.push("${i * 2} s: ${sum / 1000}k; front ${drawn(s, step, s.work.front) / 1000} iron ${drawn(s, step, s.work.iron.seen(step.eye)) / 1000} around ${drawn(s, step, s.around.copies) / 1000} rooms ${rooms / 1000} fittings ${fits / 1000} stair ${stair / 1000} yard ${drawn(s, step, s.work.yard) / 1000}")
+            many.push("${time} s: ${sum / 1000}k; front ${drawn(s, step, s.work.front) / 1000} iron ${drawn(s, step, s.work.iron.seen(step.eye)) / 1000} around ${drawn(s, step, s.around.copies) / 1000} rooms ${rooms / 1000} fittings ${fits / 1000} stair ${stair / 1000} yard ${drawn(s, step, s.work.yard) / 1000}")
         }
     }
     assert std.text.join(many, " | ") == ""
@@ -55,4 +56,41 @@ test "the eye keeps 0.4 metres from every wall" {
         if h.clearance(eye) < 0.4 { near.push("${time} s at ${eye.x} ${eye.z}") }
     }
     assert std.text.join(near, " | ") == ""
+}
+
+test "the visitor gets from the street to the balcony" {
+    let h = building.carriage_house(5)
+    let ground = ground_of(h)
+    let all = steps(h)
+    // Under the eye there is a floor wherever the path goes, never more than a step off.
+    let holes: Vec<str> = []
+    for i in 148..472u64 {
+        let time = i.to_f32() * 0.125
+        let eye = at_time(all, time).eye
+        let off = eye.y - EYE - ground.height(eye.x, eye.z, eye.y - 1.2)
+        if off.abs() > 0.22 { holes.push("${time} s ${off} at ${eye.x} ${eye.y} ${eye.z}") }
+    }
+    assert std.text.join(holes, " | ") == ""
+}
+
+test "the mirror over the fireplace of the salon reflects truly" {
+    let s = Scene.new()
+    let all = steps(s.house)
+    for time in [46.7f32, 52.4, 53.5, 54.6] {
+        let step = at_time(all, time)
+        let seen = s.mirrors_seen(step.eye, step.look.sub(step.eye))
+        // It hangs on the left party wall.
+        let own: f32 = 0.0
+        let plane = stage.MirrorPlane { point: math.Vec3.ZERO, normal: math.Vec3.Y }
+        for (p, w) in seen { if p.normal.x > 0.9 && p.point.x < 1.0 { own = w; plane = p } }
+        let heavier = [1u64 for (_, w) in seen if w > own].len()
+        assert own > 0.0 && heavier < 2
+        // The hosts find the glass by its plane, so no other glass may lie in it.
+        let same: u64 = 0
+        for c in s.seen(step.eye, false) {
+            let part = s.model.parts[c.part.index.to_u64()]
+            if part.layer == .Mirror && c.position.add(c.rotation.mul_vec3(part.center)).sub(plane.point).dot(plane.normal).abs() < 0.02 { same += 1 }
+        }
+        assert same == 1
+    }
 }

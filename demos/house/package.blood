@@ -1,4 +1,4 @@
-/// `house`: a walk from the street through one whole building, by day and again at dusk.
+/// `house`: a walk from the street through one whole building, by day, at dusk, and by day behind a visitor.
 Package {
     name: "house"
     src: "."

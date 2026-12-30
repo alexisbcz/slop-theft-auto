@@ -1,7 +1,7 @@
 namespace building
 
-// The rooms of rooms_flat.blood with woven rugs and damask. `house_room` follows `build_room` step by step: only the
-// curtains and the rugs are other ones.
+// The rooms of rooms_flat.blood with woven rugs, damask and plaster panels. `house_room` follows `build_room` step by
+// step: only the curtains, the rugs and the material of the walls are other ones.
 
 fn house_room(mut model: stage.Model, p: Plan, room: u64, detail: Detail, seed: u32) -> FlatRoom {
     let r = p.rooms[room].clone()
@@ -12,7 +12,7 @@ fn house_room(mut model: stage.Model, p: Plan, room: u64, detail: Detail, seed: 
     let above: Vec<stage.Placement> = []
     let plain = stage.Color.hex(0xffffff)
     let open_air = r.kind == .Court
-    let walls = wall_shell(p, room, if s.dado > 0.0 { s.dado - 0.02 } else { 0.0 }, if open_air { RENDER } else if r.kind == .Stair { PLASTER } else { PAINT })
+    let walls = wall_shell(p, room, if s.dado > 0.0 { s.dado - 0.02 } else { 0.0 }, if open_air { RENDER } else { PLASTER })
     let bare = open_air || r.kind == .Stair
     fixed(mut model, walls.lower.mesh, if bare { plain } else { s.lower }, mut shell)
     fixed(mut model, walls.upper.mesh, if bare { plain } else { s.upper }, mut shell)
@@ -21,7 +21,7 @@ fn house_room(mut model: stage.Model, p: Plan, room: u64, detail: Detail, seed: 
 
     let (slab, ceiling) = slab_and_ceiling(p, room)
     fixed(mut model, slab, plain, mut shell)
-    fixed(mut model, ceiling, s.ceiling, mut above)
+    fixed(mut model, dressed(ceiling, PLASTER), s.ceiling, mut above)
     if near {
         for c in lay_floor(mut model, p, room, FloorSizes {}, s.oak, seed) { copies.push(c) }
     } else {
@@ -40,15 +40,16 @@ fn house_room(mut model: stage.Model, p: Plan, room: u64, detail: Detail, seed: 
     if near {
         let bosses = wall_panels(mut trim, p, faces, stop, s.panels, skirting, s.dado, cornice_drop(s.cornice), if s.radiator { radiator_spot(faces, stop) } else { .None })
         if !bosses.is_empty() {
-            let boss = model.add(panel_boss(detail), .Solid)
+            let boss = model.add(dressed(panel_boss(detail), PLASTER), .Solid)
             for f in bosses { copies.push(on(f, boss, s.joinery)) }
         }
     }
-    fixed(mut model, trim.mesh, s.joinery, mut copies)
+    // Panels and mouldings are of plaster like the wall: brush strokes would run across them.
+    fixed(mut model, dressed(move trim.mesh, PLASTER), s.joinery, mut copies)
     if tiled && near { fixed(mut model, wall_tiles(faces, stop, skirting, s.dado), s.lower, mut copies) }
 
     let (cornice, line) = cornice_meshes(p, faces, s.cornice)
-    fixed(mut model, cornice, s.ceiling, mut above)
+    fixed(mut model, dressed(cornice, PLASTER), s.ceiling, mut above)
     fixed(mut model, line, paint_tint(0xb0aeaa), mut above)
     if near { for c in carve_cornice(mut model, p, faces, s.cornice, s.ceiling) { above.push(c) } }
     if s.rose > 0.0 {

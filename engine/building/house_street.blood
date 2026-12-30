@@ -76,19 +76,35 @@ fn house_yard_ground(wide: f32) -> stage.Mesh {
     m.mesh
 }
 
+/// Lamp shades seen through a window: white cloth by day, and as bright as a bulb behind cloth at night.
+pub const HOUSE_SHADE_OFF: stage.Color = stage.Color { r: 0.014, g: 0.014, b: 0.014 }
+pub const HOUSE_SHADE_ON: stage.Color = stage.Color { r: 0.0055, g: 0.0055, b: 0.0055 }
+
 /// Everything round the house. Shades behind windows are dark by day, and some of them burn at night.
 pub struct HouseAround {
     pub copies: Vec<stage.Placement>
+    /// Lamp posts. Apart, because a post must not shade its own lamp.
+    pub posts: Vec<stage.Placement>
     pub day: Vec<stage.Placement>
     pub night: Vec<stage.Placement>
 }
 
 /// Houses beside, opposite and behind, all from two patterns seen from afar.
 pub fn house_around(mut model: stage.Model, h: House) -> HouseAround {
-    let a = HouseAround { copies: [], day: [], night: [] }
+    let a = HouseAround { copies: [], posts: [], day: [], night: [] }
     let wide = h.front.width()
     house_put(mut model, house_street(-24.0, wide + 24.0), .Solid, Frame {}, HOUSE_WHITE, mut a.copies)
     house_put(mut model, house_yard_ground(wide), .Solid, Frame {}, HOUSE_WHITE, mut a.copies)
+    let (post, globe) = house_street_lamp()
+    let (iron, glass) = (model.add(post, .Solid), model.add(globe, .Solid))
+    for p in house_lamp_places() {
+        let foot = p.sub(v3(0.0, HOUSE_LAMP_HEIGHT, 0.0))
+        a.posts.push(stage.Placement { part: iron, position: foot })
+        for (burns, power) in [(false, 0.05f32), (true, 0.02f32)] {
+            let c = stage.Placement { part: glass, position: foot, tint: stage.Color { r: power, g: power, b: power } }
+            if burns { a.night.push(c) } else { a.day.push(c) }
+        }
+    }
     let shelf = HouseShelf.new()
     let plain = plain_house()
     let plain_top = plain_roof(4)
@@ -108,6 +124,10 @@ pub fn house_around(mut model: stage.Model, h: House) -> HouseAround {
     a.neighbour(mut model, mut shelf, rich, rich_top, two, house_opposite(middle), 11)
     a.neighbour(mut model, mut shelf, plain, plain_top, one, house_opposite(middle - r), 12)
     a.neighbour(mut model, mut shelf, plain, plain_top, one, house_opposite(middle + p), 13)
+    // The street ends at a crossing on both sides, with a house across it.
+    let across = HOUSE_OPPOSITE * 0.5
+    a.neighbour(mut model, mut shelf, rich, rich_top, two, Frame { origin: v3(-2.0 * p, 0.0, across + r * 0.5), x: math.Vec3.NEG_Z, y: math.Vec3.Y, z: math.Vec3.X }, 14)
+    a.neighbour(mut model, mut shelf, rich, rich_top, two, Frame { origin: v3(wide + 2.0 * p, 0.0, across - r * 0.5), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }, 15)
     a
 }
 
@@ -149,11 +169,12 @@ fn HouseAround.neighbour(mut a: HouseAround, mut model: stage.Model, mut shelf: 
             let paints = [door_blue(), door_green(), door_brown(), door_red()]
             shelf.put(mut model, "shop $kind", here, paints[kind.to_u64()], one, mut a.copies) { shopfront(Shopfront { width: 2.5, sign: signs[kind.to_u64()].clone(), seed: kind }, .Far) }
             let k = shelf.get(mut model, "shop room $kind") { window_room(WindowRoom { width: 2.4, kind: .Shop, sill: -DOOR_STEP, height: 3.3, seed: kind + 40, ..WindowRoom {} }, .Far) }
-            a.room(shelf, k, here, one, false)
-            if one % 3 == 0 { a.blind(mut model, mut shelf, here, 2.3, 2.6, one) }
+            let open = one % 3 == 0
+            a.room(shelf, k, here, one, open)
+            if open { a.night.push(shelf.blind(mut model, Frame { origin: here.point(v3(0.0, 0.0, 0.44 - STREET_WALL - WindowRoom {}.depth)), ..here }, 2.3, 3.0, one)) }
             continue
         }
-        let lit = one % 5 < 2
+        let lit = window_chance(one, 73) < 0.5
         let made = window_for(o.storey, o.width, o.height)
         shelf.put(mut model, "window $size ${o.storey.sill}", here, paint, one, mut a.copies) { window_joinery(made, .Far) }
         let flat = (seed * 7 + i.to_u32()) % 6
@@ -162,7 +183,14 @@ fn HouseAround.neighbour(mut a: HouseAround, mut model: stage.Model, mut shelf: 
         let kind = one % 6
         let k = shelf.get(mut model, "room $i $size $kind") { window_room(WindowRoom { width: 2.5, seed: kind, ..room_for(o.storey, kind) }, .Far) }
         a.room(shelf, k, here, one, lit)
-        if lit { a.blind(mut model, mut shelf, here, o.width - 0.1, o.height - 0.1, one) }
+        if lit && window_chance(one, 75) < 0.45 {
+            a.night.push(shelf.blind(mut model, here, o.width - 0.1, o.height - 0.1, one))
+        } else if lit {
+            // The far wall in lamplight, with the furniture dark before it.
+            let room = room_for(o.storey, kind)
+            let far = Frame { origin: here.point(v3(0.0, 0.0, 0.44 - room.wall - room.depth)), ..here }
+            a.night.push(shelf.blind(mut model, far, 2.4, o.height + 0.2, one + 50))
+        }
     }
     for o in top.opening_frames() {
         if o.court || o.hole != .Square { continue }
@@ -170,14 +198,22 @@ fn HouseAround.neighbour(mut a: HouseAround, mut model: stage.Model, mut shelf: 
     }
 }
 
-/// A pale blind behind the glass, with the lamp of the room behind it: every window lights it differently.
-fn HouseAround.blind(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseShelf, at: Frame, width: f32, height: f32, seed: u32) {
-    let i = shelf.sheet(mut model, width, height)
-    let power = 0.0012 + 0.0024 * (seed * 37 % 10).to_f32() * 0.1
-    a.night.push(stage.Placement { part: i, position: at.point(v3(0.0, 0.05, -0.62)), rotation: turn_to(at.z), tint: stage.Color { r: power * 1.5, g: power * 0.85, b: power * 0.36 } })
+fn HouseAround.room(mut a: HouseAround, shelf: HouseShelf, stock: u64, at: Frame, seed: u32, lit: bool) {
+    for c in shelf.stocks[stock].copies(at, [], HOUSE_SHADE_OFF, seed) { a.day.push(c) }
+    for c in shelf.stocks[stock].copies(at, [], if lit { HOUSE_SHADE_ON } else { HOUSE_SHADE_OFF }, seed) { a.night.push(c) }
 }
 
-fn HouseAround.room(mut a: HouseAround, shelf: HouseShelf, stock: u64, at: Frame, seed: u32, lit: bool) {
-    for c in shelf.stocks[stock].copies(at, [], shade_colour(false), seed) { a.day.push(c) }
-    for c in shelf.stocks[stock].copies(at, [], shade_colour(lit), seed) { a.night.push(c) }
+/// Street lamps on both kerbs, at these places along the street. The lamp itself burns under the hood.
+pub const HOUSE_LAMP_HEIGHT: f32 = 3.3
+
+pub fn house_lamp_places() -> Vec<math.Vec3> { [v3(x, house_ground_height(z) + HOUSE_LAMP_HEIGHT, z) for (x, z) in [(-9.0f32, 2.6f32), (3.2, 2.6), (15.4, 2.6), (9.2, 10.4), (22.0, 10.4)]] }
+
+/// A cast iron post with a lantern of milky glass. Its origin is on the pavement.
+fn house_street_lamp() -> (stage.Mesh, stage.Mesh) {
+    let m = Maker.new(IRON)
+    m.turned_on(math.Vec3.ZERO, math.Vec3.Y, [(150.0, 0.0), (150.0, 90.0), (110.0, 130.0), (105.0, 520.0), (75.0, 600.0), (52.0, 680.0), (44.0, 900.0), (36.0, 2600.0), (50.0, 2640.0), (50.0, 2680.0), (32.0, 2720.0), (30.0, 3000.0), (110.0, 3060.0), (110.0, 3080.0), (0.0, 3085.0)], 16)
+    m.turned_on(v3(0.0, 3.5, 0.0), math.Vec3.Y, [(205.0, 0.0), (205.0, 25.0), (90.0, 120.0), (60.0, 180.0), (22.0, 200.0), (22.0, 260.0), (0.0, 290.0)], 16)
+    let g = Maker.new(GLOW)
+    g.turned_on(v3(0.0, 3.08, 0.0), math.Vec3.Y, [(95.0, 0.0), (185.0, 420.0)], 16)
+    (m.mesh, g.mesh)
 }

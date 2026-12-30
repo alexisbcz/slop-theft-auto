@@ -12,6 +12,9 @@ pub struct Scene {
     pub lighting: stage.Lighting
 }
 
+/// The sun has just gone down behind the houses: no light of its own, and a paler sky.
+pub const DUSK_SUN: math.Vec3 = math.Vec3 { x: -0.9, y: 0.12, z: 0.42 }
+
 /// Late morning, from the right of the street.
 pub const SUN: math.Vec3 = math.Vec3 { x: 0.55, y: 0.68, z: 0.62 }
 
@@ -27,7 +30,8 @@ pub fn Scene.new() -> Scene {
     s
 }
 
-/// Lamp groups: the flat, other flats, then passage, stair and galleries, where lamps burn all day. The fourth is daylight in the stair windows.
+/// Lamp groups: the flat, other flats, then passage, stair and galleries, where lamps burn all day. The fourth is daylight in the stair windows, the
+/// fifth the street.
 fn group_of(l: building.HouseLamp, stair: bool) -> u32 { if stair { 2 } else if l.storey == FLAT { 0 } else { 1 } }
 
 fn Scene.light_up(mut s: Scene) {
@@ -48,14 +52,16 @@ fn Scene.light_up(mut s: Scene) {
     // A real bulb is a thousandth of what the fittings ask for by daylight.
     let k: f32 = 0.0035
     for a in s.work.lamps {
+        if !a.on { continue }
         let plan = s.house.flats[a.storey].clone()
         let name = plan.rooms[a.room].name.clone()
         let open = name == "main_stair" || name == "gallery" || name == "hall" || name == "passage"
         let c = a.lamp.color
         // The lantern of a gallery only has to show the way.
         let dim: f32 = if name == "gallery" { 0.45 } else { 1.0 }
-        l.lamps.push(stage.Lamp { color: stage.Color { r: c.r * k * dim * 1.9, g: c.g * k * dim * 1.2, b: c.b * k * dim * 0.55 }, reach: std.f32.max(a.lamp.reach, 9.0), group: group_of(a, open), ..a.lamp })
+        l.lamps.push(stage.Lamp { color: stage.Color { r: c.r * k * dim * 1.55, g: c.g * k * dim * 1.15, b: c.b * k * dim * 0.68 }, reach: std.f32.max(a.lamp.reach, 9.0), group: group_of(a, open), ..a.lamp })
     }
+    for p in building.house_lamp_places() { l.lamps.push(stage.Lamp { position: p, reach: 16.0, color: stage.Color { r: 0.0088, g: 0.0080, b: 0.0069 }, size: 0.15, group: 4 }) }
     // Daylight through the milky glass, which is not in the model of the light.
     for g in s.work.glow { l.lamps.push(stage.Lamp { group: 3, ..g }) }
     for c in s.work.day { l.copies.push(c) }
@@ -64,7 +70,7 @@ fn Scene.light_up(mut s: Scene) {
     let flat = s.house.flats[FLAT].clone()
     let up = s.house.floor(FLAT)
     let margin = v(0.12, 0.12, 0.12)
-    for name in ["grand_salon", "petit_salon", "dining", "gallery"] {
+    for name in ["grand_salon", "petit_salon", "dining", "gallery", "bedroom"] {
         let r = flat.rooms[flat.find(name)].clone()
         let (low, high) = (v(r.x0, up, r.back), v(r.x1, up + flat.clear, r.front))
         l.probes.push(stage.ProbeBox { low: low.add(margin), high: high.sub(margin) })
@@ -124,10 +130,13 @@ pub fn Scene.seen(s: Scene, eye: math.Vec3, dusk: bool) -> Vec<stage.Placement> 
     for c in s.work.iron.seen(eye) { out.push(c) }
     for c in s.work.core { out.push(c) }
     for c in s.around.copies { out.push(c) }
+    for c in s.around.posts { out.push(c) }
     for c in if dusk { s.around.night } else { s.around.day } { out.push(c) }
     if place != .Street || eye.y < 3.0 { for c in s.work.yard { out.push(c) } }
     for c in if dusk { s.work.night } else { s.work.day } { out.push(c) }
     for c in s.work.globes { out.push(c) }
+    if place == .Street { for c in if dusk { s.work.shops_lit } else { s.work.shops } { out.push(c) } }
+    if dusk && place == .Street { for c in s.work.blinds { out.push(c) } }
     for i in 0..s.work.doors.len() { s.work.doors[i].leaves(swing(eye, s.work.doors[i].at), mut out) }
     let gate = swing(eye, v(s.house.gate(), 0.0, 0.0))
     s.work.swing(s.work.gate, [gate, gate], mut out)
@@ -186,6 +195,21 @@ fn Scene.shows(s: Scene, place: Place, eye: math.Vec3, storey: u64, room: buildi
         .Street => front || (storey == 0 && room.name == "hall") || (storey == FLAT && eye.y > 3.0)
         .Passage => storey == 0
         .Stair => room.name == "gallery" || (storey == 0 && (room.name == "hall" || room.name == "passage"))
-        .Flat => storey == FLAT
+        // Nobody looks from the salons into the rooms at the back.
+        .Flat => storey == FLAT && (eye.z < -5.5 || room.front > -1.0 || room.name == "gallery")
     }
+}
+
+/// Mirrors over the fireplaces that may be seen from a place in the flat, and how much of the view each fills.
+pub fn Scene.mirrors_seen(s: Scene, eye: math.Vec3, look: math.Vec3) -> Vec<(stage.MirrorPlane, f32)> {
+    let out: Vec<(stage.MirrorPlane, f32)> = []
+    if eye.y < 5.0 { return out }
+    for m in s.work.mirrors {
+        if m.storey != FLAT { continue }
+        let at = m.glass.position
+        // The bedroom is behind a wall for everyone on this walk.
+        if at.z < -5.5 { continue }
+        out.push((building.mirror_plane(at, m.glass.rotation), m.mirror.weight(at, m.glass.rotation, eye, look)))
+    }
+    out
 }

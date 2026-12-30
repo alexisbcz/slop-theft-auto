@@ -16,6 +16,11 @@ pub struct HouseWork {
     pub flat_far: HouseStorey
     /// Flight and landing, with the walls of the cage beside them.
     pub flights: Vec<Vec<stage.Placement>>
+    /// Shelves behind the shop windows, by day and at night.
+    pub shops: Vec<stage.Placement>
+    pub shops_lit: Vec<stage.Placement>
+    /// Blinds with a lamp behind them, for the dusk.
+    pub blinds: Vec<stage.Placement>
     /// Milky glass of the stair, by day and at night.
     pub day: Vec<stage.Placement>
     pub night: Vec<stage.Placement>
@@ -53,7 +58,13 @@ pub struct HouseSwing { stock: u64, at: Frame, paint: stage.Color }
 pub struct HouseMirror { pub mirror: Mirror, pub glass: stage.Placement, pub storey: u64 }
 
 @derive(Copy)
-pub struct HouseLamp { pub lamp: stage.Lamp, pub storey: u64, pub room: u64 }
+pub struct HouseLamp {
+    pub lamp: stage.Lamp
+    pub storey: u64
+    pub room: u64
+    /// Somebody is at home: about half of the rooms are lit at dusk.
+    pub on: bool = true
+}
 
 const HOUSE_WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
 
@@ -75,7 +86,7 @@ fn house_put(mut model: stage.Model, mesh: stage.Mesh, layer: stage.Layer, f: Fr
 /// Everything. `near` is the storey whose flat is made in full detail.
 pub fn build_house(mut model: stage.Model, h: House, near: u64) -> HouseWork {
     let w = HouseWork {
-        front: [], front_far: [], yard: [], core: [], storeys: [], flat_far: HouseStorey { rooms: [], fittings: [], cases: [], leaves: [] }, flights: [], day: [], night: [], globes: [], glow: [], doors: [], hall: h.hall(), hall_glass: [], mirrors: [], lamps: [],
+        front: [], front_far: [], yard: [], core: [], storeys: [], flat_far: HouseStorey { rooms: [], fittings: [], cases: [], leaves: [] }, flights: [], shops: [], shops_lit: [], blinds: [], day: [], night: [], globes: [], glow: [], doors: [], hall: h.hall(), hall_glass: [], mirrors: [], lamps: [],
         iron: iron_scene([StoneFront { facade: h.front.clone(), frame: Frame {} }], IronDress {}, mut model, Frame {}, IRON_BLACK),
         gate: HouseSwing { stock: 0, at: Frame {}, paint: NO_TINT }, casement: HouseSwing { stock: 0, at: Frame {}, paint: NO_TINT }, shelf: HouseShelf.new(),
     }
@@ -89,7 +100,7 @@ pub fn build_house(mut model: stage.Model, h: House, near: u64) -> HouseWork {
     w.sides(mut model, h)
     for i in 0..h.flats.len() {
         house_lift_core(mut model, h, i, mut w.core)
-        w.storeys.push(if i == 0 { house_ground(mut model, h, mut w.lamps) } else { house_storey(mut model, h, i, if i == near { .Near } else { .Far }, mut w.mirrors, mut w.lamps) })
+        w.storeys.push(if i == 0 { house_ground(mut model, h) } else { house_storey(mut model, h, i, if i == near { .Near } else { .Far }, mut w.mirrors, mut w.lamps) })
     }
     let mirrors: Vec<HouseMirror> = []
     let lamps: Vec<HouseLamp> = []
@@ -118,7 +129,7 @@ fn HouseWork.windows(mut w: HouseWork, mut model: stage.Model, h: House, near: u
     for o in opening_frames(h.front) {
         let seed = h.seed + (o.storey_index * 31 + o.bay).to_u32()
         if o.storey_index == 0 {
-            w.street_floor(mut model, o, seed)
+            w.street_floor(mut model, h, o, seed)
             continue
         }
         let made = window_for(o.storey, o.width, o.height)
@@ -130,6 +141,8 @@ fn HouseWork.windows(mut w: HouseWork, mut model: stage.Model, h: House, near: u
             continue
         }
         w.shelf.put(mut model, name, o.frame, old_white(), seed, mut w.front) { window_joinery(made, .Near) }
+        // Behind some windows of the other flats the blind is down.
+        if o.storey_index != near && window_chance(seed, 72) < 0.3 { w.blinds.push(w.shelf.blind(mut model, o.frame, o.width - 0.1, o.height - 0.1, seed)) }
         w.shelf.put(mut model, "far $name", o.frame, old_white(), seed, mut w.front_far) { window_joinery(made, .Far) }
     }
     for i in 0..h.yard.len() {
@@ -153,7 +166,7 @@ fn HouseWork.windows(mut w: HouseWork, mut model: stage.Model, h: House, near: u
 }
 
 /// A shop, or the carriage door with its guard posts and the number of the house.
-fn HouseWork.street_floor(mut w: HouseWork, mut model: stage.Model, o: StoneOpening, seed: u32) {
+fn HouseWork.street_floor(mut w: HouseWork, mut model: stage.Model, h: House, o: StoneOpening, seed: u32) {
     let b = o.bay
     if o.door {
         let stock = w.shelf.get(mut model, "gate") { carriage_door(o.width, o.height, .Near) }
@@ -164,10 +177,16 @@ fn HouseWork.street_floor(mut w: HouseWork, mut model: stage.Model, o: StoneOpen
     }
     let signs: [str; 5] = ["LIVRES", "VINS", "FLEURS", "", "TABAC"]
     let paints = [door_brown(), door_red(), door_green(), door_green(), door_blue()]
-    let shop = Shopfront { sign: signs[b].clone(), number: "27", door: if b == 0 { .Left } else { .Right }, seed }
+    let shop = Shopfront { sign: signs[b].clone(), door: if b == 0 { .Left } else { .Right }, seed }
     w.shelf.put(mut model, "shop $b", o.frame, paints[b], seed, mut w.front) { shopfront(shop, .Near) }
     w.shelf.put(mut model, "far shop $b", o.frame, paints[b], seed, mut w.front_far) { shopfront(shop, .Far) }
     w.shelf.put(mut model, "goods $b", o.frame, NO_TINT, seed, mut w.front) { shop_goods(shop, .Near) }
+    // Shelves close behind the window hide the empty room.
+    let shelves = WindowRoom { width: 2.42, depth: 1.5, height: 3.3, sill: 0.0, kind: .Shop, seed: seed + 40 }
+    let stock = w.shelf.get(mut model, "shelves $b") { window_room(shelves, .Near) }
+    for c in w.shelf.stocks[stock].copies(o.frame, [], HOUSE_SHADE_OFF, seed) { w.shops.push(c) }
+    for c in w.shelf.stocks[stock].copies(o.frame, [], HOUSE_SHADE_ON, seed) { w.shops_lit.push(c) }
+    w.lamps.push(HouseLamp { lamp: stage.Lamp { position: o.frame.point(v3(0.0, 2.75, -0.95)), reach: 5.0, color: house_bulb(0.20 + 0.05 * (seed % 3).to_f32()), size: 0.1 }, storey: 0, room: h.flats[0].find("shop_1") })
 }
 
 /// The courtyard side in one sheet of render, because the stair windows ignore the storeys: face, reveals, sills, and the
@@ -310,12 +329,15 @@ fn HouseStorey.lights(mut s: HouseStorey, mut model: stage.Model, h: House, i: u
         let at = Frame.at(ceiling_middle(p, r).add(v3(0.0, h.floor(i), 0.0)))
         house_put(mut model, fit.mesh, .Solid, at, HOUSE_WHITE, mut s.fittings[r])
         house_put(mut model, fit.crystal, .Glass, at, HOUSE_WHITE, mut s.fittings[r])
-        lamps.push(HouseLamp { lamp: fit.one_lamp_at(at.origin, math.Quat.IDENTITY), storey: i, room: r })
+        lamps.push(HouseLamp { lamp: fit.one_lamp_at(at.origin, math.Quat.IDENTITY), storey: i, room: r, on: detail == .Near || house_awake(h, i, r) })
     }
 }
 
+/// Whether a room is lit at dusk.
+fn house_awake(h: House, storey: u64, room: u64) -> bool { window_chance(h.seed * 31 + storey.to_u32() * 7 + room.to_u32(), 71) < 0.5 }
+
 /// Shops, lodge and stores. Passage and hall are made by [[HouseWork.entrance]].
-fn house_ground(mut model: stage.Model, h: House, mut lamps: Vec<HouseLamp>) -> HouseStorey {
+fn house_ground(mut model: stage.Model, h: House) -> HouseStorey {
     let p = h.flats[0].clone()
     let s = HouseStorey { rooms: [], fittings: [], cases: [], leaves: [] }
     for r in 0..p.rooms.len() {
@@ -330,7 +352,6 @@ fn house_ground(mut model: stage.Model, h: House, mut lamps: Vec<HouseLamp>) -> 
         for c in room.shell { list.push(c) }
         for c in room.above { list.push(c) }
         for c in room.copies { list.push(c) }
-        if name.starts_with("shop") { lamps.push(HouseLamp { lamp: stage.Lamp { position: ceiling_middle(p, r).sub(v3(0.0, 0.5, 0.0)), reach: 8.0, color: house_bulb(1.2), size: 0.1 }, storey: 0, room: r }) }
         s.rooms.push(move list)
     }
     s

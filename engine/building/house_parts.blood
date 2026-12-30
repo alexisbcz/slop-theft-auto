@@ -40,3 +40,10 @@ fn HouseShelf.sheet(mut s: HouseShelf, mut model: stage.Model, w: f32, h: f32) -
     s.sheets.insert(name, part)
     part
 }
+
+/// A pale blind behind the glass, with the lamp of the room behind it: every window is lit differently.
+fn HouseShelf.blind(mut s: HouseShelf, mut model: stage.Model, at: Frame, width: f32, height: f32, seed: u32) -> stage.Placement {
+    let power = 0.00012 + 0.00042 * window_chance(seed, 74)
+    // GLOW is as warm as a bulb.
+    stage.Placement { part: s.sheet(mut model, width, height), position: at.point(v3(0.0, 0.05, -0.42)), rotation: turn_to(at.z), tint: stage.Color { r: power, g: power * 0.96, b: power * 0.85 } }
+}
