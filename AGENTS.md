@@ -12,6 +12,7 @@ the web (WebGPU). It is not a game yet. Code is Blood wherever Blood can do the 
 | `engine/people/` | The mannequin: walking, climbing, and the ground it stands on | Shared |
 | `engine/render/` | Shaders and the list of passes, one copy for Mac and web | Shared |
 | `engine/host_mac/`, `engine/host_web/` | Thin programs that show what a demo describes | Rarely |
+| `bench/` | The workbench: browser tools to run demos and look inside them. `./workbench` opens it | Rarely |
 | `tools/stage/` | The `./stage` command | Rarely |
 
 `docs/architecture.md` explains how the parts fit and how to change the shared ones.

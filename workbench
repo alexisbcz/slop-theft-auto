@@ -1,0 +1,4 @@
+#!/bin/sh
+# Opens the workbench: tools to look at demos, models and people. Run ./workbench --help for the options.
+here=$(cd "$(dirname "$0")" && pwd)
+PATH="$HOME/.blood/bin:$PATH" exec deno run --quiet --allow-all --no-config --no-lock "$here/bench/main.ts" "$@"
