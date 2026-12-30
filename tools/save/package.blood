@@ -1,0 +1,7 @@
+/// `save_tool`: shows what is in `.slop` files. `./stage saves` runs it.
+Package {
+    name: "save_tool"
+    src: "."
+    entry: "save_tool.main"
+    deps: [Dep { name: "save", caps: [] }]
+}

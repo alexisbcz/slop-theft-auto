@@ -1,0 +1,49 @@
+namespace save
+
+/// The whole file as text, for people: one value per line, groups further to the right.
+pub fn File.describe(f: File) -> str {
+    let out = "${f.summary()}\n"
+    for b in f.blocks {
+        out.push("\n${b.name}, version ${b.version}\n")
+        describe_group(b.data, 1, mut out)
+    }
+    out
+}
+
+/// One line that says which save this is.
+pub fn File.summary(f: File) -> str { "${f.demo}: ${f.title}, ${clock(f.played)} played, save number ${f.order}" }
+
+/// Ticks as hours, minutes and seconds.
+pub fn clock(ticks: u64) -> str {
+    let s = ticks / 60
+    "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn describe_group(g: Group, deep: u64, mut out: str) {
+    for f in g.fields { describe_value(f.name, f.value, deep, mut out) }
+}
+
+priv fn describe_value(name: str, v: Value, deep: u64, mut out: str) {
+    for _ in 0..deep { out.push("  ") }
+    out.push(name)
+    match v {
+        .Flag(x) => out.push(if x { " yes\n" } else { " no\n" })
+        .Whole(x) => out.push(" $x\n")
+        .Number(x) => out.push(" $x\n")
+        .Text(x) => out.push(" \"$x\"\n")
+        .Numbers(all) => {
+            for x in all { out.push(" $x") }
+            out.push("\n")
+        }
+        .List(all) => {
+            out.push(", ${all.len()} in a list\n")
+            for i in 0..all.len() { describe_value("${i + 1}", all[i], deep + 1, mut out) }
+        }
+        .Group(g) => {
+            out.push("\n")
+            describe_group(g, deep + 1, mut out)
+        }
+    }
+}

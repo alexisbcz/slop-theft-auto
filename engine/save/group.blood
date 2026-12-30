@@ -1,0 +1,153 @@
+namespace save
+
+/// One thing that can be saved. The order is the order of the kinds in a file: append, never renumber.
+@derive(Eq)
+pub enum Value {
+    Flag(bool)
+    Whole(i64)
+    Number(f32)
+    Text(str)
+    /// Places, turns, colours.
+    Numbers(Vec<f32>)
+    List(Vec<Value>)
+    Group(Group)
+}
+
+@derive(Eq)
+pub struct Field {
+    pub name: str
+    pub value: Value
+}
+
+/// Values with names. A name that is missing reads as `.None`, so files from before a field existed still load:
+/// `g.number("yaw") ?? 0.0`. A value of another kind than asked for reads as `.None` as well.
+@derive(Eq)
+pub struct Group { pub fields: Vec<Field> }
+
+pub fn Group.new() -> Group { Group { fields: [] } }
+
+/// Adds a value, or replaces the one that has this name.
+pub fn Group.set(mut g: Group, name: str, move value: Value) {
+    let field = Field { name: name.clone(), value }
+    if g.place(name) is .Some(i) {
+        g.fields[i] = field
+    } else {
+        g.fields.push(field)
+    }
+}
+
+pub fn Group.set_flag(mut g: Group, name: str, x: bool) { g.set(name, .Flag(x)) }
+
+pub fn Group.set_whole(mut g: Group, name: str, x: i64) { g.set(name, .Whole(x)) }
+
+pub fn Group.set_count(mut g: Group, name: str, x: u64) { g.set(name, .Whole(x.to_i64())) }
+
+pub fn Group.set_number(mut g: Group, name: str, x: f32) { g.set(name, .Number(x)) }
+
+pub fn Group.set_text(mut g: Group, name: str, x: str) { g.set(name, .Text(x.clone())) }
+
+pub fn Group.set_vec3(mut g: Group, name: str, v: math.Vec3) { g.set(name, .Numbers([v.x, v.y, v.z])) }
+
+pub fn Group.set_quat(mut g: Group, name: str, q: math.Quat) { g.set(name, .Numbers([q.x, q.y, q.z, q.w])) }
+
+pub fn Group.set_group(mut g: Group, name: str, move x: Group) { g.set(name, .Group(move x)) }
+
+pub fn Group.set_groups(mut g: Group, name: str, move all: Vec<Group>) {
+    let list: Vec<Value> = []
+    for x in move all { list.push(.Group(move x)) }
+    g.set(name, .List(move list))
+}
+
+pub fn Group.place(g: Group, name: str) -> Option<u64> {
+    for i in 0..g.fields.len() { if g.fields[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Group.has(g: Group, name: str) -> bool { g.place(name).is_some() }
+
+pub fn Group.flag(g: Group, name: str) -> Option<bool> {
+    let .Some(i) = g.place(name) else { return .None }
+    match g.fields[i].value {
+        .Flag(x) => .Some(x)
+        _ => .None
+    }
+}
+
+pub fn Group.whole(g: Group, name: str) -> Option<i64> {
+    let .Some(i) = g.place(name) else { return .None }
+    match g.fields[i].value {
+        .Whole(x) => .Some(x)
+        _ => .None
+    }
+}
+
+/// A whole number that cannot be below zero.
+pub fn Group.count(g: Group, name: str) -> Option<u64> {
+    let .Some(x) = g.whole(name) else { return .None }
+    if x < 0 { .None } else { .Some(x.to_u64()) }
+}
+
+/// Also takes a whole number, for a field that used to be one.
+pub fn Group.number(g: Group, name: str) -> Option<f32> {
+    let .Some(i) = g.place(name) else { return .None }
+    match g.fields[i].value {
+        .Number(x) => .Some(x)
+        .Whole(x) => .Some(x.to_f32())
+        _ => .None
+    }
+}
+
+pub fn Group.text(g: Group, name: str) -> Option<str> {
+    let .Some(i) = g.place(name) else { return .None }
+    match g.fields[i].value {
+        .Text(x) => .Some(x.clone())
+        _ => .None
+    }
+}
+
+pub fn Group.vec3(g: Group, name: str) -> Option<math.Vec3> {
+    let .Some(i) = g.place(name) else { return .None }
+    match g.fields[i].value {
+        .Numbers(n) => if n.len() == 3 { .Some(math.Vec3 { x: n[0], y: n[1], z: n[2] }) } else { .None }
+        _ => .None
+    }
+}
+
+/// Only gives turns of length one, because anything else would stretch what it turns.
+pub fn Group.quat(g: Group, name: str) -> Option<math.Quat> {
+    let .Some(i) = g.place(name) else { return .None }
+    match g.fields[i].value {
+        .Numbers(n) => {
+            if n.len() != 4 { return .None }
+            let size = n[0] * n[0] + n[1] * n[1] + n[2] * n[2] + n[3] * n[3]
+            if (size - 1.0).abs() > 0.01 { return .None }
+            .Some(math.Quat { x: n[0], y: n[1], z: n[2], w: n[3] })
+        }
+        _ => .None
+    }
+}
+
+pub fn Group.group(g: Group, name: str) -> Option<Group> {
+    let .Some(i) = g.place(name) else { return .None }
+    match g.fields[i].value {
+        .Group(x) => .Some(x.clone())
+        _ => .None
+    }
+}
+
+/// The groups of a list, or nothing when there is no such list.
+pub fn Group.groups(g: Group, name: str) -> Vec<Group> {
+    let out: Vec<Group> = []
+    let .Some(i) = g.place(name) else { return out }
+    if g.fields[i].value is .List(list) {
+        for x in list { if x is .Group(one) { out.push(one.clone()) } }
+    }
+    out
+}
+
+/// For upgrades. Does nothing when there is no such field.
+pub fn Group.rename(mut g: Group, from: str, to: str) {
+    if g.place(from) is .Some(i) { g.fields[i].name = to.clone() }
+}
+
+pub fn Group.drop_field(mut g: Group, name: str) { g.fields.retain { f => f.name != name } }

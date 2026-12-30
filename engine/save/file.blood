@@ -1,0 +1,60 @@
+namespace save
+
+/// Why a file cannot be used.
+@derive(Copy, Eq, Show)
+pub enum Bad {
+    /// Something else than a save.
+    Foreign
+    /// Cut short or changed since it was written.
+    Damaged
+    /// Written by a newer version than this one.
+    Newer
+    /// Whole, but without a part that is needed.
+    Incomplete
+}
+
+/// One subject, such as the player or the loose things. Each has its own version, so changing one leaves the others alone.
+@derive(Eq)
+pub struct Block {
+    pub name: str
+    pub version: u64
+    pub data: Group
+}
+
+/// Everything in a save.
+@derive(Eq)
+pub struct File {
+    /// The demo it belongs to.
+    pub demo: str
+    /// What the player sees in the list of saves.
+    pub title: str
+    /// Ticks played.
+    pub played: u64
+    /// Goes up with every save on the same computer, to tell which is newer without a clock.
+    pub order: u64
+    pub blocks: Vec<Block>
+}
+
+pub fn File.new(demo: str, title: str) -> File {
+    File { demo: demo.clone(), title: title.clone(), played: 0, order: 0, blocks: [] }
+}
+
+pub fn File.add(mut f: File, name: str, version: u64, move data: Group) {
+    f.blocks.push(Block { name: name.clone(), version, data })
+}
+
+/// The data of a block as version `newest` has it. An older block goes through `upgrade` once per version, which gets
+/// the version it has to leave behind: 1 to turn version 1 into 2, and so on.
+pub fn File.open(f: File, name: str, newest: u64, upgrade: (mut Group, u64) -> ()) -> Group fails { Bad } {
+    for b in f.blocks {
+        if b.name != name { continue }
+        if b.version > newest { fail Bad.Newer }
+        let data = b.data.clone()
+        for from in b.version..newest { upgrade(mut data, from) }
+        return data
+    }
+    fail Bad.Incomplete
+}
+
+/// For blocks that are still at version 1.
+pub fn no_upgrade(mut _data: Group, _from: u64) {}

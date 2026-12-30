@@ -1,0 +1,152 @@
+namespace save
+
+priv fn sample() -> File {
+    let f = File.new("heights", "on the wall")
+    f.played = 7261 * 60
+    f.order = 3
+    let g = Group.new()
+    g.set_vec3("at", math.Vec3 { x: 1.5, y: -0.25, z: 100.0 })
+    g.set_quat("turn", math.Quat.IDENTITY)
+    g.set_flag("walking", true)
+    g.set_whole("money", -1234567)
+    g.set_text("name", "Zoé")
+    let one = Group.new()
+    one.set_number("mass", 0.1)
+    g.set_groups("things", [one.clone(), Group.new(), one])
+    f.add("player", 1, g)
+    f
+}
+
+priv fn verdict(b: [u8]) -> Option<Bad> {
+    try {
+        let _ = File.decode(b)?
+        Option<Bad>.None
+    } catch { e => .Some(e) }
+}
+
+test "what goes in comes out" {
+    let f = sample()
+    let back = File.decode(f.encode())?
+    assert back == f
+    let g = back.open("player", 1, no_upgrade)?
+    assert g.vec3("at") == .Some(math.Vec3 { x: 1.5, y: -0.25, z: 100.0 })
+    assert g.whole("money") == .Some(-1234567) && g.flag("walking") == .Some(true) && g.text("name") == .Some("Zoé")
+    assert g.groups("things").len() == 3 && g.groups("things")[2].number("mass") == .Some(0.1)
+}
+
+test "whole numbers of every size survive" {
+    for x in [0i64, 1, -1, 63, 64, -64, -65, std.i64.MAX, std.i64.MIN] {
+        let g = Group.new()
+        g.set_whole("x", x)
+        let f = File.new("t", "")
+        f.add("b", 1, g)
+        assert File.decode(f.encode())?.open("b", 1, no_upgrade)?.whole("x") == .Some(x)
+    }
+}
+
+test "every changed or missing byte is noticed" {
+    let good = sample().encode().into_vec()
+    for i in 0..good.len() {
+        assert verdict(good.view_of()[0..i]).is_some()
+        for bit in 0..8u32 {
+            let bad = good.clone()
+            bad[i] = bad[i] ^ (1u32 << bit).to_u8()
+            assert verdict(bad).is_some()
+        }
+    }
+    let longer = good.clone()
+    longer.push(0)
+    assert verdict(longer) == .Some(.Damaged)
+    assert verdict([]) == .Some(.Foreign)
+}
+
+/// Writes a correct size and checksum, so that the reader itself has to cope with what is inside.
+priv fn seal(mut b: Vec<u8>) {
+    let size = b.len().to_u32()
+    for i in 0..4u32 { b[12 + i.to_u64()] = ((size >> (i * 8)) & 255).to_u8() }
+    let sum = std.hash.crc32_from(std.hash.crc32(b.view_of()[0..16]), b.view_of()[20..])
+    for i in 0..4u32 { b[16 + i.to_u64()] = ((sum >> (i * 8)) & 255).to_u8() }
+}
+
+test "nonsense behind a correct checksum never traps" {
+    let good = sample().encode().into_vec()
+    let refused: u64 = 0
+    for i in 20..good.len() {
+        for x in [0u8, 1, 6, 127, 128, 255] {
+            let odd = good.clone()
+            odd[i] = x
+            seal(mut odd)
+            if verdict(odd).is_some() { refused += 1 }
+        }
+        let short = good.view_of()[0..i].to_vec()
+        seal(mut short)
+        assert verdict(short).is_some()
+    }
+    assert refused > 100
+}
+
+test "groups inside groups end somewhere" {
+    let g = Group.new()
+    for _ in 0..40u64 {
+        let out = Group.new()
+        out.set_group("in", move g)
+        g = out
+    }
+    let f = File.new("t", "")
+    f.add("b", 1, g)
+    assert verdict(f.encode()) == .Some(.Damaged)
+}
+
+test "a number that is none is refused" {
+    let g = Group.new()
+    g.set_number("x", 0.0 / 0.0)
+    let f = File.new("t", "")
+    f.add("b", 1, g)
+    assert verdict(f.encode()) == .Some(.Damaged)
+}
+
+test "old blocks are brought up to date one version at a time" {
+    let g = Group.new()
+    g.set_whole("cash", 5)
+    let f = File.new("t", "")
+    f.add("player", 1, g)
+    let now = f.open("player", 3, upgrade_player)?
+    assert now.whole("money") == .Some(5) && now.whole("health") == .Some(100) && !now.has("cash")
+    // What the newest version wrote is left as it is, and an older program does not touch it.
+    let g2 = Group.new()
+    g2.set_whole("cash", 9)
+    let newer = File.new("t", "")
+    newer.add("player", 3, g2)
+    assert newer.open("player", 3, upgrade_player)?.has("cash")
+    assert try { let _ = newer.open("player", 1, no_upgrade)?
+        false } catch { e => e == .Newer }
+    assert try { let _ = newer.open("weather", 1, no_upgrade)?
+        false } catch { e => e == .Incomplete }
+}
+
+priv fn upgrade_player(mut g: Group, from: u64) {
+    if from == 1 { g.rename("cash", "money") }
+    if from == 2 { g.set_whole("health", 100) }
+}
+
+test "a turn that would stretch things is not a turn" {
+    let g = Group.new()
+    g.set("turn", .Numbers([0.0, 0.0, 0.0, 2.0]))
+    assert g.quat("turn").is_none()
+}
+
+test "the bytes of format 1 stay what they are" {
+    // If this fails, files that players already have can no longer be read. Raise FORMAT and keep reading the old one.
+    let g = Group.new()
+    g.set_number("x", 1.0)
+    g.set_flag("on", true)
+    let f = File.new("t", "u")
+    f.add("b", 1, g)
+    assert std.enc.hex_str(f.encode()) == "534c4f500d0a1a0a0100000050000000eb89c811070464656d6f057469746c6506706c61796564056f7264657201620178026f6e0400030174010301750201000301000104010205020000803f060001"
+}
+
+test "people can read it" {
+    let text = sample().describe()
+    assert text.contains("heights: on the wall, 2:01:01 played, save number 3")
+    assert text.contains("  at 1.5 -0.25 100") && text.contains("  things, 3 in a list")
+}

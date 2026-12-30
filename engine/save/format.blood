@@ -1,0 +1,244 @@
+namespace save
+
+// Header, 20 bytes, little endian: MAGIC, format version, size of the whole file, checksum of everything but itself.
+// Then a table of all names, the group `about`, and the blocks. Counts, sizes and whole numbers are varints.
+
+/// The odd bytes at the end catch programs that "correct" line ends, as in PNG.
+const MAGIC: [u8; 8] = [0x53, 0x4c, 0x4f, 0x50, 0x0d, 0x0a, 0x1a, 0x0a]
+/// Raise this only when the bytes themselves change. New fields and blocks do not need it.
+pub const FORMAT: u32 = 1
+const HEADER: u64 = 20
+/// Groups in groups. Stops a damaged file from using up the stack.
+const DEEPEST: u64 = 16
+
+const FLAG: u8 = 0
+const WHOLE: u8 = 1
+const NUMBER: u8 = 2
+const TEXT: u8 = 3
+const NUMBERS: u8 = 4
+const LIST: u8 = 5
+const GROUP: u8 = 6
+
+pub fn File.encode(f: File) -> std.bytes.Bytes {
+    let w = Writer { names: Map.new<str, u64>(), list: [], body: std.bytes.Bytes.new() }
+    let about = Group.new()
+    about.set_text("demo", f.demo)
+    about.set_text("title", f.title)
+    about.set_count("played", f.played)
+    about.set_count("order", f.order)
+    w.group(about)
+    w.size(f.blocks.len())
+    for b in f.blocks {
+        w.name(b.name)
+        w.size(b.version)
+        w.group(b.data)
+    }
+    let rest = std.bytes.Bytes.new()
+    push_varint(mut rest, w.list.len())
+    for name in w.list { push_text(mut rest, name) }
+    rest.push_bytes(w.body)
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(MAGIC)
+    out.push_u32_le(FORMAT)
+    out.push_u32_le((HEADER + rest.len()).to_u32())
+    out.push_u32_le(std.hash.crc32_from(std.hash.crc32(out), rest))
+    out.push_bytes(rest)
+    out
+}
+
+/// Never traps, whatever the bytes are.
+pub fn File.decode(b: [u8]) -> File fails { Bad } {
+    if b.len() < HEADER || b[0..8] != MAGIC[0..8] { fail Bad.Foreign }
+    if read_u32(b, 8) > FORMAT { fail Bad.Newer }
+    if read_u32(b, 12).to_u64() != b.len() { fail Bad.Damaged }
+    if read_u32(b, 16) != std.hash.crc32_from(std.hash.crc32(b[0..16]), b[HEADER..]) { fail Bad.Damaged }
+    let r = Reader { at: HEADER, names: [] }
+    for _ in 0..r.count(b)? {
+        let name = r.text(b)?
+        r.names.push(name)
+    }
+    let about = r.group(b, 0)?
+    let f = File.new(about.text("demo") ?? "", about.text("title") ?? "")
+    f.played = about.count("played") ?? 0
+    f.order = about.count("order") ?? 0
+    for _ in 0..r.count(b)? {
+        let name = r.name(b)?
+        let version = r.varint(b)?
+        if version == 0 { fail Bad.Damaged }
+        f.blocks.push(Block { name, version, data: r.group(b, 0)? })
+    }
+    if r.at != b.len() { fail Bad.Damaged }
+    f
+}
+
+priv struct Writer {
+    /// Each name is written once, and by its number after that.
+    names: Map<str, u64>
+    list: Vec<str>
+    body: std.bytes.Bytes
+}
+
+priv fn Writer.size(mut w: Writer, n: u64) { push_varint(mut w.body, n) }
+
+priv fn Writer.name(mut w: Writer, name: str) {
+    if w.names.lookup(name) is .Some(n) { return w.size(n) }
+    let n = w.list.len()
+    w.names.insert(name.clone(), n)
+    w.list.push(name.clone())
+    w.size(n)
+}
+
+priv fn Writer.group(mut w: Writer, g: Group) {
+    w.size(g.fields.len())
+    for f in g.fields {
+        w.name(f.name)
+        w.value(f.value)
+    }
+}
+
+priv fn Writer.value(mut w: Writer, v: Value) {
+    match v {
+        .Flag(x) => {
+            w.body.push_byte(FLAG)
+            w.body.push_byte(if x { 1 } else { 0 })
+        }
+        .Whole(x) => {
+            w.body.push_byte(WHOLE)
+            push_varint(mut w.body, fold(x))
+        }
+        .Number(x) => {
+            w.body.push_byte(NUMBER)
+            w.body.push_u32_le(x.to_bits())
+        }
+        .Text(x) => {
+            w.body.push_byte(TEXT)
+            push_text(mut w.body, x)
+        }
+        .Numbers(all) => {
+            w.body.push_byte(NUMBERS)
+            w.size(all.len())
+            for x in all { w.body.push_u32_le(x.to_bits()) }
+        }
+        .List(all) => {
+            w.body.push_byte(LIST)
+            w.size(all.len())
+            for x in all { w.value(x) }
+        }
+        .Group(g) => {
+            w.body.push_byte(GROUP)
+            w.group(g)
+        }
+    }
+}
+
+/// Every step checks what is left first, so a wrong size can neither trap nor ask for a lot of memory.
+priv struct Reader {
+    at: u64
+    names: Vec<str>
+}
+
+priv fn Reader.need(r: Reader, b: [u8], n: u64) fails { Bad } { if n > b.len() - r.at { fail Bad.Damaged } }
+
+priv fn Reader.byte(mut r: Reader, b: [u8]) -> u8 fails { Bad } {
+    r.need(b, 1)?
+    r.at += 1
+    b[r.at - 1]
+}
+
+priv fn Reader.varint(mut r: Reader, b: [u8]) -> u64 fails { Bad } {
+    let x: u64 = 0
+    for i in 0..10u64 {
+        let part = r.byte(b)?.to_u64()
+        // The tenth byte only has room for one more bit.
+        if i == 9 && part > 1 { fail Bad.Damaged }
+        x = x | ((part & 127) << (i * 7))
+        if part < 128 { return x }
+    }
+    fail Bad.Damaged
+}
+
+/// How many things follow. Each takes at least one byte.
+priv fn Reader.count(mut r: Reader, b: [u8]) -> u64 fails { Bad } {
+    let n = r.varint(b)?
+    r.need(b, n)?
+    n
+}
+
+priv fn Reader.number(mut r: Reader, b: [u8]) -> f32 fails { Bad } {
+    r.need(b, 4)?
+    let x = std.f32.from_bits(read_u32(b, r.at))
+    r.at += 4
+    // One of these in a place or a speed would spread to everything it touches.
+    if !(x.abs() <= std.f32.MAX) { fail Bad.Damaged }
+    x
+}
+
+priv fn Reader.text(mut r: Reader, b: [u8]) -> str fails { Bad } {
+    let n = r.count(b)?
+    let from = r.at
+    r.at += n
+    try { std.text.from_utf8_slice(b[from..from + n])? } catch { std.Malformed { .. } => { fail Bad.Damaged } }
+}
+
+priv fn Reader.name(mut r: Reader, b: [u8]) -> str fails { Bad } {
+    let n = r.varint(b)?
+    if n >= r.names.len() { fail Bad.Damaged }
+    r.names[n].clone()
+}
+
+priv fn Reader.group(mut r: Reader, b: [u8], deep: u64) -> Group fails { Bad } {
+    if deep > DEEPEST { fail Bad.Damaged }
+    let g = Group.new()
+    for _ in 0..r.count(b)? {
+        let name = r.name(b)?
+        g.fields.push(Field { name, value: r.value(b, deep)? })
+    }
+    g
+}
+
+priv fn Reader.value(mut r: Reader, b: [u8], deep: u64) -> Value fails { Bad } {
+    if deep > DEEPEST { fail Bad.Damaged }
+    let kind = r.byte(b)?
+    if kind == FLAG { return .Flag(r.byte(b)? != 0) }
+    if kind == WHOLE { return .Whole(unfold(r.varint(b)?)) }
+    if kind == NUMBER { return .Number(r.number(b)?) }
+    if kind == TEXT { return .Text(r.text(b)?) }
+    if kind == NUMBERS {
+        let all: Vec<f32> = []
+        for _ in 0..r.count(b)? { all.push(r.number(b)?) }
+        return .Numbers(move all)
+    }
+    if kind == LIST {
+        let all: Vec<Value> = []
+        for _ in 0..r.count(b)? { all.push(r.value(b, deep + 1)?) }
+        return .List(move all)
+    }
+    if kind == GROUP { return .Group(r.group(b, deep + 1)?) }
+    fail Bad.Damaged
+}
+
+/// Puts the sign in the lowest bit, so that small negative numbers stay short.
+@overflow(wrap)
+priv fn fold(x: i64) -> u64 { if x < 0 { (-(x + 1)).to_u64() * 2 + 1 } else { x.to_u64() * 2 } }
+
+@overflow(wrap)
+priv fn unfold(x: u64) -> i64 { if (x & 1) == 1 { -((x >> 1).to_i64()) - 1 } else { (x >> 1).to_i64() } }
+
+priv fn push_varint(mut out: std.bytes.Bytes, n: u64) {
+    let x = n
+    while x >= 128 {
+        out.push_byte((x & 127 | 128).to_u8())
+        x = x >> 7
+    }
+    out.push_byte(x.to_u8())
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    push_varint(mut out, text.len())
+    out.push_str(text)
+}
+
+priv fn read_u32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}

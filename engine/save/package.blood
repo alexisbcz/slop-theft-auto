@@ -1,0 +1,8 @@
+/// `save`: the `.slop` file format. Pure Blood with no host access, so a save made on the Mac loads on the web and back.
+/// See `docs/saves.md`.
+Package {
+    name: "save"
+    src: "."
+    deps: [Dep { name: "math", source: .Blood }]
+    caps: []
+}

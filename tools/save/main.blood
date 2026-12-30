@@ -1,0 +1,30 @@
+namespace save_tool
+
+// save_tool list FILE...   one line for each
+// save_tool show FILE      everything in it
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 { return std.sys.Stdio.eprintln("save_tool list FILE... | show FILE") }
+        for i in 1..args.len() {
+            let bytes = std.sys.Fs.read(args[i])?
+            let name = args[i].split("/")
+            let text = try {
+                let f = save.File.decode(bytes)?
+                if args[0] == "show" { f.describe() } else { "${f.summary()}, ${bytes.len()} bytes\n" }
+            } catch { e => "cannot be read: ${reason(e)}\n" }
+            let label = if args[0] == "show" { "" } else { "${name[name.len() - 1]}  " }
+            std.sys.Stdio.write_out("$label$text")?
+        }
+    }
+}
+
+priv fn reason(b: save.Bad) -> str {
+    match b {
+        .Foreign => "this is not a save"
+        .Damaged => "it is damaged"
+        .Newer => "a newer version wrote it"
+        .Incomplete => "a part is missing"
+    }
+}
