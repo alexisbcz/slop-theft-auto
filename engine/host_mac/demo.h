@@ -4,7 +4,7 @@
 enum { INPUT_BYTES = 64 };
 enum { TELL_NAMES = 1, TELL_SETTINGS = 2, TELL_TOOLS = 3, TELL_MEASURED = 4 };
 // Numbers of engine/stage/session.blood that concern saves.
-enum { TELL_SAVES = 4, TELL_BEGIN = 5, TELL_STORED = 6, TELL_LEAVING = 7 };
+enum { TELL_SAVES = 6, TELL_BEGIN = 7, TELL_STORED = 8, TELL_LEAVING = 9 };
 
 /// What the demo wants from its host, as written by engine/stage/session.blood.
 typedef struct {

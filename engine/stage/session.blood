@@ -13,13 +13,13 @@ const TELL_SETTINGS: u32 = 2
 const TELL_TOOLS: u32 = 3
 const TELL_MEASURED: u32 = 4
 /// Every save on this computer, once, before the first tick. See [[Shelf.fill]].
-const TELL_SAVES: u32 = 4
+const TELL_SAVES: u32 = 6
 /// One save to begin from, before the first tick.
-const TELL_BEGIN: u32 = 5
+const TELL_BEGIN: u32 = 7
 /// The number of the save that the host just dealt with, and 1 if it is safely stored or 0 if not.
-const TELL_STORED: u32 = 6
+const TELL_STORED: u32 = 8
 /// The window is about to close.
-const TELL_LEAVING: u32 = 7
+const TELL_LEAVING: u32 = 9
 
 const WISH_CAPTURE: u32 = 1
 const WISH_QUIT: u32 = 2
