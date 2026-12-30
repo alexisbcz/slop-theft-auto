@@ -9,6 +9,7 @@ import { readPng, writePng, writeSheet, writeVideo } from "./images.ts";
 import { INPUT_BYTES } from "../../engine/host_web/demo.js";
 import * as paths from "./paths.ts";
 import { compareReports, print, processor, profile, switches } from "./profile.ts";
+import { changedHere, type Reach, reach } from "./reach.ts";
 import { serve } from "./serve.ts";
 import { modified, Problem, run, watch } from "./shell.ts";
 
@@ -31,7 +32,8 @@ Look
       common options:     --size 1920x1080 --web --scale 0.5 --out FILE
 
 Check
-  check                 everything that must hold before work goes on main
+  check                 what your changes can affect: a demo alone, or everything after a change to the engine
+      --all               everything, whatever changed
   compare DEMO          Mac against web       --ticks 0,60,240 --browser
   golden DEMO           against the saved pictures; --update saves new ones
 
@@ -55,7 +57,7 @@ Work side by side
   agent sync | list | done NAME`;
 
 const GOLDEN = { width: 640, height: 360, ticks: [0, 90, 240] };
-const FLAGS = new Set(["web", "browser", "update", "master", "smooth", "tools", "no-tools", "json", "cpu"]);
+const FLAGS = new Set(["web", "browser", "update", "master", "smooth", "tools", "no-tools", "json", "cpu", "all"]);
 
 const words: string[] = [];
 const options: Record<string, string> = {};
@@ -249,8 +251,15 @@ function report(problems: string[]) {
   if (problems.length) throw new Problem(problems.join("\n"));
 }
 
-async function check() {
-  const names = paths.demos();
+/** One full check runs at a time; small ones go straight ahead. */
+async function check(what: Reach) {
+  if (what === "all") return await agents.alone(() => checkThese(paths.demos()));
+  console.log(`checking ${[...new Set([...what.demos, ...what.packages])].join(", ") || "that everything still fits together"}`);
+  await checkThese(what.demos, what.packages);
+}
+
+/** Without `packages`, runs the tests of all of them. */
+async function checkThese(names: string[], packages?: string[]) {
   const step = async (label: string, work: () => Promise<unknown>) => {
     const start = performance.now();
     await work();
@@ -259,11 +268,13 @@ async function check() {
   await step("Blood checks, tests and lint", async () => {
     await run("blood", ["check"], paths.root);
     await Promise.all([
-      run("blood", ["test"], paths.root),
+      packages?.length === 0 ? undefined : run("blood", ["test", ...packages ?? []], paths.root),
       run("blood", ["lint"], paths.root),
-      run("deno", ["check", "--no-config", "--no-lock", join(paths.root, "tools/stage/main.ts")], paths.root),
+      run("deno", ["check", "--no-config", "--no-lock", join(paths.root, "tools/stage/main.ts"), join(paths.root, "bench/main.ts")], paths.root),
+      run("deno", ["test", "--quiet", "--allow-read", "--no-config", "--no-lock", join(paths.root, "tools/stage")], paths.root),
     ]);
   });
+  if (!names.length) return;
   await step("shaders keep to browser rules", async () => {
     report(Object.entries(await webShaders()).flatMap(([name, source]) => lateDerivatives(name, source)));
   });
@@ -378,7 +389,7 @@ const commands: Record<string, () => Promise<unknown>> = {
   shot: () => shot(demo()),
   sheet: () => sheet(demo()),
   record: () => record(demo()),
-  check,
+  check: async () => await check(options.all ? "all" : await reach(await changedHere())),
   profile: () => runProfile(demo()),
   live,
   capture: () => captureForXcode(demo()),

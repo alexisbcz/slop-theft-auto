@@ -58,7 +58,7 @@ test: ## Check the types and run the Blood tests
 	blood check
 	blood test
 
-check: ## Everything that must pass before work goes on main (slow)
+check: ## What your changes can affect; must pass before work goes on main
 	./stage check
 
 clean: ## Delete everything that was built, including worked-out light

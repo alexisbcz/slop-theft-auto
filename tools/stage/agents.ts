@@ -2,6 +2,7 @@
 // and `ship` puts finished work on main one agent at a time.
 import { basename, dirname, join } from "node:path/posix";
 import { root } from "./paths.ts";
+import { both, changed, type Reach, reach } from "./reach.ts";
 import { attempt, Problem, run } from "./shell.ts";
 
 const git = (args: string[], cwd = root) => run("git", args, cwd);
@@ -50,9 +51,14 @@ export async function sync() {
   );
 }
 
-/** Holds a lock that every worktree can see, for the moment main moves. */
-async function locked<T>(home: string, work: () => Promise<T>): Promise<T> {
-  const lock = join(home, ".git", "stage-ship.lock");
+/** Only one full check at a time on this computer: several at once would slow each other down. */
+export async function alone<T>(work: () => Promise<T>): Promise<T> {
+  return await locked(await mainCheckout(), "stage-check.lock", Infinity, work);
+}
+
+/** Holds a lock that every worktree can see. Gives up after `patience` seconds. */
+async function locked<T>(home: string, name: string, patience: number, work: () => Promise<T>): Promise<T> {
+  const lock = join(home, ".git", name);
   for (let tries = 0;; tries++) {
     try {
       await Deno.writeTextFile(lock, String(Deno.pid), { createNew: true });
@@ -62,8 +68,10 @@ async function locked<T>(home: string, work: () => Promise<T>): Promise<T> {
       const owner = Number(await Deno.readTextFile(lock).catch(() => "0"));
       if (owner && !(await attempt("ps", ["-p", String(owner)])).ok) {
         await Deno.remove(lock).catch(() => {});
-      } else if (tries > 300) {
-        throw new Problem(`another agent (process ${owner}) has been shipping for 30 s; look at ${lock}`);
+      } else if (tries >= patience * 10) {
+        throw new Problem(`another agent (process ${owner}) has held ${lock} for ${patience} s`);
+      } else if (tries === 10) {
+        console.log(`waiting for another agent (process ${owner}) to finish`);
       }
       await new Promise((done) => setTimeout(done, 100));
     }
@@ -75,8 +83,8 @@ async function locked<T>(home: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Commits, moves onto the newest main, checks, and only then moves main forward. Never pushes. */
-export async function ship(message: string | undefined, check: () => Promise<void>) {
+/** Commits, moves onto the newest main, checks what the work can affect, and only then moves main forward. Never pushes. */
+export async function ship(message: string | undefined, check: (what: Reach) => Promise<void>) {
   const home = await mainCheckout();
   if (await git(["branch", "--show-current"], home) !== "main") throw new Problem(`${home} is not on main`);
   if (home === root) throw new Problem("ship runs inside an agent's folder; this is the main checkout");
@@ -85,13 +93,16 @@ export async function ship(message: string | undefined, check: () => Promise<voi
     await git(["add", "--all"]);
     await git(["commit", "--quiet", "--message", message]);
   }
+  let checked: string | undefined;
   for (let tries = 0; tries < 8; tries++) {
     await sync();
     const base = await git(["rev-parse", "main"]);
     if (base === await git(["rev-parse", "HEAD"])) throw new Problem("there is nothing to ship");
-    await check();
-    const moved = await locked(home, async () => {
-      // Someone shipped while we were checking: check again on top of their work.
+    const mine = await reach(await changed(base, "HEAD"));
+    // Someone shipped while we were checking: only what their work and ours both affect needs another look.
+    await check(checked ? both(mine, await reach(await changed(checked, base))) : mine);
+    checked = base;
+    const moved = await locked(home, "stage-ship.lock", 30, async () => {
       if (await git(["rev-parse", "main"]) !== base) return false;
       await git(["merge", "--ff-only", "--quiet", await git(["rev-parse", "HEAD"])], home);
       return true;

@@ -100,7 +100,7 @@ Then run `make doctor` to check everything again.
 | Find out what is slow | `make profile DEMO=stairs` |
 | Read what an open window measures | `make live` |
 | Check types and run the tests | `make test` |
-| Run every check before main | `make check` |
+| Check what you changed, before main | `make check` |
 | Delete what was built | `make clean` |
 
 `make` lists them all. Without `DEMO`, they use `house`. For more options, run `./stage`.
