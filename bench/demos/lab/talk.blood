@@ -1,0 +1,155 @@
+namespace demos_lab
+
+// What the page and the lab tell each other. bench/demos/lab.js holds the other end. All numbers are four bytes, little
+// endian: whole numbers for things, decimals for the rest.
+
+const SETUP: u32 = 100
+const NUMBER: u32 = 101
+const GRAB: u32 = 102
+const HAND: u32 = 103
+const RELEASE: u32 = 104
+const EDIT: u32 = 105
+const ADD: u32 = 106
+const REMOVE: u32 = 107
+const SHOVE: u32 = 108
+
+/// More than this many things make a tick too slow.
+const MOST: u64 = 400
+
+/// The hosts deliver these outside of ticks, so the page keeps a list of them with the tick each belongs to.
+pub fn Demo.lab_tell(mut d: Demo, kind: u32, bytes: [u8]) {
+    let count = d.place.world.things.len()
+    if kind == RELEASE { d.held = 0 }
+    if kind == HAND && bytes.len() == 12 { d.hand = vec(bytes, 0) }
+    if kind == SETUP && bytes.len() == 4 + NUMBERS * 4 {
+        d.kind = word(bytes, 0)
+        for i in 0..NUMBERS { d.numbers[i] = decimal(bytes, 4 + i * 4) }
+        d.start()
+    }
+    if kind == NUMBER && bytes.len() == 8 && word(bytes, 0).to_u64() < NUMBERS {
+        d.numbers[word(bytes, 0).to_u64()] = decimal(bytes, 4)
+        for item in d.items {
+            if item.member == 0 { continue }
+            let (mass, grip, bounce) = d.feel(item.member)
+            d.change(item.thing, mass, grip, bounce)
+        }
+    }
+    if kind == ADD && bytes.len() == 44 {
+        if count >= MOST { return }
+        let (size, mass) = (decimal(bytes, 4), decimal(bytes, 8))
+        let at = vec(bytes, 20)
+        let t = if word(bytes, 0) == 1 { physics.Thing.ball(at, size * 0.5, mass) } else { physics.Thing.box(at, v(size, size, size), mass) }
+        t.velocity = vec(bytes, 32)
+        d.put(t.feels(decimal(bytes, 12), decimal(bytes, 16)), 0xe0a52e, 0)
+        return
+    }
+    if bytes.len() < 4 { return }
+    let i = word(bytes, 0).to_u64()
+    if i >= count { return }
+    let t = d.place.world.things[i]
+    if kind == GRAB && bytes.len() == 28 && t.mass > 0.0 {
+        d.held = i + 1
+        d.grab = vec(bytes, 4)
+        d.hand = vec(bytes, 16)
+    }
+    if kind == EDIT && bytes.len() == 16 { d.change(i, decimal(bytes, 4), decimal(bytes, 8), decimal(bytes, 12)) }
+    if kind == REMOVE && t.group == 0 {
+        d.rouse_all()
+        d.place.world.things[i].gone = true
+        if d.held == i + 1 { d.held = 0 }
+    }
+    if kind == SHOVE && bytes.len() == 28 && t.mass > 0.0 {
+        t.wake()
+        t.push(vec(bytes, 4), vec(bytes, 16).sub(t.at))
+        d.place.world.things[i] = t
+    }
+}
+
+/// Things that lean on something sleep until they are told that it went away.
+pub fn Demo.rouse_all(mut d: Demo) {
+    for i in 0..d.place.world.things.len() {
+        if d.place.world.things[i].mass > 0.0 { d.place.world.things[i].wake() }
+    }
+}
+
+/// Another mass, grip and bounce for something that keeps moving as it did.
+pub fn Demo.change(mut d: Demo, i: u64, mass: f32, grip: f32, bounce: f32) {
+    let old = d.place.world.things[i]
+    let made = old
+    if old.mass > 0.0 && mass > 0.0 && mass != old.mass {
+        let fresh = if old.is_ball() { physics.Thing.ball(old.at, old.radius, mass) } else { physics.Thing.box(old.at, old.half.scale(2.0), mass) }
+        fresh.turn = old.turn
+        fresh.velocity = old.velocity
+        fresh.spin = old.spin
+        fresh.hangs = old.hangs
+        fresh.gone = old.gone
+        made = fresh.belongs(old.group, old.part, old.shuns)
+    }
+    made = made.feels(grip, bounce)
+    made.wake()
+    d.place.world.things[i] = made
+}
+
+/// 0: things. 1: contacts. 2: joints. 3: energy.
+pub fn Demo.lab_ask(d: Demo, what: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let w = d.place.world
+    if what == 0 {
+        for t in w.things {
+            // 21 numbers each.
+            put3(mut out, t.at)
+            for x in [t.turn.x, t.turn.y, t.turn.z, t.turn.w] { out.push_u32_le(x.to_bits()) }
+            put3(mut out, t.half)
+            for x in [t.radius, t.mass, t.grip, t.bounce] { out.push_u32_le(x.to_bits()) }
+            put3(mut out, t.velocity)
+            put3(mut out, t.spin)
+            let person = t.group > 0 && t.group < 1000
+            out.push_u32_le((if t.asleep { 1u32 } else { 0 }) | (if t.gone { 2u32 } else { 0 }) | (if t.hangs { 4u32 } else { 0 })
+                | (if t.mass <= 0.0 { 8u32 } else { 0 }) | (if person { 16u32 } else { 0 }))
+        }
+    }
+    if what == 1 {
+        for s in w.presses() {
+            // 12 numbers each.
+            out.push_u32_le(s.a.to_u32())
+            out.push_u32_le(s.b.to_u32())
+            put3(mut out, s.at)
+            put3(mut out, s.way)
+            out.push_u32_le(s.force.to_bits())
+            put3(mut out, s.grip)
+        }
+    }
+    if what == 2 {
+        for j in w.joints {
+            if w.things[j.b].gone { continue }
+            // 9 numbers each.
+            let (a, b) = w.ends(j)
+            out.push_u32_le(j.a.to_u32())
+            out.push_u32_le(j.b.to_u32())
+            put3(mut out, a)
+            put3(mut out, b)
+            out.push_u32_le(j.load().to_bits())
+        }
+    }
+    if what == 3 {
+        let sums: [f32; 3] = [0.0, 0.0, 0.0]
+        for t in w.things {
+            let (going, turning, height) = t.energy()
+            sums[0] += going
+            sums[1] += turning
+            sums[2] += height
+        }
+        for x in sums { out.push_u32_le(x.to_bits()) }
+    }
+    out
+}
+
+priv fn put3(mut out: std.bytes.Bytes, a: math.Vec3) { for x in [a.x, a.y, a.z] { out.push_u32_le(x.to_bits()) } }
+
+priv fn word(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn decimal(b: [u8], at: u64) -> f32 { std.f32.from_bits(word(b, at)) }
+
+priv fn vec(b: [u8], at: u64) -> math.Vec3 { v(decimal(b, at), decimal(b, at + 4), decimal(b, at + 8)) }

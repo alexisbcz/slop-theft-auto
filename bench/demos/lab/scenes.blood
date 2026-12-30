@@ -1,0 +1,221 @@
+namespace demos_lab
+
+// Experiments, in the order of bench/demos/lab.js.
+pub const STACK: u32 = 0
+pub const DOMINOES: u32 = 1
+pub const RAMP: u32 = 2
+pub const BOUNCE: u32 = 3
+pub const JOINTS: u32 = 4
+pub const WRECKER: u32 = 5
+pub const PILE: u32 = 6
+pub const KNOCK: u32 = 7
+pub const PUSH: u32 = 8
+
+// What the numbers of a setup mean. An experiment uses those that make sense for it.
+pub const COUNT: u64 = 0
+pub const SIZE: u64 = 1
+pub const MASS: u64 = 2
+pub const GRIP: u64 = 3
+pub const SPRING: u64 = 4
+pub const HEIGHT: u64 = 5
+pub const ANGLE: u64 = 6
+pub const POWER: u64 = 7
+/// 1 keeps everything awake.
+pub const AWAKE: u64 = 8
+pub const NUMBERS: u64 = 9
+
+const PAINTS: [u32; 6] = [0xc9a676, 0x2f8f8a, 0xe4e2dc, 0xc8483c, 0x355a8a, 0xe0a52e]
+const STEEL: u32 = 0x3a3c44
+const BLOCK: u32 = 0xc9c9c6
+
+/// How a thing looks, and its number among those that the sliders change.
+@derive(Copy)
+pub struct Item {
+    pub thing: u64
+    pub paint: u32
+    /// 0 for things that the sliders leave alone, otherwise counted from 1.
+    pub member: u64 = 0
+}
+
+/// Mass, grip and bounce of a member under the present sliders.
+pub fn Demo.feel(d: Demo, member: u64) -> (f32, f32, f32) {
+    let n = d.numbers
+    let i = (member - 1).to_f32()
+    let share = i / std.num.max(n[COUNT] - 1.0, 1.0)
+    if d.kind == RAMP {
+        // The ramp has a grip of 1 and two grips meet in the middle: the square makes the pair have the number shown.
+        let grip = d.ramp_grip(member)
+        return (n[MASS], grip * grip, 0.0)
+    }
+    if d.kind == BOUNCE { return (n[MASS], n[GRIP], n[SPRING] * share) }
+    if d.kind == PUSH || d.kind == KNOCK { return (n[MASS] * std.f32.pow(2.0, i), n[GRIP], n[SPRING]) }
+    (n[MASS], n[GRIP], n[SPRING])
+}
+
+/// From almost nothing up to the slider's value.
+pub fn Demo.ramp_grip(d: Demo, member: u64) -> f32 { d.numbers[GRIP] * member.to_f32() / std.num.max(d.numbers[COUNT], 1.0) }
+
+pub fn Demo.put(mut d: Demo, t: physics.Thing, paint: u32, member: u64) -> u64 {
+    let made = t
+    if member > 0 {
+        let (_, grip, bounce) = d.feel(member)
+        made = t.feels(grip, bounce)
+    }
+    let n = d.place.world.add(made)
+    d.items.push(Item { thing: n, paint, member })
+    n
+}
+
+/// Empties the yard and builds the experiment.
+pub fn Demo.build(mut d: Demo) {
+    d.place = people.Place.new(people.Ground { blocks: [] })
+    d.items.clear()
+    d.held = 0
+    d.wishes.clear()
+    let n = d.numbers
+    let count = n[COUNT].to_u64()
+    let (size, mass) = (n[SIZE], n[MASS])
+    let cube = v(size, size, size)
+    match d.kind {
+        0 => {
+            for i in 0..count {
+                // A height above 0 leaves gaps, so that the boxes fall onto each other.
+                let y = size * 0.5 + i.to_f32() * (size + n[HEIGHT])
+                d.put(physics.Thing.box(v(0.0, y, 0.0), cube, mass), PAINTS[i % 6], i + 1)
+            }
+        }
+        1 => {
+            let tall = size
+            for i in 0..count {
+                let x = (i.to_f32() - (n[COUNT] - 1.0) * 0.5) * n[HEIGHT]
+                d.put(physics.Thing.box(v(x, tall * 0.5, 0.0), v(tall * 0.14, tall, tall * 0.55), mass), if i % 2 == 0 { 0x2f8f8a } else { 0xe4e2dc }, i + 1)
+            }
+            if count > 0 {
+                // A ball pushes the first one.
+                let first = d.place.world.things[d.items[0].thing].at.x
+                let r = tall * 0.14
+                let ball = physics.Thing.ball(v(first - tall * 1.2, tall * 0.8, 0.0), r, std.num.max(mass * 0.4, 0.2))
+                ball.velocity = v(n[POWER], 0.0, 0.0)
+                d.put(ball, 0xc8483c, 0)
+            }
+        }
+        2 => {
+            let tilt = math.Quat.from_rotation_x(n[ANGLE] * std.f32.PI / 180.0)
+            let long: f32 = 7.0
+            let wide = n[COUNT] * (size + 0.35) + 0.4
+            let middle = v(0.0, std.f32.sin(n[ANGLE] * std.f32.PI / 180.0) * long * 0.5, 0.0)
+            d.put(physics.Thing.box(middle.sub(tilt.mul_vec3(v(0.0, 0.1, 0.0))), v(wide, 0.2, long), 0.0).turned(tilt).feels(1.0, 0.0), BLOCK, 0)
+            for i in 0..count {
+                let x = (i.to_f32() - (n[COUNT] - 1.0) * 0.5) * (size + 0.35)
+                let at = middle.add(tilt.mul_vec3(v(x, size * 0.5, -long * 0.5 + size)))
+                d.put(physics.Thing.box(at, cube, mass).turned(tilt), PAINTS[i % 6], i + 1)
+            }
+        }
+        3 => {
+            for i in 0..count {
+                let x = (i.to_f32() - (n[COUNT] - 1.0) * 0.5) * (size + 0.3)
+                d.put(physics.Thing.ball(v(x, n[HEIGHT] + size * 0.5, 0.0), size * 0.5, mass), PAINTS[i % 6], i + 1)
+            }
+        }
+        4 => {
+            // A chain that starts level, tied to a beam.
+            let top = n[COUNT] * size + 0.6
+            let level = math.Quat.from_rotation_z(std.f32.PI * 0.5)
+            let before = d.put(physics.Thing.box(v(-1.5, top, 0.0), v(0.2, 0.2, 0.2), 0.0), STEEL, 0)
+            for i in 0..count {
+                let at = v(-1.5 + (i.to_f32() + 0.5) * size, top, 0.0)
+                let link = physics.Thing.box(at, v(size * 0.25, size * 0.94, size * 0.25), mass).turned(level)
+                let k = d.put(link.belongs(1000, i.to_u32() % 32, 0xffff_ffff), PAINTS[i % 2 + 1], i + 1)
+                let wide = std.f32.PI
+                d.place.world.tie(before, k, v(-wide, -wide, -wide), v(wide, wide, wide))
+                let j = d.place.world.joints.len() - 1
+                d.place.world.joints[j].in_a = if i == 0 { math.Vec3.ZERO } else { v(0.0, -size * 0.5, 0.0) }
+                d.place.world.joints[j].in_b = v(0.0, size * 0.5, 0.0)
+                before = k
+            }
+            if n[POWER] > 0.0 && count > 0 {
+                let r = 0.08 + 0.05 * std.f32.cbrt(n[POWER])
+                let last = d.place.world.things[before].at
+                let ball = physics.Thing.ball(last.add(v(size * 0.5 + r, 0.0, 0.0)), r, n[POWER]).belongs(1000, 31, 0xffff_ffff)
+                let k = d.put(ball.turned(level), STEEL, 0)
+                d.place.world.tie(before, k, v(-1.0, -1.0, -1.0), v(1.0, 1.0, 1.0))
+                let j = d.place.world.joints.len() - 1
+                d.place.world.joints[j].in_a = v(0.0, -size * 0.5, 0.0)
+                d.place.world.joints[j].in_b = v(0.0, r, 0.0)
+            }
+            // A gate that only swings, up to 100 degrees either way.
+            let post = d.put(physics.Thing.box(v(-4.0, 0.7, 1.5), v(0.12, 1.4, 0.12), 0.0).belongs(1001, 0, 2), STEEL, 0)
+            let gate = physics.Thing.box(v(-3.3, 0.75, 1.5), v(1.2, 1.0, 0.06), 20.0).belongs(1001, 1, 1)
+            gate.spin = v(0.0, 2.5, 0.0)
+            let k = d.put(gate, 0xc9a676, 0)
+            d.place.world.tie(post, k, v(0.0, -1.75, 0.0), v(0.0, 1.75, 0.0))
+            let j = d.place.world.joints.len() - 1
+            d.place.world.joints[j].in_a = v(0.08, 0.05, 0.0)
+            d.place.world.joints[j].in_b = v(-0.62, 0.0, 0.0)
+        }
+        5 => {
+            let columns: u64 = 6
+            for i in 0..count {
+                let (row, column) = (i / columns, i % columns)
+                let shift = if row % 2 == 0 { 0.0f32 } else { size * 0.5 }
+                let x = (column.to_f32() - 2.5) * size * 1.01 + shift
+                d.put(physics.Thing.box(v(x, size * (row.to_f32() + 0.5), 0.0), v(size * 0.99, size, size), mass), PAINTS[(row % 2 + column % 2) % 2 * 2], i + 1)
+            }
+            let rope = n[HEIGHT]
+            let hook = v(0.0, rope + 0.7, size * 0.5 + 0.45)
+            let k0 = d.put(physics.Thing.box(hook, v(0.25, 0.25, 0.25), 0.0), STEEL, 0)
+            let back = math.Quat.from_rotation_x(-n[ANGLE] * std.f32.PI / 180.0)
+            let ball = physics.Thing.ball(hook.add(back.mul_vec3(v(0.0, -rope, 0.0))), 0.42, n[POWER]).feels(0.4, 0.1)
+            let k = d.put(ball.turned(back), STEEL, 0)
+            d.place.world.tie(k0, k, v(-3.1, -3.1, -3.1), v(3.1, 3.1, 3.1))
+            let j = d.place.world.joints.len() - 1
+            d.place.world.joints[j].in_b = v(0.0, rope, 0.0)
+        }
+        6 => {
+            // Four low walls hold the pile.
+            for (x, z, w, l) in [(0.0f32, 1.6f32, 3.4f32, 0.2f32), (0.0, -1.6, 3.4, 0.2), (1.6, 0.0, 0.2, 3.0), (-1.6, 0.0, 0.2, 3.0)] {
+                d.put(physics.Thing.box(v(x, 0.3, z), v(w, 0.6, l), 0.0), BLOCK, 0)
+            }
+            for i in 0..count {
+                let (x, z) = (d.chance() * 2.0 - 1.0, d.chance() * 2.0 - 1.0)
+                let y = n[HEIGHT] + i.to_f32() * size * 0.7
+                let turn = math.Quat.from_axis_angle(v(d.chance() - 0.5, d.chance() - 0.5, d.chance() - 0.5).normalize_or_zero(), d.chance() * 3.0)
+                let grow = 0.7 + d.chance() * 0.6
+                let t = if i % 3 == 2 { physics.Thing.ball(v(x, y, z), size * 0.5 * grow, mass) } else { physics.Thing.box(v(x, y, z), v(size * grow, size * 0.8, size), mass).turned(turn) }
+                d.put(t, PAINTS[i % 6], i + 1)
+            }
+        }
+        7 => {
+            for i in 0..count {
+                let x = (i.to_f32() - (n[COUNT] - 1.0) * 0.5) * 1.5
+                d.add_walker(v(x, 0.0, 0.0), 0.0, math.Vec3.ZERO)
+                let r = size * 0.5
+                let (heavy, _, _) = d.feel(i + 1)
+                let t = physics.Thing.ball(v(x + 0.05, n[HEIGHT], 3.4), r, heavy)
+                let flight = 3.4 / std.num.max(n[POWER], 0.5)
+                t.velocity = v(0.0, 4.905 * flight, -n[POWER])
+                d.put(t, PAINTS[(i + 3) % 6], i + 1)
+            }
+        }
+        _ => {
+            for i in 0..count {
+                let x = (i.to_f32() - (n[COUNT] - 1.0) * 0.5) * (size + 0.9)
+                d.add_walker(v(x, 0.0, 2.5), std.f32.PI, v(0.0, 0.0, -1.0))
+                let (heavy, _, _) = d.feel(i + 1)
+                d.put(physics.Thing.box(v(x, size * 0.5, 0.0), cube, heavy), PAINTS[0], i + 1)
+            }
+        }
+    }
+    for i in 0..d.place.walkers.len() { d.place.walkers[i].animate(d.motion, d.place.ground) }
+}
+
+pub fn Demo.add_walker(mut d: Demo, at: math.Vec3, yaw: f32, go: math.Vec3) {
+    d.place.add_walker(at, yaw)
+    d.wishes.push(people.Wish { go, look: yaw, walk: true })
+}
+
+/// Between 0 and 1, and the same again for the same seed.
+pub fn Demo.chance(mut d: Demo) -> f32 {
+    d.luck = (d.luck.to_u64() * 48271 % 2147483647).to_u32()
+    d.luck.to_f32() / 2147483647.0
+}

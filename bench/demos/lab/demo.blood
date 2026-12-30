@@ -1,0 +1,120 @@
+namespace demos_lab
+
+pub struct Demo {
+    pub ticks: u64
+    motion: people.Motion
+    pub place: people.Place
+    pub items: Vec<Item>
+    pub kind: u32
+    pub numbers: [f32; 9]
+    wishes: Vec<people.Wish>
+    seed: u32
+    luck: u32
+    /// The thing in the page's hand, counted from 1, where it is held, and where the hand is.
+    held: u64
+    grab: math.Vec3
+    hand: math.Vec3
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let d = Demo {
+        ticks: 0,
+        motion: people.Motion.load(start.motion),
+        place: people.Place.new(people.Ground { blocks: [] }),
+        items: [],
+        kind: STACK,
+        numbers: [6.0, 0.4, 5.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        wishes: [],
+        seed: start.seed,
+        luck: 1,
+        held: 0,
+        grab: math.Vec3.ZERO,
+        hand: math.Vec3.ZERO,
+    }
+    d.start()
+    d
+}
+
+pub fn Demo.start(mut d: Demo) {
+    d.luck = d.seed % 2147483646 + 1
+    // The first numbers of a small seed are all small.
+    for _ in 0..4u64 { d.chance() }
+    d.build()
+}
+
+/// One step of 1/60 s. Everything that changes over time changes here.
+pub fn Demo.tick(mut d: Demo, _input: stage.Input) {
+    d.ticks += 1
+    if d.held > 0 { d.place.world.drag(d.held - 1, d.grab, d.hand) }
+    if d.numbers[AWAKE] > 0.5 { d.rouse_all() }
+    d.place.tick(d.motion, d.wishes)
+}
+
+/// Describes the picture for the current moment. It cannot change the demo.
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    f.camera = stage.Camera { eye: v(3.6, 2.6, 6.4), target: v(0.0, 1.0, 0.0), fov: 40.0 }
+    f.add(stage.Shape.box(v(0.0, -0.5, 0.0), v(400.0, 1.0, 400.0), 0.0, stage.Color.hex(0x37383c)).with(stage.GRID | stage.NO_SHADOW))
+    let ink = stage.Color.hex(0x2b2c31)
+    for item in d.items {
+        let t = d.place.world.things[item.thing]
+        if t.gone { continue }
+        let color = stage.Color.hex(item.paint)
+        if !t.is_ball() {
+            f.add(stage.Shape.box(t.at, t.half.scale(2.0), 0.012, color).turned(t.turn))
+            continue
+        }
+        f.add(stage.Shape.sphere(t.at, t.radius, color))
+        // Dots, so that rolling can be seen.
+        for way in [v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0), v(0.0, 0.0, -1.0)] {
+            let out = t.turn.mul_vec3(way)
+            f.add(stage.Shape.box(t.at.add(out.scale(t.radius * 0.955)), v(t.radius * 0.5, t.radius * 0.12, t.radius * 0.5), 0.05, ink)
+                .turned(math.Quat.from_rotation_arc(math.Vec3.Y, out)))
+        }
+    }
+    for j in d.place.world.joints {
+        let (a, b) = (d.place.world.things[j.a], d.place.world.things[j.b])
+        // The joints inside a person who falls are not for show.
+        if b.gone || (b.group > 0 && b.group < 1000) { continue }
+        let (_, end) = d.place.world.ends(j)
+        if j.in_b.length() > 1.0 { f.add(stage.Shape.capsule(end, b.at, 0.02, ink)) }
+        if a.gone { continue }
+        f.add(stage.Shape.sphere(end, 0.03, ink))
+    }
+    if d.motion.ready() {
+        for w in d.place.walkers { f.add_person(w.gait.body.person(d.motion, stage.Color.hex(0xd9dad8), stage.Color.hex(0x2d2f36))) }
+    }
+    d.label(mut f)
+}
+
+/// The number that makes one member differ from the next, on the floor in front of it.
+priv fn Demo.label(d: Demo, mut f: stage.Frame) {
+    if d.kind != RAMP && d.kind != BOUNCE && d.kind != PUSH && d.kind != KNOCK { return }
+    let size = d.numbers[SIZE]
+    let step = size + (if d.kind == RAMP { 0.35f32 } else if d.kind == BOUNCE { 0.3 } else if d.kind == KNOCK { 1.5 - size } else { 0.9 })
+    let slope = std.f32.tan(d.numbers[ANGLE] * std.f32.PI / 180.0)
+    for i in 0..d.numbers[COUNT].to_u64() {
+        let (mass, _, bounce) = d.feel(i + 1)
+        let words = "${hundredths(bounce)}"
+        let color = stage.Color.hex(0xe6e6e3)
+        if d.kind == RAMP {
+            let grip = d.ramp_grip(i + 1)
+            words = "${hundredths(grip)}"
+            // Grip below the slope of the ramp cannot hold.
+            color = stage.Color.hex(if grip < slope { 0xe0705c } else { 0x7fb685 })
+        }
+        if d.kind == PUSH || d.kind == KNOCK { words = "${(mass + 0.5).to_u64()} kg" }
+        let x = (i.to_f32() - (d.numbers[COUNT] - 1.0) * 0.5) * step
+        let z = if d.kind == RAMP { 4.1f32 } else if d.kind == BOUNCE { size * 0.5 + 0.4 } else if d.kind == KNOCK { 0.9 } else { 3.4 }
+        f.paint(words, v(x, 0.006, z), v(1.0, 0.0, 0.0), v(0.0, 0.0, -1.0), std.num.min(step * 0.36, 0.3), color)
+    }
+}
+
+priv fn hundredths(x: f32) -> str {
+    let n = (x * 100.0 + 0.5).to_u64()
+    if n % 100 < 10 { "${n / 100}.0${n % 100}" } else { "${n / 100}.${n % 100}" }
+}
+
+/// The lab shows no models.
+pub fn lab_model() -> stage.Model { stage.Model.new() }
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }

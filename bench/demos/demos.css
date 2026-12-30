@@ -1,0 +1,13 @@
+.timeline { height: 100%; min-height: 70px; display: flex; flex-direction: column; padding: 8px 12px 10px; gap: 6px; }
+.timeline header { display: flex; align-items: center; gap: 12px; min-height: 26px; }
+.timeline output { font: 15px var(--mono); }
+.timeline header > .button { margin-left: auto; }
+.timeline canvas { flex: 1; width: 100%; min-height: 34px; max-height: 110px; touch-action: none; }
+.soft { color: var(--soft); font: 11px var(--mono); }
+.wait { display: flex; align-items: center; gap: 8px; } progress { width: 140px; accent-color: var(--accent); }
+.hint { color: var(--faint); }
+.toolbar .gap { width: 8px; } .toolbar .group .button { flex: none; }
+.toolbar .speed { min-width: 58px; font-family: var(--mono); font-size: 12px; }
+.playing { position: absolute; z-index: 3; top: 10px; left: 50%; translate: -50%; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 14px; border-radius: 8px; background: #161618d9; border: 1px solid var(--accent); }
+.playing kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid #55555c; border-radius: 4px; }
+.button.hot { background: var(--bad); border-color: var(--bad); color: #fff; }

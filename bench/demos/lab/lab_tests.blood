@@ -1,0 +1,48 @@
+namespace demos_lab
+
+priv fn setup(kind: u32, numbers: [f32; 9]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(kind)
+    for x in numbers { out.push_u32_le(x.to_bits()) }
+    out
+}
+
+priv fn lab(kind: u32, numbers: [f32; 9]) -> Demo {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    d.lab_tell(SETUP, setup(kind, numbers).view_of())
+    d
+}
+
+priv fn Demo.wait(mut d: Demo, ticks: u64) { for _ in 0..ticks { d.tick(stage.Input {}) } }
+
+test "boxes on the ramp hold or slide as their number says" {
+    // The slope of 24 degrees asks for a grip of 0.445.
+    let d = lab(RAMP, [6.0, 0.45, 10.0, 0.9, 0.0, 0.0, 24.0, 0.0, 0.0])
+    let from = d.place.world.things.clone()
+    d.wait(60)
+    for i in 1..7u64 {
+        let slid = d.place.world.things[i].at.distance(from[i].at) > 0.1
+        assert slid == (d.ramp_grip(i) < 0.445)
+    }
+}
+
+test "a wall that stays awake is broken by the ball" {
+    let d = lab(WRECKER, [30.0, 0.45, 6.0, 0.5, 0.0, 3.6, 55.0, 150.0, 1.0])
+    d.wait(150)
+    let far: f32 = 0.0
+    for i in 0..30u64 { far = std.num.max(far, -d.place.world.things[i].at.z) }
+    assert far > 1.5
+}
+
+test "the same messages give the same yard" {
+    let (a, b) = (lab(PILE, [30.0, 0.3, 3.0, 0.5, 0.1, 2.0, 0.0, 0.0, 0.0]), lab(PILE, [30.0, 0.3, 3.0, 0.5, 0.1, 2.0, 0.0, 0.0, 0.0]))
+    a.wait(90)
+    b.wait(90)
+    for i in 0..a.place.world.things.len() { assert a.place.world.things[i].at == b.place.world.things[i].at }
+}
+
+test "damaged messages change nothing" {
+    let d = lab(STACK, [3.0, 0.4, 5.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for kind in 99..112u32 { d.lab_tell(kind, [255, 255, 255, 255]) }
+    assert d.place.world.things.len() == 3
+}
