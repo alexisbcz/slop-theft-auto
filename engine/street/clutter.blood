@@ -1,0 +1,181 @@
+namespace streets
+
+// Tools shared by the small things that make a street look used.
+
+/// Pieces sorted by colour. Hundreds of small things in ten colours become ten meshes, which is what keeps them cheap.
+pub struct Heap { pots: Vec<Pot> }
+
+priv struct Pot {
+    maker: building.Maker
+    tint: stage.Color
+    layer: stage.Layer
+}
+
+pub fn Heap.new() -> Heap { Heap { pots: [] } }
+
+pub fn Heap.add(mut h: Heap, pieces: [Piece], f: building.Frame) {
+    for p in pieces { h.put(p.mesh, p.tint, p.layer, f) }
+}
+
+pub fn Heap.put(mut h: Heap, mesh: stage.Mesh, tint: stage.Color, layer: stage.Layer, f: building.Frame) {
+    if mesh.indices.is_empty() { return }
+    let spot = h.pots.len()
+    for i in 0..h.pots.len() {
+        let t = h.pots[i].tint
+        if h.pots[i].layer == layer && t.r == tint.r && t.g == tint.g && t.b == tint.b { spot = i }
+    }
+    if spot == h.pots.len() { h.pots.push(Pot { maker: building.Maker.new(DIRT), tint, layer }) }
+    h.pots[spot].maker.append(mesh, f)
+}
+
+pub fn Heap.pieces(h: Heap) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for p in h.pots {
+        let whole = building.Maker.new(DIRT)
+        whole.append(p.maker.mesh, building.Frame {})
+        out.push(Piece { mesh: whole.mesh, tint: p.tint, layer: p.layer })
+    }
+    out
+}
+
+/// A smooth surface through rows of points. Seen from outside, `across` runs to the right and rows go up. `closed`
+/// joins the ends of each row; `back` also draws the inside.
+priv fn drape(mut m: building.Maker, grid: [math.Vec3], across: u64, closed: bool, back: bool) {
+    let rows = grid.len() / across
+    if rows < 2 || across < 2 { return }
+    let first = m.mesh.vertices.len().to_u32()
+    let count = grid.len().to_u32()
+    let normals: Vec<math.Vec3> = []
+    for j in 0..rows {
+        for i in 0..across {
+            // A row drawn together to one point borrows the direction of its neighbour.
+            let row = if grid[j * across].distance_sq(grid[j * across + across / 2]) > 1.0e-10 { j } else if j == 0 { 1 } else { j - 1 }
+            let (left, right) = if closed { ((i + across - 1) % across, (i + 1) % across) } else { (if i > 0 { i - 1 } else { 0 }, std.num.min(i + 1, across - 1)) }
+            let along = grid[row * across + right].sub(grid[row * across + left])
+            let up = grid[std.num.min(j + 1, rows - 1) * across + i].sub(grid[if j > 0 { (j - 1) * across + i } else { i }])
+            normals.push(along.cross(up).normalize_or_zero())
+        }
+    }
+    for side in [1.0f32, -1.0f32] {
+        if side < 0.0 && !back { continue }
+        for k in 0..grid.len() { let _ = m.vertex(grid[k], normals[k].scale(side), building.v2((k % across).to_f32() * 0.01, (k / across).to_f32() * 0.01)) }
+    }
+    let wide = across.to_u32()
+    for j in 0..rows.to_u32() - 1 {
+        for i in 0..if closed { wide } else { wide - 1 } {
+            let n = (i + 1) % wide
+            let (a, b, c, d) = (j * wide + i, j * wide + n, (j + 1) * wide + n, (j + 1) * wide + i)
+            for (p, q, r) in [(a, b, c), (a, c, d)] {
+                let (u, v, w) = (grid[p.to_u64()], grid[q.to_u64()], grid[r.to_u64()])
+                let flat = v.sub(u).cross(w.sub(u))
+                if flat.length_sq() < 1.0e-16 { continue }
+                m.triangle(first + p, first + q, first + r)
+                if back { m.triangle(first + count + p, first + count + r, first + count + q) }
+            }
+        }
+    }
+}
+
+/// One cross-section of a rounded body whose spine lies in the xy plane.
+@derive(Copy)
+priv struct Rib {
+    x: f32
+    y: f32
+    /// Half the size along the section's own up, and half the width along z.
+    high: f32
+    wide: f32
+    /// Which way the spine runs here: 0 along x, a quarter turn straight up.
+    tilt: f32
+}
+
+/// Ribs from a flat list of x, y, high, wide in millimetres and tilt in degrees.
+priv fn ribs(flat: [f32]) -> Vec<Rib> {
+    let out: Vec<Rib> = []
+    for i in 0..flat.len() / 5 {
+        out.push(Rib { x: flat[i * 5] * 0.001, y: flat[i * 5 + 1] * 0.001, high: flat[i * 5 + 2] * 0.001, wide: flat[i * 5 + 3] * 0.001, tilt: flat[i * 5 + 4] * 0.017453292 })
+    }
+    out
+}
+
+/// Stretches a smooth body over ribs. `square` is 1 for round sections and less for boxy ones. Ends are closed.
+priv fn loft(mut m: building.Maker, f: building.Frame, spine: [Rib], sides: u64, square: f32) {
+    let grid: Vec<math.Vec3> = []
+    let n = spine.len()
+    for j in 0..n + 2 {
+        let r = spine[if j == 0 { 0 } else { std.num.min(j - 1, n - 1) }]
+        let open: f32 = if j == 0 || j == n + 1 { 0.0 } else { 1.0 }
+        let (st, ct) = std.f32.sin_cos(r.tilt)
+        for i in 0..sides {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / sides.to_f32() * building.TURN)
+            let up = -swell(s, square) * r.high * open
+            grid.push(f.point(building.v3(r.x - st * up, r.y + ct * up, swell(c, square) * r.wide * open)))
+        }
+    }
+    // The flat ends keep a sharp edge.
+    drape(mut m, grid[sides..sides * (n + 1)], sides, true, false)
+    for end in [0u64, 1u64] {
+        let ring = if end == 0 { grid[sides..sides * 2] } else { grid[sides * n..sides * (n + 1)] }
+        let middle = grid[if end == 0 { 0 } else { sides * (n + 1) }]
+        if ring[0].distance_sq(middle) < 1.0e-8 { continue }
+        for i in 0..sides {
+            let k = (i + 1) % sides
+            if end == 0 { m.flat(middle, ring[k], ring[i]) } else { m.flat(middle, ring[i], ring[k]) }
+        }
+    }
+}
+
+priv fn swell(t: f32, square: f32) -> f32 {
+    let size = std.f32.pow(t.abs(), square)
+    if t < 0.0 { -size } else { size }
+}
+
+/// A straight round bar between two points, without ends.
+priv fn rod(mut m: building.Maker, a: math.Vec3, b: math.Vec3, radius: f32, sides: u64) { bent(mut m, [a, b], radius, sides) }
+
+/// A bent round bar without ends.
+priv fn bent(mut m: building.Maker, path: [math.Vec3], radius: f32, sides: u64) {
+    let d = path[path.len() - 1].sub(path[0]).normalize_or_zero()
+    let up = if d.z.abs() < 0.8 { math.Vec3.Z } else { math.Vec3.Y }
+    m.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, radius, sides), path: path.to_vec(), up, caps: false })
+}
+
+/// A smooth line through all points of a list, `steps` pieces for each stretch.
+priv fn through(knots: [math.Vec3], steps: u64) -> Vec<math.Vec3> {
+    let n = knots.len()
+    let out: Vec<math.Vec3> = [knots[0]]
+    for i in 0..n - 1 {
+        let (p, q) = (knots[i], knots[i + 1])
+        let into = q.sub(knots[if i > 0 { i - 1 } else { 0 }]).scale(0.5)
+        let away = knots[std.num.min(i + 2, n - 1)].sub(p).scale(0.5)
+        for k in 1..steps + 1 {
+            let t = k.to_f32() / steps.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            out.push(p.scale(2.0 * t3 - 3.0 * t2 + 1.0).add(into.scale(t3 - 2.0 * t2 + t)).add(q.scale(3.0 * t2 - 2.0 * t3)).add(away.scale(t3 - t2)))
+        }
+    }
+    out
+}
+
+/// Triangles that show from both sides.
+priv fn leafy(mut m: building.Maker, a: math.Vec3, b: math.Vec3, c: math.Vec3) {
+    m.flat(a, b, c)
+    m.flat(a, c, b)
+}
+
+/// Stands on the ground at `(x, z)`, turned about the upright by `turn` and leaning with the slope.
+priv fn resting(x: f32, z: f32, turn: f32, ground: (f32, f32) -> f32) -> building.Frame {
+    let e: f32 = 0.012
+    let (dx, dz) = ((ground(x + e, z) - ground(x - e, z)) / (2.0 * e), (ground(x, z + e) - ground(x, z - e)) / (2.0 * e))
+    // A step is an edge, not a slope.
+    let up = if dx.abs() > 0.4 || dz.abs() > 0.4 { math.Vec3.Y } else { building.v3(-dx, 1.0, -dz).normalize_or_zero() }
+    let (s, c) = std.f32.sin_cos(turn)
+    let side = building.v3(c, 0.0, -s)
+    let front = side.cross(up).normalize_or_zero()
+    building.Frame { origin: building.v3(x, ground(x, z), z), x: up.cross(front), y: up, z: front }
+}
+
+/// How finely round things are cut.
+@derive(Copy)
+pub struct Cut { fine: bool }
+
+pub fn Cut.of(c: Cut, near: u64, far: u64) -> u64 { if c.fine { near } else { far } }

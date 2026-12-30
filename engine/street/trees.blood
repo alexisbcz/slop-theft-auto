@@ -1,0 +1,194 @@
+namespace streets
+
+/// Beyond these distances a tree is drawn with fewer triangles, in metres. Its twigs do not change all at once: each
+/// small group has a distance of its own, up to `TREE_BLUR` of it earlier or later.
+pub const TREE_NEAR: f32 = 30.0
+pub const TREE_MIDDLE: f32 = 70.0
+pub const TREE_BLUR: f32 = 0.16
+/// Twigs closer than this get leaves with every tooth.
+pub const TWIG_CLOSE: f32 = 3.0
+/// Closer than this, leaves have lobes.
+pub const TWIG_NEAR: f32 = 6.5
+
+/// Meshes for each kind of twig, one after the other for all [[DIRECTIONS]]. All trees of a kind share them.
+priv struct Twigs {
+    leaves: Vec<stage.PartId>
+    wood: Vec<stage.PartId>
+}
+
+/// One tree that has been grown. Its wood is its own.
+priv struct Grown {
+    wood: [stage.PartId; 3]
+    sprays: Vec<Spray>
+    /// What stands for each `TUFT` and each `BUNCH` of sprays from afar.
+    tufts: Vec<Spray>
+    bunches: Vec<Spray>
+    seed: u32
+    height: f32
+}
+
+/// Trees of one kind in one season, ready to be placed anywhere, any number of times.
+pub struct Grove {
+    pub kind: TreeKind
+    pub season: Season
+    /// Three details of single twigs, then tufts for the middle and the far distance.
+    twigs: Vec<Twigs>
+    directions: Vec<math.Vec3>
+    trees: Vec<Grown>
+}
+
+/// Where a tree stands.
+@derive(Copy)
+pub struct TreeStand {
+    /// Which of the grown trees.
+    pub tree: u64
+    pub at: math.Vec3
+    pub turn: f32 = 0.0
+}
+
+pub fn Grove.new(mut model: stage.Model, kind: TreeKind, season: Season) -> Grove {
+    let g = Grove { kind, season, twigs: [], directions: [direction(i) for i in 0..DIRECTIONS], trees: [] }
+    for level in 0..5u64 {
+        let set = Twigs { leaves: [], wood: [] }
+        for i in 0..TWIGS {
+            let seed = 4000 + i * 97
+            for eye in g.directions {
+                let t = if level < 3 { twig(kind, season, level, seed, eye) } else { tuft(kind, season, level - 2, seed, eye) }
+                if !t.leaves.mesh.indices.is_empty() { set.leaves.push(model.add(t.leaves.mesh, .Solid)) }
+                if !t.wood.mesh.indices.is_empty() { set.wood.push(model.add(t.wood.mesh, .Solid)) }
+            }
+        }
+        g.twigs.push(set)
+    }
+    g
+}
+
+/// Grows one more tree and tells its number.
+pub fn Grove.grow(mut g: Grove, mut model: stage.Model, seed: u32) -> u64 {
+    let s = Skeleton.grow(g.kind, seed)
+    let bare = g.season == .Winter
+    let wood = [model.add(s.wood(0, bare), .Solid), model.add(s.wood(1, bare), .Solid), model.add(s.wood(2, bare), .Solid)]
+    g.trees.push(Grown { wood, sprays: s.sprays.clone(), tufts: averages(s.sprays, TUFT), bunches: averages(s.sprays, BUNCH), seed, height: s.habit.height })
+    g.trees.len() - 1
+}
+
+/// The shader reads more than luck from the number of a copy: 16 bits of luck, 6 of season (0 is summer, 63 the last
+/// leaf), 8 of depth in the crown and 2 of kind. See `street_materials.wgsl`.
+@overflow(wrap)
+pub fn tree_number(kind: TreeKind, luck: u32, turned: f32, depth: f32) -> u32 {
+    let k: u32 = match kind { .Plane => 0, .Lime => 1, .Pagoda => 2 }
+    (luck & 65535) | ((std.f32.clamp(turned, 0.0, 1.0) * 63.0).to_u32() << 16) | ((std.f32.clamp(depth, 0.0, 1.0) * 255.0).to_u32() << 22) | (k << 30)
+}
+
+/// Colour of the bark, which the shader breaks up into plates or furrows.
+pub fn bark_tint(kind: TreeKind) -> stage.Color {
+    match kind {
+        .Plane => rgb(0.235, 0.205, 0.155)
+        .Lime => rgb(0.135, 0.120, 0.098)
+        .Pagoda => rgb(0.150, 0.128, 0.100)
+    }
+}
+
+/// Average colour of the upper side of a leaf.
+pub fn leaf_tint(kind: TreeKind, season: Season) -> stage.Color {
+    match (kind, season) {
+        (.Plane, .Autumn) => rgb(0.330, 0.200, 0.050)
+        (.Lime, .Autumn) => rgb(0.420, 0.300, 0.050)
+        (.Pagoda, .Autumn) => rgb(0.360, 0.310, 0.060)
+        (.Plane, _) => rgb(0.068, 0.088, 0.041)
+        (.Lime, _) => rgb(0.060, 0.080, 0.037)
+        (.Pagoda, _) => rgb(0.066, 0.087, 0.039)
+    }
+}
+
+/// How drawn-out the autumn is: 0 all green, 1 all brown.
+priv fn turned(season: Season) -> f32 { if season == .Autumn { 0.66 } else { 0.0 } }
+
+/// One spray in the middle of every `size` neighbours.
+priv fn averages(all: [Spray], size: u64) -> Vec<Spray> {
+    let out: Vec<Spray> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let n = std.num.min(size, all.len() - i)
+        let (at, way) = (math.Vec3.ZERO, math.Vec3.ZERO)
+        let depth: f32 = 0.0
+        for w in all[i..i + n] {
+            let (s, c) = std.f32.sin_cos(w.yaw)
+            at = at.add(w.at)
+            way = way.add(building.v3(s, std.f32.sin(w.pitch), c))
+            depth += w.depth
+        }
+        let share = 1.0 / n.to_f32()
+        out.push(Spray { at: at.scale(share), yaw: std.f32.atan2(way.x, way.z), pitch: std.f32.clamp(way.y * share, -0.5, 0.7), depth: depth * share })
+        i += size
+    }
+    out
+}
+
+/// Everything of one tree that is worth drawing from `eye`.
+pub fn Grove.place(g: Grove, s: TreeStand, eye: math.Vec3, mut out: Vec<stage.Placement>) { g.draw(s, .None, eye, mut out) }
+
+/// The same with the detail given: 0 for near, 2 for far.
+pub fn Grove.place_level(g: Grove, s: TreeStand, level: u64, eye: math.Vec3, mut out: Vec<stage.Placement>) { g.draw(s, .Some(level), eye, mut out) }
+
+priv fn Grove.draw(g: Grove, s: TreeStand, fixed: Option<u64>, eye: math.Vec3, mut out: Vec<stage.Placement>) {
+    let t = g.trees[s.tree]
+    let base = math.Quat.from_rotation_y(s.turn)
+    let trunk = building.v3(s.at.x, std.f32.clamp(eye.y, s.at.y, s.at.y + t.height), s.at.z)
+    let level = fixed ?? level_at(trunk.distance(eye), 0.5)
+    out.push(stage.Placement { part: t.wood[level], position: s.at, rotation: base, tint: bark_tint(g.kind), seed: tree_number(g.kind, t.seed, 0.0, 0.0) })
+    for b in 0..t.bunches.len() {
+        let gap = s.at.add(base.mul_vec3(t.bunches[b].at)).distance(eye)
+        if (fixed ?? level_at(gap, chance(t.seed + 7, b.to_u32()))) == 2 {
+            g.put(s, t.bunches[b], 4, b.to_u32(), eye, mut out)
+            continue
+        }
+        for k in b * (BUNCH / TUFT)..std.num.min((b + 1) * (BUNCH / TUFT), t.tufts.len()) {
+            let gap = s.at.add(base.mul_vec3(t.tufts[k].at)).distance(eye)
+            if (fixed ?? level_at(gap, chance(t.seed + 8, k.to_u32()))) > 0 {
+                g.put(s, t.tufts[k], 3, k.to_u32(), eye, mut out)
+                continue
+            }
+            for i in k * TUFT..std.num.min((k + 1) * TUFT, t.sprays.len()) {
+                let near = s.at.add(base.mul_vec3(t.sprays[i].at)).distance(eye) * (0.85 + 0.3 * chance(t.seed + 9, i.to_u32()))
+                g.put(s, t.sprays[i], if near < TWIG_CLOSE { 0 } else if near < TWIG_NEAR { 1 } else { 2 }, i.to_u32(), eye, mut out)
+            }
+        }
+    }
+}
+
+priv fn level_at(gap: f32, luck: f32) -> u64 {
+    let far = gap * (1.0 - TREE_BLUR + 2.0 * TREE_BLUR * luck)
+    if far < TREE_NEAR { 0 } else if far < TREE_MIDDLE { 1 } else { 2 }
+}
+
+/// One twig, tuft or bunch.
+priv fn Grove.put(g: Grove, s: TreeStand, w: Spray, set: u64, k: u32, eye: math.Vec3, mut out: Vec<stage.Placement>) {
+    let seed = g.trees[s.tree].seed
+    let at = s.at.add(math.Quat.from_rotation_y(s.turn).mul_vec3(w.at))
+    let turn = math.Quat.from_rotation_y(s.turn + w.yaw).mul(math.Quat.from_rotation_x(-w.pitch))
+    let local = turn.conjugate().mul_vec3(eye.sub(at.add(turn.mul_vec3(building.v3(0.0, 0.0, 0.3)))))
+    let pick = (chance(seed + 5, k) * (TWIGS.to_f32() - 0.001)).to_u64() * DIRECTIONS.to_u64() + nearest_direction(g.directions, local)
+    let luck = (chance(seed + 6, k) * 65535.0).to_u32()
+    if pick < g.twigs[set].leaves.len() {
+        // Autumn starts at the rim and the top, and goes through a crown branch by branch.
+        let stage_of = turned(g.season) * (1.0 + 0.45 * bumps(w.at.x * 0.7 + 9.0, w.at.z * 0.7 + w.at.y * 0.4, seed)) * (1.12 - 0.24 * w.depth)
+        out.push(stage.Placement { part: g.twigs[set].leaves[pick], position: at, rotation: turn, tint: leaf_tint(g.kind, g.season), seed: tree_number(g.kind, luck, stage_of, w.depth) })
+    }
+    if pick < g.twigs[set].wood.len() {
+        out.push(stage.Placement { part: g.twigs[set].wood[pick], position: at, rotation: turn, tint: bark_tint(g.kind), seed: tree_number(g.kind, luck, 0.0, w.depth) })
+    }
+}
+
+/// Leaves of one grown tree, counted one by one.
+pub fn Grove.leaves(g: Grove, tree: u64) -> u64 {
+    let each = match g.season { .Summer => leafage(g.kind).0, .Autumn => leafage(g.kind).0 * 11 / 16, .Winter => 0 }
+    g.trees[tree].sprays.len() * each.to_u64()
+}
+
+/// Triangles of a list of copies.
+pub fn count_triangles(model: stage.Model, copies: [stage.Placement]) -> u64 {
+    let sum: u64 = 0
+    for c in copies { sum += model.parts[c.part.index.to_u64()].index_count.to_u64() / 3 }
+    sum
+}

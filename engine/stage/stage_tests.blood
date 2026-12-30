@@ -301,3 +301,17 @@ test "real quantities fit the units of light" {
     let steps = std.f32.log2(exposure_value(3.0) / exposure_value(14.5))
     assert (steps - 11.5).abs() < 0.001
 }
+
+test "daylight follows the height of the sun" {
+    let noon = daylight(math.Vec3.new(0.5, 0.866, 0.0))
+    assert (noon.sun - 1.12).abs() < 0.01 && (noon.sky - 0.425).abs() < 0.01
+    let night = daylight(math.Vec3.new(1.0, -2.0, 0.0))
+    assert night.sun == 0.0 && night.sky > 0.0 && night.sky < 0.00001
+    let before = night
+    for i in 0..40u64 {
+        let up = -0.3 + i.to_f32() * 0.03
+        let now = daylight(math.Vec3.new(std.f32.sqrt(1.0 - up * up), up, 0.0))
+        assert now.sun >= before.sun && now.sky >= before.sky
+        before = now
+    }
+}

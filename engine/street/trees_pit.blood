@@ -1,0 +1,115 @@
+namespace streets
+
+/// The ground needs a round hole of this radius for the pit and its grille.
+pub const PIT_RADIUS: f32 = 1.0
+/// Radius of the hole in the middle of the grille, for a trunk to grow into.
+pub const GRILLE_HOLE: f32 = 0.42
+
+/// An iron tree grille in four pieces: rings, and bars that run from the trunk outwards. Its top is at y = 0.
+pub fn tree_grille(seed: u32) -> Vec<Piece> {
+    let iron = building.Maker.new(STEEL)
+    let gaps = building.Maker.new(DIRT)
+    let bands = [GRILLE_HOLE, 0.53, 0.64, 0.75, 0.86, 0.965]
+    let bars: u64 = 72
+    let deep: f32 = 0.034
+    let quarter = std.f32.PI * 0.5
+    for part in 0..4u64 {
+        // Lorries and roots push the four pieces out of level.
+        let k = part.to_u32()
+        let lift = jitter(seed, k, 0.0030) - 0.001
+        let f = building.Frame.turned(building.v3(0.0, lift, 0.0), math.Quat.from_rotation_y(part.to_f32() * quarter).mul(math.Quat.from_rotation_x(jitter(seed + 1, k, 0.0035))))
+        for b in 0..bands.len() {
+            let half: f32 = if b == 0 || b == 5 { 0.017 } else { 0.010 }
+            iron.next_piece()
+            hoop(mut iron, f, bands[b] - half, bands[b] + half, deep, quarter)
+        }
+        for b in 0..5u64 {
+            for i in 0..bars / 4 {
+                let a = (i.to_f32() + 0.5) / bars.to_f32() * building.TURN
+                iron.next_piece()
+                if b < 4 {
+                    spoke(mut iron, f, a, a, bands[b], bands[b + 1], 0.0062 + 0.0022 * b.to_f32(), deep)
+                } else {
+                    // The last band ends in pointed arches.
+                    let half = 0.5 / bars.to_f32() * building.TURN
+                    spoke(mut iron, f, a, a - half, bands[b], bands[b + 1], 0.0085, deep)
+                    spoke(mut iron, f, a, a + half, bands[b], bands[b + 1], 0.0085, deep)
+                }
+            }
+        }
+    }
+    // The frame that holds the pieces, and the dark joint around them.
+    iron.next_piece()
+    for part in 0..4u64 {
+        hoop(mut iron, building.Frame.turned(building.v3(0.0, 0.001, 0.0), math.Quat.from_rotation_y(part.to_f32() * quarter)), 0.988, PIT_RADIUS + 0.004, 0.06, quarter)
+    }
+    for i in 0..48u64 {
+        let (a, b) = (i.to_f32() / 48.0 * building.TURN, (i + 1).to_f32() / 48.0 * building.TURN)
+        gaps.quad(ray(a, 0.980, -0.02), ray(a, 0.992, -0.02), ray(b, 0.992, -0.02), ray(b, 0.980, -0.02))
+    }
+    [Piece { mesh: iron.mesh, tint: rgb(0.050, 0.046, 0.043) }, Piece { mesh: gaps.mesh, tint: rgb(0.02, 0.019, 0.017) }]
+}
+
+/// A point around the upright through the origin.
+priv fn ray(a: f32, r: f32, y: f32) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(a)
+    building.v3(s * r, y, c * r)
+}
+
+/// Part of a flat ring, seen from above and from both sides.
+priv fn hoop(mut m: building.Maker, f: building.Frame, near: f32, far: f32, deep: f32, sweep: f32) {
+    let steps: u64 = 12
+    let slack = 0.0016 / far
+    for i in 0..steps {
+        let a = mix(slack, sweep - slack, i.to_f32() / steps.to_f32())
+        let b = mix(slack, sweep - slack, (i + 1).to_f32() / steps.to_f32())
+        for (r0, y0, r1, y1) in [(near, 0.0f32, far, 0.0f32), (far, 0.0, far, -deep), (near, -deep, near, 0.0)] {
+            m.quad(f.point(ray(a, r0, y0)), f.point(ray(a, r1, y1)), f.point(ray(b, r1, y1)), f.point(ray(b, r0, y0)))
+        }
+    }
+}
+
+/// A straight bar between two rings.
+priv fn spoke(mut m: building.Maker, f: building.Frame, a: f32, b: f32, near: f32, far: f32, half: f32, deep: f32) {
+    let (p, q) = (ray(a, near, -0.0005), ray(b, far, -0.0005))
+    let side = q.sub(p).cross(math.Vec3.Y).normalize_or_zero().scale(half)
+    let down = building.v3(0.0, -deep, 0.0)
+    let corners = [p.sub(side), p.add(side), q.add(side), q.sub(side)]
+    m.quad(f.point(corners[0]), f.point(corners[1]), f.point(corners[2]), f.point(corners[3]))
+    m.quad(f.point(corners[1]), f.point(corners[1].add(down)), f.point(corners[2].add(down)), f.point(corners[2]))
+    m.quad(f.point(corners[0].add(down)), f.point(corners[0]), f.point(corners[3]), f.point(corners[3].add(down)))
+}
+
+priv fn soil_height(seed: u32, r: f32, x: f32, z: f32) -> f32 {
+    -0.055 + 0.045 * (1.0 - std.f32.min(r / 0.42, 1.0)) + 0.012 * bumps(x * 6.0, z * 6.0, seed) + 0.006 * bumps(x * 19.0, z * 19.0, seed + 1)
+}
+
+/// The soil in the pit, heaped a little towards the trunk, and the wall around it.
+pub fn tree_pit(seed: u32) -> Vec<Piece> {
+    let soil = building.Maker.new(DIRT)
+    let (rings, sides) = (9u64, 40u64)
+    let first = soil.mesh.vertices.len().to_u32()
+    for i in 0..=rings {
+        let r = i.to_f32() / rings.to_f32() * (PIT_RADIUS + 0.01)
+        for k in 0..=sides {
+            let p = ray((k % sides).to_f32() / sides.to_f32() * building.TURN, r, 0.0)
+            let e: f32 = 0.02
+            let slope = building.v3(soil_height(seed, r, p.x - e, p.z) - soil_height(seed, r, p.x + e, p.z), 2.0 * e, soil_height(seed, r, p.x, p.z - e) - soil_height(seed, r, p.x, p.z + e))
+            let _ = soil.vertex(building.v3(p.x, soil_height(seed, r, p.x, p.z), p.z), slope.normalize_or_zero(), building.v2(p.x, p.z))
+        }
+    }
+    let wide = sides.to_u32() + 1
+    for i in 0..rings.to_u32() {
+        for k in 0..sides.to_u32() {
+            let a = first + i * wide + k
+            soil.triangle(a, a + wide, a + wide + 1)
+            soil.triangle(a, a + wide + 1, a + 1)
+        }
+    }
+    let wall = building.Maker.new(KERB)
+    for i in 0..48u64 {
+        let (a, b) = (i.to_f32() / 48.0 * building.TURN, (i + 1).to_f32() / 48.0 * building.TURN)
+        wall.quad(ray(b, PIT_RADIUS + 0.002, -0.12), ray(b, PIT_RADIUS + 0.002, 0.0), ray(a, PIT_RADIUS + 0.002, 0.0), ray(a, PIT_RADIUS + 0.002, -0.12))
+    }
+    [Piece { mesh: soil.mesh, tint: rgb(0.115, 0.085, 0.058) }, Piece { mesh: wall.mesh, tint: rgb(0.10, 0.097, 0.09) }]
+}

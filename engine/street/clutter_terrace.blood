@@ -1,0 +1,183 @@
+namespace streets
+
+// Tables and chairs of a pavement café.
+
+/// Weave and cane of a chair, as three colours: the pale strands, the dark ones, the frame.
+@derive(Copy)
+priv struct Weave {
+    pale: stage.Color
+    dark: stage.Color
+    cane: stage.Color
+}
+
+priv fn weave(style: u32) -> Weave {
+    let cane = rgb(0.235, 0.115, 0.042)
+    match style % 3 {
+        0 => Weave { pale: rgb(0.50, 0.455, 0.335), dark: rgb(0.022, 0.095, 0.050), cane }
+        1 => Weave { pale: rgb(0.26, 0.030, 0.026), dark: rgb(0.47, 0.42, 0.31), cane }
+        _ => Weave { pale: rgb(0.52, 0.47, 0.35), dark: rgb(0.055, 0.045, 0.042), cane }
+    }
+}
+
+/// A woven chair with a round back, 0.46 wide and 0.87 high, seen from the front at +z. Under 1,500 triangles.
+pub fn woven_chair(style: u32, seed: u32) -> Vec<Piece> { chair_in(style, Cut { fine: true }, seed) }
+
+pub fn far_woven_chair(style: u32, seed: u32) -> Vec<Piece> { chair_in(style, Cut { fine: false }, seed) }
+
+/// Where the back of the chair is: `u` from -1 to 1 across, `v` from 0 at the seat to 1 at the top.
+priv fn chair_back(u: f32, v: f32, off: f32) -> math.Vec3 {
+    // It leans back and wraps round the sitter; the top is an arch.
+    let wide = 0.185 + 0.018 * v
+    building.v3(u * wide, 0.475 + v * 0.375 * (1.0 - 0.27 * u * u * v), -0.175 - v * 0.085 + u * u * 0.075 - off)
+}
+
+priv fn chair_seat(u: f32, v: f32, off: f32) -> math.Vec3 {
+    // A square with round corners, hollow in the middle.
+    let k = 1.0 - 0.16 * u * u * v * v
+    building.v3(u * 0.205 * k, 0.452 - (1.0 - u * u) * (1.0 - v * v) * 0.014 + off, -v * 0.195 * k + 0.02)
+}
+
+priv fn chair_in(style: u32, cut: Cut, seed: u32) -> Vec<Piece> {
+    let w = weave(style)
+    let cane = building.Maker.new(STEEL)
+    let pale = building.Maker.new(FILM)
+    let dark = building.Maker.new(FILM)
+    let sides = cut.of(6, 3)
+    let (across_n, up_n) = (cut.of(7, 2), cut.of(6, 2))
+    for back in [true, false] {
+        let grid: Vec<math.Vec3> = []
+        for j in 0..up_n + 1 {
+            for i in 0..across_n + 1 {
+                let (u, v) = (i.to_f32() / across_n.to_f32() * 2.0 - 1.0, j.to_f32() / up_n.to_f32())
+                grid.push(if back { chair_back(u, v, 0.0) } else { chair_seat(u, v * 2.0 - 1.0, 0.0) })
+            }
+        }
+        drape(mut pale, grid, across_n + 1, false, true)
+        if !cut.fine { continue }
+        // Squares of the second colour, turned on their points as weavers set them.
+        let (columns, rows) = (9u64, 9u64)
+        for j in 0..rows {
+            for i in 0..columns {
+                if (i + j) % 2 == 1 { continue }
+                let (u, v) = ((i.to_f32() + 0.5) / columns.to_f32() * 2.0 - 1.0, (j.to_f32() + 0.5) / rows.to_f32())
+                let (a, b) = (1.0 / columns.to_f32() * 0.92, 0.5 / rows.to_f32() * 0.92)
+                let corner = [(-a, 0.0f32), (0.0, -b), (a, 0.0), (0.0, b)]
+                let p: Vec<math.Vec3> = [if back { chair_back(u + x, v + y, -0.0016) } else { chair_seat(u + x, (v + y) * 2.0 - 1.0, 0.0016) } for (x, y) in corner]
+                dark.quad(p[0], p[1], p[2], p[3])
+                if back {
+                    let r: Vec<math.Vec3> = [chair_back(u + x, v + y, 0.0016) for (x, y) in corner]
+                    dark.quad(r[3], r[2], r[1], r[0])
+                }
+            }
+        }
+    }
+    // One long cane makes both back legs and the arch over the back.
+    let line: Vec<math.Vec3> = [building.v3(-0.195, 0.0, -0.245), building.v3(-0.192, 0.24, -0.185)]
+    let steps = cut.of(4, 1)
+    for i in 0..steps { line.push(chair_back(-1.0, i.to_f32() / steps.to_f32() * 0.92, 0.0)) }
+    let arch = cut.of(8, 3)
+    for i in 0..arch + 1 { line.push(chair_back(i.to_f32() / arch.to_f32() * 2.0 - 1.0, 1.0, 0.0)) }
+    for i in 0..steps { line.push(chair_back(1.0, 0.92 - (i + 1).to_f32() / steps.to_f32() * 0.92, 0.0)) }
+    line.push(building.v3(0.192, 0.24, -0.185))
+    line.push(building.v3(0.195, 0.0, -0.245))
+    cane.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, 0.0125, sides), path: move line, up: math.Vec3.Z, caps: false })
+    for side in [1.0f32, -1.0f32] {
+        rod(mut cane, building.v3(side * 0.190, 0.0, 0.205), building.v3(side * 0.178, 0.450, 0.185), 0.0125, sides)
+        if cut.fine {
+            // Bent braces under the seat, and stretchers near the ground.
+            bent(mut cane, through([building.v3(side * 0.186, 0.27, 0.193), building.v3(side * 0.120, 0.40, 0.195), building.v3(0.0, 0.434, 0.200)], 3), 0.0065, 4)
+            bent(mut cane, through([building.v3(side * 0.186, 0.27, 0.193), building.v3(side * 0.188, 0.40, 0.11), building.v3(side * 0.195, 0.434, 0.0)], 3), 0.0065, 4)
+        }
+        rod(mut cane, building.v3(side * 0.187, 0.20, 0.196), building.v3(side * 0.192, 0.20, -0.193), 0.0080, cut.of(5, 3))
+    }
+    rod(mut cane, building.v3(-0.19, 0.20, 0.0), building.v3(0.19, 0.20, 0.0), 0.0080, cut.of(5, 3))
+    // The rim of the seat.
+    let rim: Vec<math.Vec3> = []
+    for p in round_box(0.202, 0.197, 0.055, cut.of(3, 1)) { rim.push(building.v3(p.x, 0.446, 0.02 - p.y)) }
+    rim.reverse()
+    cane.sweep(building.Sweep { section: building.rectangle(building.v2(-0.010, -0.014), building.v2(0.010, 0.010)), path: move rim, path_closed: true })
+    let out: Vec<Piece> = []
+    let f = building.Frame {}
+    let age = 0.88 + chance(seed, 1) * 0.24
+    // From far away the two strands melt together.
+    if !cut.fine { w.pale = rgb(mix(w.pale.r, w.dark.r, 0.30), mix(w.pale.g, w.dark.g, 0.30), mix(w.pale.b, w.dark.b, 0.30)) }
+    put_piece(mut out, pale, rgb(w.pale.r * age, w.pale.g * age, w.pale.b * age), f)
+    put_piece(mut out, dark, w.dark, f)
+    put_piece(mut out, cane, rgb(w.cane.r * age, w.cane.g * age, w.cane.b * age), f)
+    out
+}
+
+/// A round café table, 0.60 across and 0.74 high, on one cast foot. `laid` puts a cup, a glass and an ashtray on it.
+pub fn round_table(laid: bool, seed: u32) -> Vec<Piece> { table_in(laid, Cut { fine: true }, seed) }
+
+pub fn far_round_table(seed: u32) -> Vec<Piece> { table_in(false, Cut { fine: false }, seed) }
+
+priv fn table_in(laid: bool, cut: Cut, seed: u32) -> Vec<Piece> {
+    let iron = building.Maker.new(STEEL)
+    let top = building.Maker.new(ENAMEL)
+    let brass = building.Maker.new(building.BRASS)
+    let f = building.Frame {}
+    let n = cut.of(28, 10)
+    top.lathe(f, turned_mm([0.0, 717.0, 290.0, 717.0]), n)
+    top.lathe(f, turned_mm([294.0, 741.0, 0.0, 741.5]), n)
+    brass.lathe(f, turned_mm([290.0, 716.0, 299.0, 717.0, 301.0, 722.0, 301.0, 737.0, 298.0, 741.0, 293.0, 741.6]), n)
+    iron.lathe(f, if cut.fine { turned_mm([26.0, 60.0, 33.0, 90.0, 24.0, 112.0, 20.0, 130.0, 20.0, 360.0, 27.0, 372.0, 27.0, 392.0, 20.0, 404.0, 20.0, 640.0, 32.0, 680.0, 92.0, 712.0, 92.0, 717.0]) } else { turned_mm([34.0, 60.0, 21.0, 130.0, 21.0, 650.0, 90.0, 716.0]) }, cut.of(12, 5))
+    // Three curved feet.
+    for i in 0..3u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 2.0944 + 0.5)
+        let path: Vec<math.Vec3> = []
+        for p in building.bezier(building.v2(0.012, 0.105), building.v2(0.10, 0.115), building.v2(0.15, 0.03), building.v2(0.225, 0.016), cut.of(6, 2)) { path.push(building.v3(s * p.x, p.y, c * p.x)) }
+        iron.sweep(building.Sweep { section: building.rectangle(building.v2(-0.017, -0.012), building.v2(0.017, 0.014)), path: move path })
+        iron.lathe(building.Frame.at(building.v3(s * 0.222, 0.0, c * 0.222)), turned_mm([20.0, 0.0, 22.0, 8.0, 18.0, 22.0, 0.0, 26.0]), cut.of(9, 4))
+    }
+    let out: Vec<Piece> = []
+    if laid {
+        let china = building.Maker.new(ENAMEL)
+        let drink = building.Maker.new(ENAMEL)
+        let clear = building.Maker.new(building.GLASS)
+        let ash = building.Maker.new(ENAMEL)
+        let cup = building.Frame.at(building.v3(0.10 + jitter(seed, 2, 0.03), 0.7415, 0.08))
+        china.lathe(cup, turned_mm([0.0, 1.0, 36.0, 2.0, 62.0, 9.0, 63.0, 11.0, 38.0, 5.0, 22.0, 4.5, 22.0, 8.0, 31.0, 26.0, 33.0, 52.0, 31.0, 52.5, 29.0, 40.0]), 16)
+        drink.lathe(cup, turned_mm([29.5, 41.0, 0.0, 41.0]), 16)
+        bent(mut china, [cup.point(building.v3(0.031, 0.044, 0.0)), cup.point(building.v3(0.046, 0.042, 0.0)), cup.point(building.v3(0.046, 0.026, 0.0)), cup.point(building.v3(0.030, 0.022, 0.0))], 0.003, 5)
+        clear.lathe(building.Frame.at(building.v3(-0.05, 0.7415, 0.14 + jitter(seed, 3, 0.03))), turned_mm([0.0, 1.0, 26.0, 1.0, 34.0, 110.0]), 14)
+        ash.lathe(building.Frame.at(building.v3(-0.10, 0.7415, -0.08)), turned_mm([0.0, 0.5, 44.0, 0.5, 48.0, 24.0, 42.0, 25.0, 36.0, 7.0, 0.0, 6.0]), 14)
+        for i in 0..3u32 {
+            let turn = chance(seed, 20 + i) * 6.0
+            for p in rubbish(.Butt, seed + i) {
+                let m = building.Maker.new(DIRT)
+                m.append(p.mesh, building.Frame.turned(building.v3(-0.10 + jitter(seed, 30 + i, 0.018), 0.750, -0.08 + jitter(seed, 40 + i, 0.018)), math.Quat.from_rotation_y(turn)))
+                put_piece(mut out, m, p.tint, f)
+            }
+        }
+        put_piece(mut out, china, rgb(0.64, 0.635, 0.60), f)
+        put_piece(mut out, drink, rgb(0.035, 0.016, 0.008), f)
+        put_layer(mut out, clear, rgb(1.0, 1.0, 1.0), f, .Glass)
+        put_piece(mut out, ash, rgb(0.14, 0.015, 0.013), f)
+    }
+    put_piece(mut out, iron, rgb(0.020, 0.024, 0.022), f)
+    put_piece(mut out, top, if chance(seed, 1) < 0.5 { rgb(0.44, 0.43, 0.40) } else { rgb(0.14, 0.026, 0.024) }, f)
+    put_piece(mut out, brass, rgb(1.0, 1.0, 1.0), f)
+    out
+}
+
+/// Two tables and four chairs along a wall at z = 0, 2.6 wide: chairs side by side with their backs to the wall and at
+/// the ends, none pushed in alike. A lone chair counts 1,500 triangles at most, so use the far set beyond 25 m.
+pub fn terrace_set(style: u32, near: bool, seed: u32) -> Vec<Piece> {
+    let heap = Heap.new()
+    for i in 0..2u32 {
+        let x = i.to_f32() * 1.30 - 0.65
+        let k = seed * 7 + i
+        let at = building.v3(x + jitter(k, 1, 0.03), 0.0, 0.80 + jitter(k, 2, 0.03))
+        heap.add(if near { round_table(i == 0, k) } else { far_round_table(k) }, building.Frame.turned(at, math.Quat.from_rotation_y(chance(k, 3) * 2.0)))
+        for side in [-1.0f32, 1.0f32] {
+            let c = k * 5 + if side > 0.0 { 2 } else { 1 }
+            // One chair stands askew, as somebody left it.
+            let turn = jitter(c, 1, 0.14) + if i == 1 && side > 0.0 { -0.75 } else { side * -0.10 }
+            let push = if i == 1 && side > 0.0 { 0.10f32 } else { 0.0 }
+            let seat = building.v3(x + side * (0.285 + push), 0.0, 0.33 + jitter(c, 2, 0.04) + push)
+            heap.add(if near { woven_chair(style, c) } else { far_woven_chair(style, c) }, building.Frame.turned(seat, math.Quat.from_rotation_y(turn)))
+        }
+    }
+    heap.pieces()
+}

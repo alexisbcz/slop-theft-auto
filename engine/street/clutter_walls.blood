@@ -1,0 +1,396 @@
+namespace streets
+
+// Things on walls and posts. Each is drawn in front of the plane z = 0, seen from +z, with its foot or middle at the
+// origin as its comment says.
+
+/// Paper that hugs a wall: `lift` metres in front of it.
+priv fn on_wall(x: f32, y: f32, lift: f32) -> math.Vec3 { building.v3(x, y, lift) }
+
+/// A bill pasted on a wall, `wide` metres broad and half as high again, middle at the origin. `torn` from 0, fresh, to 1,
+/// mostly gone: strips are pulled off, older bills show under it, and corners hang loose. Under 700 triangles.
+pub fn torn_poster(wide: f32, torn: f32, seed: u32) -> Vec<Piece> {
+    let (a, b) = (wide * 0.5, wide * 0.72)
+    let under = building.Maker.new(DIRT)
+    let white = building.Maker.new(DIRT)
+    let ground = building.Maker.new(DIRT)
+    let bold = building.Maker.new(DIRT)
+    let ink = building.Maker.new(DIRT)
+    // What was there before: scraps of older bills around and below.
+    for i in 0..4u32 {
+        let k = seed * 11 + i
+        let (x, y) = (jitter(k, 1, a * 0.8), jitter(k, 2, b * 0.85))
+        patch_with_edges(mut under, x, y, a * (0.35 + chance(k, 3) * 0.35), b * (0.16 + chance(k, 4) * 0.28), a * 0.07, 0.0006 + i.to_f32() * 0.0003, k)
+    }
+    // The bill in cells. Tearing starts at the edges and runs down in strips; a white lip of torn paper is left behind.
+    let (nx, ny) = (9u64, 12u64)
+    let kept: Vec<bool> = []
+    for j in 0..ny {
+        for i in 0..nx {
+            let (u, v) = ((i.to_f32() + 0.5) / nx.to_f32(), (j.to_f32() + 0.5) / ny.to_f32())
+            let edge = std.f32.min(std.f32.min(u, 1.0 - u), std.f32.min(v, 1.0 - v))
+            let loss = 0.5 + bumps(u * 3.6, v * 2.2, seed + 3) * 0.55 + bumps(u * 8.0, v * 2.6, seed + 4) * 0.22 - edge * 0.65
+            kept.push(loss > torn * 1.05 - 0.10)
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x0, x1) = (corner_x(i, j, nx, a, seed), corner_x(i + 1, j, nx, a, seed))
+            let (x2, x3) = (corner_x(i + 1, j + 1, nx, a, seed), corner_x(i, j + 1, nx, a, seed))
+            let (y0, y1) = (corner_y(i, j, ny, b, seed), corner_y(i + 1, j, ny, b, seed))
+            let (y2, y3) = (corner_y(i + 1, j + 1, ny, b, seed), corner_y(i, j + 1, ny, b, seed))
+            if kept[j * nx + i] {
+                ground.quad(on_wall(x0, y0, 0.0030), on_wall(x1, y1, 0.0030), on_wall(x2, y2, 0.0030), on_wall(x3, y3, 0.0030))
+            } else {
+                // Only beside paper that stayed.
+                let beside = (i > 0 && kept[j * nx + i - 1]) || (i + 1 < nx && kept[j * nx + i + 1]) || (j > 0 && kept[(j - 1) * nx + i]) || (j + 1 < ny && kept[(j + 1) * nx + i])
+                if beside {
+                    let g = 0.72 + chance(seed, 300 + (j * nx + i).to_u32()) * 0.4
+                    let (cx, cy) = ((x0 + x2) * 0.5, (y0 + y2) * 0.5)
+                    white.quad(on_wall(cx + (x0 - cx) * g, cy + (y0 - cy) * g, 0.0020), on_wall(cx + (x1 - cx) * g, cy + (y1 - cy) * g, 0.0020), on_wall(cx + (x2 - cx) * g, cy + (y2 - cy) * g, 0.0020), on_wall(cx + (x3 - cx) * g, cy + (y3 - cy) * g, 0.0020))
+                }
+            }
+        }
+    }
+    // The print. Marks are cut away where the paper is gone.
+    let art = building.Maker.new(DIRT)
+    let words = building.Maker.new(DIRT)
+    let kind = (chance(seed, 6) * 3.0).to_u32()
+    match kind {
+        0 => {
+            for k in 0..5u64 { pen_stroke(mut art, building.arc(building.v2(0.0, b * 0.20), a * (0.20 + k.to_f32() * 0.14), 0.0, building.TURN, 22), a * 0.034) { u, v => on_wall(u, v, 0.0) } }
+            write_word(mut words, "RADIO", a * 0.40, a * 0.075) { u, v => on_wall(u, v - b * 0.60, 0.0) }
+            write_word(mut words, "MOLINE", a * 0.17, a * 0.028) { u, v => on_wall(u, v - b * 0.84, 0.0) }
+        }
+        1 => {
+            for k in 0..6u64 {
+                let x = (k.to_f32() - 2.5) * a * 0.31
+                art.quad(on_wall(x - a * 0.10, -b * 0.18, 0.0), on_wall(x + a * 0.10, -b * 0.18, 0.0), on_wall(x + a * 0.10, b * (0.15 + chance(seed, 20 + k.to_u32()) * 0.65), 0.0), on_wall(x - a * 0.10, b * (0.15 + chance(seed, 20 + k.to_u32()) * 0.65), 0.0))
+            }
+            write_word(mut words, "NUIT", a * 0.42, a * 0.085) { u, v => on_wall(u, v - b * 0.42, 0.0) }
+            write_word(mut words, "SALLE VELDOR 24 MAI", a * 0.115, a * 0.021) { u, v => on_wall(u, v - b * 0.74, 0.0) }
+        }
+        _ => {
+            art.polygon(building.circle(building.v2(a * 0.1, b * 0.30), a * 0.50, 26), building.Frame {}, true)
+            write_word(mut words, "ZOULI", a * 0.48, a * 0.090) { u, v => on_wall(u, v - b * 0.36, 0.0) }
+            write_word(mut words, "EN CONCERT", a * 0.18, a * 0.030) { u, v => on_wall(u, v - b * 0.70, 0.0) }
+        }
+    }
+    print_kept(mut bold, art, kept, nx, ny, a, b, 0.0040)
+    print_kept(mut ink, words, kept, nx, ny, a, b, 0.0048)
+    // One corner has come loose and curls forward.
+    if kept[nx * ny - 1] {
+        let (x, y) = (a * 0.98, b * 0.98)
+        let (p, q, r) = (on_wall(x - a * 0.26, y, 0.004), on_wall(x, y - b * 0.18, 0.004), on_wall(x - a * 0.20, y - b * 0.13, 0.034))
+        leafy(mut white, p, r, q)
+    }
+    let f = building.Frame.turned(math.Vec3.ZERO, math.Quat.from_axis_angle(math.Vec3.Z, jitter(seed, 7, 0.025)))
+    let papers = [(rgb(0.46, 0.37, 0.09), rgb(0.23, 0.036, 0.030), rgb(0.03, 0.03, 0.035)), (rgb(0.035, 0.055, 0.115), rgb(0.29, 0.12, 0.05), rgb(0.50, 0.49, 0.44)), (rgb(0.50, 0.48, 0.41), rgb(0.25, 0.042, 0.050), rgb(0.03, 0.03, 0.035)), (rgb(0.27, 0.10, 0.095), rgb(0.44, 0.40, 0.31), rgb(0.03, 0.03, 0.035))]
+    let c = papers[(chance(seed, 8) * 4.0).to_u64()]
+    let out: Vec<Piece> = []
+    put_piece(mut out, under, rgb(0.34, 0.32, 0.275), f)
+    put_piece(mut out, white, rgb(0.47, 0.455, 0.41), f)
+    put_piece(mut out, ground, c.0, f)
+    put_piece(mut out, bold, c.1, f)
+    put_piece(mut out, ink, c.2, f)
+    out
+}
+
+/// A torn or trowelled patch with uneven edges, half sizes `a` and `b`, turned a little.
+priv fn patch_with_edges(mut m: building.Maker, x: f32, y: f32, a: f32, b: f32, rough: f32, lift: f32, seed: u32) {
+    let (s, c) = std.f32.sin_cos(jitter(seed, 5, 0.07))
+    let rim: Vec<math.Vec2> = []
+    for i in 0..28u32 {
+        // Round the outline of a box, corners cut.
+        let (rs, rc) = std.f32.sin_cos(i.to_f32() / 28.0 * building.TURN)
+        let k = 1.0 / std.f32.max(std.f32.max(rs.abs(), rc.abs()), (rs.abs() + rc.abs()) * 0.56)
+        let (u, v) = (rc * k * a + jitter(seed, 600 + i, rough), rs * k * b + jitter(seed, 700 + i, rough))
+        rim.push(building.v2(x + u * c - v * s, y + u * s + v * c))
+    }
+    m.polygon(rim, building.Frame.at(building.v3(0.0, 0.0, lift)), true)
+}
+
+/// Corners of the cells a bill is torn along, pushed about so that no tear is straight. The rim of the bill stays true.
+priv fn corner_x(i: u64, j: u64, nx: u64, a: f32, seed: u32) -> f32 {
+    let push = if i == 0 || i == nx { 0.0 } else { jitter(seed + 21, (j * 40 + i).to_u32(), 0.34) }
+    ((i.to_f32() + push) / nx.to_f32() * 2.0 - 1.0) * a
+}
+
+priv fn corner_y(i: u64, j: u64, ny: u64, b: f32, seed: u32) -> f32 {
+    let push = if j == 0 || j == ny { 0.0 } else { jitter(seed + 22, (j * 40 + i).to_u32(), 0.34) }
+    ((j.to_f32() + push) / ny.to_f32() * 2.0 - 1.0) * b
+}
+
+/// Copies the triangles whose middle lies on paper that is still there.
+priv fn print_kept(mut m: building.Maker, art: building.Maker, kept: [bool], nx: u64, ny: u64, a: f32, b: f32, lift: f32) {
+    let i: u64 = 0
+    while i < art.mesh.indices.len() {
+        let p = art.mesh.vertices[art.mesh.indices[i].to_u64()].position
+        let q = art.mesh.vertices[art.mesh.indices[i + 1].to_u64()].position
+        let r = art.mesh.vertices[art.mesh.indices[i + 2].to_u64()].position
+        i += 3
+        let whole = true
+        for c in [p.add(q).add(r).scale(1.0 / 3.0), p.lerp(q, 0.5), q.lerp(r, 0.5), r.lerp(p, 0.5)] {
+            let (u, v) = ((c.x / a * 0.5 + 0.5) * nx.to_f32(), (c.y / b * 0.5 + 0.5) * ny.to_f32())
+            if u < 0.0 || v < 0.0 || u >= nx.to_f32() || v >= ny.to_f32() || !kept[v.to_u64() * nx + u.to_u64()] { whole = false }
+        }
+        if !whole { continue }
+        let up = building.v3(0.0, 0.0, lift)
+        if q.sub(p).cross(r.sub(p)).z >= 0.0 { m.flat(p.add(up), q.add(up), r.add(up)) } else { m.flat(p.add(up), r.add(up), q.add(up)) }
+    }
+}
+
+/// `count` stickers thrown over a patch `wide` by `high` around the origin. For posts, give `radius`: the patch then
+/// wraps round an upright of that radius that stands on the origin's axis.
+pub fn sticker_patch(count: u32, wide: f32, high: f32, radius: f32, seed: u32) -> Vec<Piece> {
+    let s = Stickers.new()
+    for i in 0..count {
+        // Whole ones only: a badly torn sheet folds over itself.
+        let k = seed * 23 + i
+        while chance(k, 22) < 0.45 { k += 131 }
+        let size = 0.018 + chance(k, 1) * 0.034
+        let (x, y) = (jitter(k, 2, wide * 0.5), jitter(k, 3, high * 0.5))
+        s.add(k, x, y, size, size * (0.55 + chance(k, 4) * 0.7)) { u, v, lift =>
+            let off = lift + i.to_f32() * 0.0002
+            if radius > 0.0 {
+                let (sin, cos) = std.f32.sin_cos(u / radius)
+                building.v3(sin * (radius + off), v, cos * (radius + off))
+            } else { building.v3(u, v, off) }
+        }
+    }
+    let out: Vec<Piece> = []
+    s.finish(mut out, building.Frame {})
+    out
+}
+
+/// Names that writers leave on walls, all invented: strokes in a box one unit high, as lists of x and y.
+priv fn tag_strokes(name: u32) -> Vec<Vec<f32>> {
+    match name % 5 {
+        // VIMO
+        0 => [[0.0, 0.95, 0.10, 0.45, 0.22, 0.02, 0.36, 0.50, 0.52, 1.10], [0.62, 0.72, 0.60, 0.35, 0.66, 0.02], [0.78, 0.0, 0.84, 0.78, 1.00, 0.20, 1.18, 0.82, 1.24, 0.05], [1.62, 0.78, 1.38, 0.62, 1.36, 0.22, 1.58, 0.02, 1.80, 0.28, 1.76, 0.66, 1.52, 0.80, 1.90, 1.02], [-0.10, -0.14, 0.7, -0.20, 2.05, -0.06]]
+        // ZERK
+        1 => [[0.0, 0.92, 0.55, 1.00, 0.05, 0.05, 0.62, 0.10], [1.05, 0.88, 0.74, 0.80, 0.72, 0.48, 0.98, 0.50, 0.70, 0.40, 0.72, 0.06, 1.08, 0.08], [1.24, 0.0, 1.28, 0.90, 1.60, 0.84, 1.58, 0.56, 1.30, 0.46, 1.66, -0.02], [1.88, 0.98, 1.84, 0.02], [2.30, 0.95, 1.88, 0.48, 2.42, -0.10, 2.85, -0.12]]
+        // NUBLO
+        2 => [[0.0, 0.0, 0.08, 0.85, 0.42, 0.10, 0.50, 0.95], [0.66, 0.80, 0.64, 0.15, 0.86, 0.02, 1.04, 0.22, 1.06, 0.82], [1.22, 0.92, 1.20, 0.04, 1.56, 0.12, 1.50, 0.44, 1.24, 0.48, 1.48, 0.62, 1.44, 0.90, 1.16, 0.92], [1.72, 1.15, 1.70, 0.12, 2.02, 0.04], [2.40, 0.72, 2.14, 0.50, 2.22, 0.08, 2.52, 0.10, 2.58, 0.52, 2.36, 0.74], [2.80, 0.95, 2.84, 0.85]]
+        // OSKA, joined up
+        3 => [[0.40, 0.92, 0.04, 0.70, 0.04, 0.20, 0.36, 0.02, 0.62, 0.40, 0.44, 0.90, 0.98, 0.98, 0.74, 0.68, 1.06, 0.36, 0.72, 0.02], [1.24, 1.10, 1.20, -0.10], [1.72, 0.98, 1.24, 0.46, 1.78, -0.06, 2.05, 0.40, 2.24, 1.02, 2.38, 0.36, 2.44, -0.12], [1.98, 0.36, 2.60, 0.44]]
+        // An arrow and a crown
+        _ => [[0.0, 0.10, 0.10, 0.80, 0.34, 0.36, 0.52, 0.95, 0.74, 0.36, 0.98, 0.82, 1.06, 0.08, 0.02, 0.06], [1.30, 0.44, 1.90, 0.52, 2.50, 0.40], [2.20, 0.74, 2.56, 0.40, 2.22, 0.12]]
+    }
+}
+
+/// A name in spray paint or marker, `high` metres tall, starting at the origin and running to +x. Paint runs down where
+/// the can was held still. Under 900 triangles.
+pub fn paint_tag(name: u32, high: f32, pen: f32, tint: stage.Color, seed: u32) -> Vec<Piece> {
+    let m = building.Maker.new(DIRT)
+    let slant = 0.10 + jitter(seed, 1, 0.12)
+    let n: u32 = 0
+    for flat in tag_strokes(name) {
+        let knots: Vec<math.Vec3> = []
+        for i in 0..flat.len() / 2 {
+            let k = n * 20 + i.to_u32()
+            let (x, y) = (flat[i * 2] + jitter(seed, 100 + k, 0.03), flat[i * 2 + 1] + jitter(seed, 300 + k, 0.03))
+            knots.push(building.v3((x + y * slant) * high, y * high, 0.0))
+        }
+        let path: Vec<math.Vec2> = []
+        for p in through(knots, 5) { if path.is_empty() || path[path.len() - 1].distance(p.truncate()) > pen * 0.12 { path.push(p.truncate()) } }
+        // The line swells and thins with the speed of the hand.
+        let lift = 0.0012 + n.to_f32() * 0.0003
+        for i in 0..path.len() - 1 {
+            let (p, q) = (path[i], path[i + 1])
+            let half = pen * 0.5 * (0.78 + 0.22 * std.f32.cos(i.to_f32() * 0.9))
+            let next = pen * 0.5 * (0.78 + 0.22 * std.f32.cos((i + 1).to_f32() * 0.9))
+            let (dp, dq) = (path_side(path, i).scale(half), path_side(path, i + 1).scale(next))
+            m.quad(p.add(dp).extend(lift), q.add(dq).extend(lift), q.sub(dq).extend(lift), p.sub(dp).extend(lift))
+        }
+        for end in [path[0], path[path.len() - 1]] { m.polygon(building.circle(end, pen * 0.49, 8), building.Frame.at(building.v3(0.0, 0.0, lift + 0.0002)), true) }
+        if chance(seed, 500 + n) < 0.4 {
+            // A run: thin, straight down, with a drop at its end.
+            let from = path[(chance(seed, 520 + n) * (path.len() - 1).to_f32()).to_u64()]
+            let long = high * (0.12 + chance(seed, 540 + n) * 0.45)
+            let w = pen * 0.10
+            m.quad(building.v3(from.x - w, from.y - long, lift), building.v3(from.x + w, from.y - long, lift), building.v3(from.x + w, from.y, lift), building.v3(from.x - w, from.y, lift))
+            m.polygon(building.circle(building.v2(from.x, from.y - long), w * 1.7, 7), building.Frame.at(building.v3(0.0, 0.0, lift + 0.0001)), true)
+        }
+        n += 1
+    }
+    let out: Vec<Piece> = []
+    put_piece(mut out, m, tint, building.Frame {})
+    out
+}
+
+/// To the right of a line at one of its points, one long.
+priv fn path_side(path: [math.Vec2], i: u64) -> math.Vec2 {
+    let into = if i > 0 { path[i].sub(path[i - 1]).normalize_or_zero() } else { path[1].sub(path[0]).normalize_or_zero() }
+    let out = if i + 1 < path.len() { path[i + 1].sub(path[i]).normalize_or_zero() } else { into }
+    let d = into.add(out).normalize_or_zero()
+    if d.length_sq() < 0.5 { building.v2(into.y, -into.x) } else { building.v2(d.y, -d.x) }
+}
+
+/// A gas box beside a door, 0.40 wide, 0.52 high and 0.16 deep, foot at the origin, with the yellow pipe that feeds it.
+pub fn gas_box(seed: u32) -> Vec<Piece> {
+    let shell = building.Maker.new(STEEL)
+    let gap = building.Maker.new(DIRT)
+    let pipe = building.Maker.new(STEEL)
+    let mark = building.Maker.new(FILM)
+    let ink = building.Maker.new(FILM)
+    shell.block(building.v3(-0.20, 0.0, 0.0), building.v3(0.20, 0.52, 0.130), 0.008)
+    let slip = jitter(seed, 1, 0.004)
+    let door = building.Frame.turned(building.v3(0.0, 0.0, 0.130), math.Quat.from_axis_angle(math.Vec3.Y, 0.012))
+    gap.block(building.v3(-0.184, 0.016, 0.129), building.v3(0.184, 0.500, 0.1312), 0.0)
+    shell.block_on(door, building.v3(-0.180, 0.022 + slip, 0.0), building.v3(0.180, 0.494 + slip, 0.018), 0.005)
+    // Slots that let gas out, a lock and a round stamp.
+    for i in 0..5u64 {
+        let y = 0.425 + i.to_f32() * 0.011
+        gap.block_on(door, building.v3(-0.075, y, 0.017), building.v3(0.075, y + 0.0045, 0.0186), 0.0)
+    }
+    gap.lathe(building.Frame { origin: door.point(building.v3(0.152, 0.25, 0.018)), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, turned_mm([14.0, 0.0, 13.0, 3.0, 5.0, 3.5, 0.0, 1.5]), 14)
+    mark.quad(door.point(building.v3(-0.055, 0.30, 0.0188)), door.point(building.v3(0.055, 0.30, 0.0188)), door.point(building.v3(0.055, 0.365, 0.0188)), door.point(building.v3(-0.055, 0.365, 0.0188)))
+    write_word(mut ink, "GAZ", 0.040, 0.0075) { x, y => door.point(building.v3(x, 0.3325 + y, 0.0194)) }
+    rod(mut pipe, building.v3(-0.12, -0.30, 0.050), building.v3(-0.12, 0.004, 0.050), 0.0135, 9)
+    for y in [-0.24f32, -0.06] { pipe.block(building.v3(-0.145, y, 0.0), building.v3(-0.095, y + 0.018, 0.066), 0.003) }
+    let out: Vec<Piece> = []
+    let f = building.Frame.turned(math.Vec3.ZERO, math.Quat.from_axis_angle(math.Vec3.Z, jitter(seed, 2, 0.012)))
+    put_piece(mut out, shell, aged(rgb(0.36, 0.345, 0.29), seed), f)
+    put_piece(mut out, gap, rgb(0.022, 0.021, 0.020), f)
+    put_piece(mut out, pipe, rgb(0.42, 0.26, 0.018), f)
+    put_piece(mut out, mark, rgb(0.50, 0.33, 0.015), f)
+    put_piece(mut out, ink, rgb(0.02, 0.02, 0.02), f)
+    let s = Stickers.new()
+    s.add(seed + 5, 0.08, 0.14, 0.035, 0.024) { u, v, lift => door.point(building.v3(u, v, 0.0182 + lift)) }
+    s.finish(mut out, f)
+    out
+}
+
+/// A small iron door for the water, 0.30 by 0.24, let into the wall. Middle of its foot at the origin.
+pub fn water_box(seed: u32) -> Vec<Piece> { water_in(Cut { fine: true }, seed) }
+
+pub fn far_water_box(seed: u32) -> Vec<Piece> { water_in(Cut { fine: false }, seed) }
+
+priv fn water_in(cut: Cut, seed: u32) -> Vec<Piece> {
+    let iron = building.Maker.new(STEEL)
+    let gap = building.Maker.new(DIRT)
+    let mortar = building.Maker.new(DIRT)
+    // Rough mortar where the hole was made good.
+    patch_with_edges(mut mortar, 0.0, 0.12, 0.185, 0.155, 0.018, 0.0012, seed)
+    gap.block(building.v3(-0.152, -0.002, 0.0), building.v3(0.152, 0.242, 0.0030), 0.0)
+    for (x0, x1, y0, y1) in [(-0.152f32, 0.152f32, -0.002f32, 0.016f32), (-0.152, 0.152, 0.224, 0.242), (-0.152, -0.134, 0.016, 0.224), (0.134, 0.152, 0.016, 0.224)] { iron.block(building.v3(x0, y0, 0.0), building.v3(x1, y1, 0.012), if cut.fine { 0.002 } else { 0.0 }) }
+    iron.block(building.v3(-0.130, 0.020, 0.0), building.v3(0.130, 0.220, 0.0085), if cut.fine { 0.002 } else { 0.0 })
+    for i in 0..cut.of(9, 0) {
+        for j in 0..3u64 {
+            let (x, y) = (-0.105 + i.to_f32() * 0.0263, 0.040 + j.to_f32() * 0.022)
+            iron.block(building.v3(x - 0.009, y - 0.0035, 0.008), building.v3(x + 0.009, y + 0.0035, 0.0105), 0.001)
+        }
+    }
+    let letters = building.Maker.new(FILM)
+    if cut.fine { write_word(mut letters, "EAU", 0.042, 0.007) { x, y => building.v3(x - 0.01, 0.158 + y, 0.0092) } }
+    gap.lathe(building.Frame { origin: building.v3(0.108, 0.120, 0.0086), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, turned_mm([9.0, 0.0, 9.0, 0.6, 0.0, 0.7]), 10)
+    let out: Vec<Piece> = []
+    put_piece(mut out, mortar, rgb(0.23, 0.215, 0.185), building.Frame {})
+    put_piece(mut out, gap, rgb(0.012, 0.011, 0.010), building.Frame {})
+    put_piece(mut out, iron, aged(rgb(0.022, 0.050, 0.095), seed), building.Frame {})
+    put_piece(mut out, letters, rgb(0.40, 0.40, 0.37), building.Frame {})
+    out
+}
+
+/// A rain pipe: zinc from the roof, 0.10 across, then 1.9 m of cast iron that wheels and bins cannot dent, and a shoe that
+/// throws the water into the gutter. It stands on the origin and climbs `high` metres. About 1,300 triangles for 6 m, 500 far.
+pub fn downpipe(high: f32, seed: u32) -> Vec<Piece> { downpipe_in(high, Cut { fine: true }, seed) }
+
+pub fn far_downpipe(high: f32, seed: u32) -> Vec<Piece> { downpipe_in(high, Cut { fine: false }, seed) }
+
+priv fn downpipe_in(high: f32, cut: Cut, seed: u32) -> Vec<Piece> {
+    let sides = cut.of(14, 6)
+    let zinc = building.Maker.new(building.ZINC)
+    let iron = building.Maker.new(STEEL)
+    let hooks = building.Maker.new(STEEL)
+    let (z, r) = (0.085f32, 0.050f32)
+    let split = std.f32.min(1.90, high * 0.6)
+    // The cast part, with a bead at every joint, bent forward at the foot.
+    let foot = [building.v3(0.0, 0.055, z + 0.115), building.v3(0.0, 0.085, z + 0.070), building.v3(0.0, 0.135, z + 0.022), building.v3(0.0, 0.215, z)]
+    iron.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, r + 0.004, sides), path: foot.to_vec(), up: math.Vec3.X, caps: false })
+    let mouth = foot[0]
+    let dark = building.Maker.new(DIRT)
+    dark.lathe(building.Frame { origin: mouth.add(building.v3(0.0, 0.006, -0.009)), x: math.Vec3.X, y: building.v3(0.0, -0.555, 0.832), z: building.v3(0.0, -0.832, -0.555) }, turned_mm([53.0, 0.0, 0.0, 0.5]), sides)
+    iron.lathe(building.Frame.at(building.v3(0.0, 0.0, z)), [building.v2(r + 0.004, 0.210), building.v2(r + 0.004, 0.86), building.v2(r + 0.013, 0.865), building.v2(r + 0.013, 0.900), building.v2(r + 0.008, 0.906), building.v2(r + 0.013, 0.912), building.v2(r + 0.013, 0.945), building.v2(r + 0.004, 0.952), building.v2(r + 0.004, split - 0.09), building.v2(r + 0.015, split - 0.085), building.v2(r + 0.015, split), building.v2(r + 0.002, split + 0.004)], sides)
+    zinc.lathe(building.Frame.at(building.v3(0.0, 0.0, z)), [building.v2(r, split - 0.02), building.v2(r, high)], sides)
+    let y = split + 0.9
+    while y < high - 0.2 {
+        zinc.lathe(building.Frame.at(building.v3(0.0, 0.0, z)), [building.v2(r, y), building.v2(r + 0.004, y + 0.002), building.v2(r + 0.004, y + 0.052), building.v2(r, y + 0.054)], sides)
+        y += 1.0
+    }
+    // Hooks that hold it off the wall.
+    y = 0.72
+    while y < high {
+        hooks.lathe(building.Frame.at(building.v3(0.0, y, z)), turned_mm([51.0, 0.0, 59.0, 0.0, 59.0, 28.0, 51.0, 28.0]), sides)
+        hooks.block(building.v3(-0.009, y + 0.004, 0.0), building.v3(0.009, y + 0.024, z - r), 0.0)
+        y += 1.35
+    }
+    let out: Vec<Piece> = []
+    let f = building.Frame {}
+    put_piece(mut out, zinc, rgb(1.0, 1.0, 1.0), f)
+    put_piece(mut out, iron, aged(match (chance(seed, 1) * 3.0).to_u32() { 0 => rgb(0.030, 0.022, 0.018), 1 => rgb(0.30, 0.285, 0.235), _ => rgb(0.10, 0.034, 0.022) }, seed), f)
+    put_piece(mut out, hooks, rgb(0.10, 0.085, 0.070), f)
+    put_piece(mut out, dark, rgb(0.006, 0.006, 0.006), f)
+    for p in sticker_patch(if cut.fine { 3 + (chance(seed, 2) * 4.0).to_u32() } else { 0 }, 0.20, 0.5, r + 0.0045, seed) {
+        let m = building.Maker.new(FILM)
+        m.append(p.mesh, building.Frame.at(building.v3(0.0, 1.42, z)))
+        put_piece(mut out, m, p.tint, f)
+    }
+    out
+}
+
+/// A grille that lets a cellar or a kitchen breathe, `wide` by `high`, middle of its foot at the origin.
+pub fn air_vent(wide: f32, high: f32, seed: u32) -> Vec<Piece> {
+    let m = building.Maker.new(STEEL)
+    let dark = building.Maker.new(DIRT)
+    let (a, t) = (wide * 0.5, 0.016f32)
+    dark.quad(building.v3(-a + 0.004, 0.004, 0.0012), building.v3(a - 0.004, 0.004, 0.0012), building.v3(a - 0.004, high - 0.004, 0.0012), building.v3(-a + 0.004, high - 0.004, 0.0012))
+    for (x0, x1, y0, y1) in [(-a, a, 0.0f32, t), (-a, a, high - t, high), (-a, -a + t, t, high - t), (a - t, a, t, high - t)] { m.block(building.v3(x0, y0, 0.0), building.v3(x1, y1, 0.011), 0.002) }
+    let count = ((high - 2.0 * t) / 0.018).to_u64()
+    for i in 0..count {
+        let y = t + (i.to_f32() + 0.5) / count.to_f32() * (high - 2.0 * t)
+        // One slat in twelve has been pushed in.
+        let tilt = if chance(seed, 10 + i.to_u32()) < 0.08 { 0.1f32 } else { 0.75 }
+        let f = building.Frame.turned(building.v3(0.0, y, 0.0052), math.Quat.from_axis_angle(math.Vec3.X, tilt))
+        m.block_on(f, building.v3(-a + t, -0.0008, -0.006), building.v3(a - t, 0.0008, 0.006), 0.0)
+    }
+    let out: Vec<Piece> = []
+    put_piece(mut out, dark, rgb(0.006, 0.006, 0.006), building.Frame {})
+    put_piece(mut out, m, aged(rgb(0.27, 0.26, 0.225), seed), building.Frame {})
+    out
+}
+
+/// A cable that somebody ran along a wall with clips. `knots` are its corners on the wall, x and y. It sags between clips.
+pub fn wall_cable(knots: [math.Vec2], thick: f32, seed: u32) -> Vec<Piece> {
+    let cable = building.Maker.new(DIRT)
+    let clips = building.Maker.new(STEEL)
+    let path: Vec<math.Vec3> = []
+    let n: u32 = 0
+    for i in 0..knots.len() - 1 {
+        let (a, b) = (knots[i], knots[i + 1])
+        let d = b.sub(a).normalize_or_zero()
+        let spans = std.num.max(1u64, (a.distance(b) / 0.42).to_u64())
+        let trim = std.f32.min(0.04, a.distance(b) * 0.2)
+        let (from, to) = (if i == 0 { a } else { a.add(d.scale(trim)) }, if i + 2 == knots.len() { b } else { b.sub(d.scale(trim)) })
+        for k in 0..spans {
+            n += 1
+            let sag = (0.003 + chance(seed, n) * chance(seed, n + 50) * 0.028) * d.x.abs()
+            for s in 0..4u64 {
+                let t = s.to_f32() / 4.0
+                let p = from.lerp(to, (k.to_f32() + t) / spans.to_f32())
+                path.push(building.v3(p.x + if d.x.abs() < 0.5 { jitter(seed, n * 5 + s.to_u32(), 0.003) } else { 0.0 }, p.y - sag * 4.0 * t * (1.0 - t), thick * 0.5 + 0.001 + t * (1.0 - t) * 0.012))
+            }
+            if k > 0 {
+                let p = from.lerp(to, k.to_f32() / spans.to_f32())
+                let f = building.Frame { origin: building.v3(p.x, p.y, 0.0), x: d.extend(0.0), y: building.v2(-d.y, d.x).extend(0.0), z: math.Vec3.Z }
+                clips.block_on(f, building.v3(-0.004, thick * -0.5 - 0.005, 0.0), building.v3(0.004, thick * 0.5 + 0.0015, thick + 0.0022), 0.0008)
+            }
+        }
+        path.push(to.extend(thick * 0.5 + 0.001))
+    }
+    cable.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, thick * 0.5, 6), path: move path, up: math.Vec3.Z })
+    let out: Vec<Piece> = []
+    put_piece(mut out, cable, if chance(seed, 3) < 0.6 { rgb(0.024, 0.024, 0.025) } else { rgb(0.36, 0.35, 0.31) }, building.Frame {})
+    put_piece(mut out, clips, rgb(0.30, 0.29, 0.26), building.Frame {})
+    out
+}

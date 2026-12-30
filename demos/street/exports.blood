@@ -12,6 +12,13 @@ pub fn mesh(mut out: [u8]) -> i32 { stage.host.deliver(stage.shape_mesh(), mut o
 @export("stage_model")
 pub fn model(mut out: [u8]) -> i32 { stage.host.deliver(Scene.new().model.encode(), mut out) }
 
+/// What the light tool needs to know.
+@export("stage_light")
+pub fn light(mut out: [u8]) -> i32 {
+    let scene = Scene.new()
+    stage.host.deliver(scene.lighting.encode(scene.model), mut out)
+}
+
 /// The demo together with the menu, settings and keys that every demo has.
 priv struct Live {
     session: stage.Session
@@ -74,6 +81,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = tick(handle, [])
         let _ = mesh(mut scratch)
         let _ = model(mut scratch)
+        let _ = light(mut scratch)
         let _ = frame(handle, 1, 1, mut scratch)
         let _ = wish(handle, mut scratch)
         let _ = close(handle)

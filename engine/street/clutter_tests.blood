@@ -1,0 +1,131 @@
+namespace streets
+
+priv const ALL_RUBBISH: [Rubbish; 12] = [.Butt, .Ball, .Paper, .Receipt, .FlatCan, .Can, .Cap, .Cup, .Pack, .Bag, .Glass, .Wrapper]
+
+test "clutter: rubbish faces out, lies on the ground and stays under 60 triangles" {
+    for kind in ALL_RUBBISH {
+        let most: u64 = 0
+        for seed in 1..RUBBISH_VARIANTS + 1 {
+            let r = rubbish(kind, seed)
+            let (low, high) = faces_out(r)
+            assert low.y > -0.004 && high.y < 0.25
+            most = std.num.max(most, triangles_in(r))
+        }
+        assert most < 60
+    }
+}
+
+test "clutter: litter gathers and is the same every time" {
+    let nooks = [Nook.gutter(building.v2(0.0, 3.0), building.v2(10.0, 3.0), building.v2(0.0, 1.0)), Nook.wall_foot(building.v2(0.0, 0.0), building.v2(10.0, 0.0), building.v2(0.0, 1.0)), Nook.open(building.v2(0.0, 0.3), building.v2(10.0, 0.3), building.v2(0.0, 1.0), 2.4)]
+    let (near, all) = (0u32, 0u32)
+    for seed in 0..12u32 {
+        let (a, b) = (scatter(nooks, 1.0, seed), scatter(nooks, 1.0, seed))
+        assert a.len() == b.len()
+        for i in 0..a.len() {
+            assert a[i].at.distance(b[i].at) == 0.0
+            all += 1
+            let z = a[i].at.y
+            if z < 0.30 || (z > 3.0 && z < 3.45) { near += 1 }
+        }
+    }
+    assert near * 10 > all * 6
+}
+
+test "clutter: plants face out and stay small" {
+    for kind in [Weed.Rosette, .Grass, .Creeper, .Tall, .Moss] {
+        let most: u64 = 0
+        for seed in 1..6u32 {
+            let w = weed(kind, seed)
+            let _ = faces_out(w)
+            most = std.num.max(most, triangles_in(w))
+        }
+        assert most < 700
+    }
+}
+
+test "clutter: bicycles and scooters keep their budgets" {
+    for seed in 1..4u32 {
+        for kind in [Cycle.Town, .Old] {
+            let (near, far) = (bicycle(kind, seed), far_bicycle(kind, seed))
+            let (low, high) = faces_out(near)
+            let _ = faces_out(far)
+            assert triangles_in(near) < 6000 && triangles_in(far) < 800
+            assert high.x - low.x > 1.6 && high.x - low.x < 1.95 && high.y < 1.25 && low.y > -0.01
+        }
+        let (near, far) = (parked_scooter(seed), far_scooter(seed))
+        let (low, high) = faces_out(near)
+        let _ = faces_out(far)
+        assert triangles_in(near) < 6000 && triangles_in(far) < 900
+        assert low.y > -0.01 && high.y < 1.45
+    }
+}
+
+test "clutter: goods face out and stay small" {
+    for seed in 1..5u32 {
+        for state in [BoxState.Shut, .Open, .Folded] {
+            let c = carton(building.v3(0.45, 0.32, 0.34), state, seed)
+            let _ = faces_out(c)
+            assert triangles_in(c) < 1000
+        }
+        let (bag, far_bag) = (bin_bag(0.55, seed), far_bin_bag(0.55, seed))
+        let (low, _high) = faces_out(bag)
+        let _ = faces_out(far_bag)
+        assert low.y > -0.01 && triangles_in(bag) < 1000 && triangles_in(far_bag) < 200
+        let (shut, open) = (wheeled_bin(LID_GREEN, 0.0, seed), wheeled_bin(LID_YELLOW, 0.4, seed))
+        let (base, top) = faces_out(shut)
+        let _ = faces_out(open)
+        assert base.y > -0.01 && (top.y - 1.04).abs() < 0.04 && triangles_in(open) < 3800
+        for wooden in [true, false] {
+            let c = stacked_crates(3, wooden, seed)
+            let _ = faces_out(c)
+        }
+        let (near, far) = (delivery_trolley(seed), far_delivery_trolley(seed))
+        let _ = faces_out(near)
+        let _ = faces_out(far)
+        assert triangles_in(near) < 3000 && triangles_in(far) < 700
+    }
+}
+
+test "clutter: terrace keeps its budget" {
+    for seed in 0..3u32 {
+        let (near, far) = (woven_chair(seed, seed), far_woven_chair(seed, seed))
+        let (low, high) = faces_out(near)
+        let _ = faces_out(far)
+        assert triangles_in(near) < 1500 && triangles_in(far) < 350
+        assert low.y > -0.01 && (high.y - 0.86).abs() < 0.03
+        let (laid, bare) = (round_table(true, seed), round_table(false, seed))
+        let _ = faces_out(laid)
+        let _ = faces_out(far_round_table(seed))
+        assert triangles_in(bare) < 1700 && triangles_in(laid) < 3300 && triangles_in(far_round_table(seed)) < 400
+    }
+}
+
+test "clutter: things on walls stay in front of the wall" {
+    for seed in 1..5u32 {
+        let wall = [torn_poster(0.6, seed.to_f32() * 0.2, seed), sticker_patch(8, 0.5, 0.3, 0.0, seed), paint_tag(seed, 0.3, 0.02, rgb(0.1, 0.1, 0.1), seed), gas_box(seed), water_box(seed), downpipe(6.0, seed), air_vent(0.3, 0.2, seed), wall_cable([building.v2(0.0, 2.0), building.v2(3.0, 2.0), building.v2(3.0, 1.0)], 0.011, seed)]
+        for w in wall {
+            let (low, _high) = faces_out(w)
+            assert low.z > -0.012 && triangles_in(w) < 2600
+        }
+    }
+}
+
+test "clutter: pigeons face out and stay under 900 triangles" {
+    for seed in 1..7u32 {
+        for perch in [Perch.Stand, .Peck, .Walk, .Rest] {
+            let p = pigeon(perch, seed)
+            let (low, high) = faces_out(p)
+            assert triangles_in(p) < 900 && low.y > -0.012 && high.y < 0.34
+        }
+    }
+}
+
+test "clutter: every big thing has a light far version" {
+    for seed in 1..5u32 {
+        let far = [far_wheeled_bin(LID_GREEN, 0.0, seed), far_wheeled_bin(LID_YELLOW, 0.4, seed), far_stacked_crates(3, false, seed), far_stacked_crates(3, true, seed), far_water_box(seed), far_downpipe(6.0, seed)]
+        for f in far {
+            let _ = faces_out(f)
+            assert triangles_in(f) < 600
+        }
+    }
+}

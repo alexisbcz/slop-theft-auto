@@ -1,0 +1,183 @@
+namespace streets
+
+/// A town scooter on its stand, 1.75 long and 1.12 to the bar, front towards +x, its better side to +z. Under 6,000
+/// triangles. One in two carries a box behind the seat.
+pub fn parked_scooter(seed: u32) -> Vec<Piece> { scooter_in(Cut { fine: true }, seed) }
+
+/// The same one from across the street. Under 900 triangles.
+pub fn far_scooter(seed: u32) -> Vec<Piece> { scooter_in(Cut { fine: false }, seed) }
+
+/// For turned parts whose axis points along z, across the scooter. `side` 1 looks at +z.
+priv fn across(x: f32, y: f32, z: f32, side: f32) -> building.Frame {
+    building.Frame { origin: building.v3(x, y, z), x: math.Vec3.X.scale(side), y: math.Vec3.Z.scale(side), z: math.Vec3.Y.neg() }
+}
+
+/// For turned parts whose axis points ahead, along x.
+priv fn ahead(x: f32, y: f32, z: f32) -> building.Frame { building.Frame { origin: building.v3(x, y, z), x: math.Vec3.Z.neg(), y: math.Vec3.X, z: math.Vec3.Y.neg() } }
+
+priv fn scooter_wheel(mut rubber: building.Maker, mut metal: building.Maker, cut: Cut, x: f32) {
+    let f = across(x, 0.225, 0.0, 1.0)
+    let tyre = if cut.fine { turned_mm([140.0, -44.0, 160.0, -50.0, 190.0, -50.0, 212.0, -40.0, 222.0, -22.0, 225.0, 0.0, 222.0, 22.0, 212.0, 40.0, 190.0, 50.0, 160.0, 50.0, 140.0, 44.0]) } else { turned_mm([140.0, -46.0, 205.0, -46.0, 225.0, 0.0, 205.0, 46.0, 140.0, 46.0]) }
+    rubber.lathe(f, tyre, cut.of(26, 9))
+    if !cut.fine {
+        metal.lathe(f, turned_mm([0.0, -30.0, 142.0, -44.0, 142.0, 44.0, 0.0, 30.0]), 9)
+        return
+    }
+    // Rim, hub and five double spokes.
+    metal.lathe(f, turned_mm([118.0, 0.0, 126.0, -34.0, 142.0, -45.0]), 26)
+    metal.lathe(f, turned_mm([142.0, 45.0, 126.0, 34.0, 118.0, 0.0]), 26)
+    metal.lathe(f, turned_mm([0.0, -44.0, 30.0, -42.0, 36.0, -20.0, 36.0, 20.0, 30.0, 42.0, 0.0, 44.0]), 14)
+    for i in 0..5u64 {
+        for off in [-0.16f32, 0.16f32] {
+            let (s, c) = std.f32.sin_cos(i.to_f32() * 1.2566 + 0.3 + off)
+            let (hs, hc) = std.f32.sin_cos(i.to_f32() * 1.2566 + 0.3 + off * 1.9)
+            metal.sweep(building.Sweep { section: building.rectangle(building.v2(-0.008, -0.022), building.v2(0.008, 0.022)), path: [f.point(building.v3(hc * 0.030, 0.0, hs * 0.030)), f.point(building.v3(c * 0.122, 0.0, s * 0.122))], up: math.Vec3.Z, caps: false })
+        }
+    }
+}
+
+priv fn scooter_in(cut: Cut, seed: u32) -> Vec<Piece> {
+    let paint = building.Maker.new(STEEL)
+    let black = building.Maker.new(DIRT)
+    let dark = building.Maker.new(STEEL)
+    let metal = building.Maker.new(STEEL)
+    let glass = building.Maker.new(ENAMEL)
+    let red = building.Maker.new(ENAMEL)
+    let amber = building.Maker.new(ENAMEL)
+    let plate = building.Maker.new(FILM)
+    let whole = building.Frame {}
+    let n = cut.of(16, 6)
+    let (front, back) = (0.62f32, -0.63f32)
+
+    // Back half: a swollen shell from the front of the seat to the tail light, open above the wheel.
+    let shell = if cut.fine {
+        ribs([-55.0, 440.0, 165.0, 118.0, 0.0, -90.0, 455.0, 190.0, 150.0, 0.0, -170.0, 480.0, 192.0, 178.0, 0.0, -300.0, 505.0, 182.0, 196.0, 0.0, -430.0, 535.0, 160.0, 204.0, 0.0, -560.0, 570.0, 130.0, 196.0, 0.0, -680.0, 605.0, 98.0, 168.0, 0.0, -790.0, 635.0, 68.0, 118.0, 0.0, -845.0, 648.0, 44.0, 70.0, 0.0])
+    } else { ribs([-55.0, 440.0, 175.0, 130.0, 0.0, -300.0, 505.0, 182.0, 196.0, 0.0, -600.0, 580.0, 124.0, 190.0, 0.0, -840.0, 648.0, 46.0, 74.0, 0.0]) }
+    shell.reverse()
+    loft(mut paint, whole, shell, n, 0.78)
+    // Footboard, with rubber strips.
+    let board = ribs([-140.0, 300.0, 40.0, 160.0, 0.0, 0.0, 285.0, 38.0, 178.0, 0.0, 200.0, 280.0, 36.0, 180.0, 0.0, 330.0, 295.0, 36.0, 168.0, 14.0])
+    loft(mut paint, whole, board, cut.of(12, 6), 0.45)
+    if cut.fine {
+        for z in [-0.115f32, -0.075, 0.075, 0.115] { black.block(building.v3(-0.03, 0.312, z - 0.011), building.v3(0.27, 0.326, z + 0.011), 0.004) }
+        loft(mut paint, whole, ribs([-90.0, 330.0, 40.0, 42.0, 0.0, 60.0, 322.0, 34.0, 36.0, 0.0, 300.0, 330.0, 34.0, 42.0, 10.0]), 10, 0.8)
+    }
+    // Leg shield: a broad curved sheet, narrow at the neck.
+    let shield: Vec<math.Vec3> = []
+    let inner: Vec<math.Vec3> = []
+    let rows: [(f32, f32, f32); 7] = [(0.330, 0.262, 0.150), (0.425, 0.330, 0.205), (0.445, 0.430, 0.222), (0.425, 0.560, 0.215), (0.392, 0.690, 0.198), (0.355, 0.810, 0.165), (0.325, 0.890, 0.110)]
+    let columns = cut.of(11, 5)
+    for (x, y, wide) in rows {
+        for i in 0..columns {
+            let t = 1.0 - i.to_f32() / (columns - 1).to_f32() * 2.0
+            let bow = t * t * 0.105
+            shield.push(building.v3(x - bow + 0.045 * (1.0 - t * t), y, t * wide))
+            inner.push(building.v3(x - bow - 0.012, y, t * wide))
+        }
+    }
+    drape(mut paint, shield, columns, false, false)
+    let away: Vec<math.Vec3> = []
+    for j in 0..7u64 { for i in 0..columns { away.push(inner[j * columns + columns - 1 - i]) } }
+    drape(mut paint, away, columns, false, false)
+    if cut.fine {
+        // A bright strip closes the edge of the shield.
+        for i in [0u64, columns - 1] {
+            let edge: Vec<math.Vec3> = [shield[j * columns + i].lerp(inner[j * columns + i], 0.5) for j in 0..7u64]
+            bent(mut metal, edge, 0.0095, 6)
+        }
+        // Lights that show a turn, in the shield.
+        for side in [1.0f32, -1.0f32] { loft(mut amber, building.Frame.at(building.v3(0.352, 0.745, side * 0.128)), ribs([-22.0, 0.0, 34.0, 16.0, 14.0, 12.0, 0.0, 34.0, 18.0, 14.0, 26.0, 2.0, 20.0, 10.0, 14.0]), 8, 0.8) }
+        black.block(building.v3(0.440, 0.60, -0.030), building.v3(0.452, 0.72, 0.030), 0.006)
+    }
+    // Steering column, front mudguard and fork.
+    rod(mut dark, building.v3(0.330, 0.90, 0.0), building.v3(0.50, 0.42, 0.0), 0.030, cut.of(8, 4))
+    let guard: Vec<Rib> = []
+    let hoops = cut.of(9, 4)
+    for i in 0..hoops {
+        let t = i.to_f32() / (hoops - 1).to_f32()
+        let a = (168.0 - t * 140.0) * 0.017453292
+        let (s, c) = std.f32.sin_cos(a)
+        let end = std.f32.sin(std.f32.PI * (0.10 + t * 0.80))
+        guard.push(Rib { x: front + c * 0.262, y: 0.225 + s * 0.262, high: 0.010 + 0.024 * end, wide: 0.050 + 0.040 * end, tilt: a - std.f32.PI * 0.5 })
+    }
+    loft(mut paint, whole, guard, cut.of(12, 5), 0.75)
+    for side in [1.0f32, -1.0f32] { rod(mut dark, building.v3(0.52, 0.45, side * 0.062), building.v3(front, 0.225, side * 0.066), 0.014, cut.of(8, 3)) }
+
+    // Head: lamp shell, bar, grips, mirrors.
+    loft(mut paint, whole, if cut.fine { ribs([215.0, 970.0, 44.0, 78.0, -14.0, 240.0, 972.0, 58.0, 104.0, -14.0, 290.0, 968.0, 74.0, 118.0, -14.0, 345.0, 955.0, 80.0, 104.0, -14.0, 385.0, 945.0, 76.0, 84.0, -14.0]) } else { ribs([220.0, 970.0, 48.0, 90.0, -14.0, 300.0, 966.0, 76.0, 118.0, -14.0, 385.0, 945.0, 76.0, 84.0, -14.0]) }, cut.of(14, 5), 0.9)
+    let lamp = ahead(0.384, 0.945, 0.0)
+    glass.lathe(lamp, if cut.fine { turned_mm([70.0, 0.0, 66.0, 9.0, 45.0, 18.0, 0.0, 23.0]) } else { turned_mm([66.0, 2.0, 0.0, 18.0]) }, cut.of(16, 6))
+    if cut.fine { metal.lathe(lamp, turned_mm([80.0, -6.0, 80.0, 6.0, 70.0, 10.0, 68.0, 2.0]), 16) }
+    for side in [1.0f32, -1.0f32] {
+        let (a, b) = (building.v3(0.275, 0.985, side * 0.095), building.v3(0.205, 1.000, side * 0.335))
+        rod(mut dark, a, b, 0.013, cut.of(7, 3))
+        rod(mut black, a.lerp(b, 0.48), a.lerp(b, 1.06), 0.0185, cut.of(9, 3))
+        rod(mut metal, a.lerp(b, 0.42).add(building.v3(0.035, 0.0, 0.0)), a.lerp(b, 0.98).add(building.v3(0.055, -0.012, 0.0)), 0.006, cut.of(5, 3))
+        let hold = building.v3(0.265, 1.02, side * 0.165)
+        let head = building.v3(0.245, 1.185, side * (0.275 + jitter(seed, 21, 0.02)))
+        rod(mut dark, hold, head, 0.0055, cut.of(5, 3))
+        let turn = building.Frame.turned(head, math.Quat.from_rotation_y(side * 0.15 + jitter(seed, if side > 0.0 { 22 } else { 23 }, 0.35)))
+        loft(mut dark, turn, ribs([-8.0, 0.0, 44.0, 62.0, 0.0, 12.0, 0.0, 40.0, 57.0, 0.0, 26.0, 0.0, 18.0, 26.0, 0.0]), cut.of(12, 5), 0.85)
+        if cut.fine { glass.lathe(building.Frame { origin: turn.point(building.v3(-0.0095, 0.0, 0.0)), x: turn.z.scale(1.32), y: turn.x.neg(), z: turn.y.scale(-0.93) }, turned_mm([42.0, 0.0, 0.0, 0.6]), 14) }
+    }
+
+    // Seat for two, with a step.
+    let seat = if cut.fine {
+        ribs([-700.0, 748.0, 22.0, 66.0, 0.0, -680.0, 750.0, 40.0, 100.0, 0.0, -560.0, 748.0, 46.0, 118.0, 0.0, -430.0, 736.0, 44.0, 128.0, 0.0, -340.0, 712.0, 38.0, 134.0, 0.0, -200.0, 694.0, 36.0, 124.0, 0.0, -90.0, 684.0, 36.0, 84.0, 0.0, -45.0, 668.0, 28.0, 52.0, 0.0])
+    } else { ribs([-690.0, 750.0, 34.0, 90.0, 0.0, -430.0, 736.0, 46.0, 128.0, 0.0, -45.0, 672.0, 32.0, 62.0, 0.0]) }
+    loft(mut black, whole, seat, cut.of(14, 6), 0.72)
+    // Tail: red lamp, plate on its bracket.
+    loft(mut red, whole, ribs([-880.0, 650.0, 22.0, 40.0, 0.0, -868.0, 650.0, 34.0, 60.0, 0.0, -820.0, 646.0, 40.0, 74.0, 0.0]), cut.of(10, 5), 0.8)
+    let tail = building.Frame.turned(building.v3(-0.885, 0.44, 0.0), math.Quat.from_axis_angle(math.Vec3.Z, -0.25))
+    dark.block_on(tail, building.v3(0.0, -0.06, -0.10), building.v3(0.010, 0.18, 0.10), 0.0)
+    plate.block_on(tail, building.v3(-0.004, -0.055, -0.105), building.v3(-0.001, 0.075, 0.105), 0.0)
+    if cut.fine {
+        // An invented number: seven dark signs.
+        let out = tail.point(building.v3(-0.0052, 0.010, 0.0))
+        write_word(mut dark, if chance(seed, 24) < 0.5 { "ZX 427 OV" } else { "KU 174 EY" }, 0.030, 0.005) { x, y => out.add(tail.z.scale(x)).add(tail.y.scale(y)) }
+    }
+
+    // Engine beside the back wheel, silencer on the other side, shock absorber, stand.
+    scooter_wheel(mut black, mut metal, cut, front)
+    scooter_wheel(mut black, mut metal, cut, back)
+    loft(mut metal, building.Frame.at(building.v3(0.0, 0.0, 0.105)), ribs([-720.0, 235.0, 58.0, 34.0, 0.0, -690.0, 236.0, 88.0, 44.0, 0.0, -560.0, 245.0, 92.0, 46.0, 0.0, -400.0, 268.0, 74.0, 44.0, 0.0, -260.0, 285.0, 62.0, 38.0, 0.0]), cut.of(12, 5), 0.7)
+    loft(mut dark, building.Frame.at(building.v3(0.0, 0.0, -0.135)), ribs([-860.0, 285.0, 30.0, 30.0, -6.0, -830.0, 283.0, 52.0, 44.0, -6.0, -560.0, 255.0, 54.0, 46.0, -6.0, -500.0, 245.0, 24.0, 24.0, -10.0, -300.0, 225.0, 18.0, 18.0, 0.0]), cut.of(12, 5), 0.9)
+    if cut.fine {
+        metal.lathe(across(-0.62, 0.240, 0.146, 1.0), turned_mm([62.0, 0.0, 60.0, 6.0, 30.0, 9.0, 26.0, 5.0, 0.0, 5.0]), 14)
+        rod(mut metal, building.v3(-0.66, 0.245, -0.05), building.v3(-0.60, 0.50, -0.05), 0.020, 8)
+        for side in [1.0f32, -1.0f32] {
+            rod(mut dark, building.v3(-0.30, 0.235, side * 0.045), building.v3(-0.375, 0.012, side * 0.135), 0.0105, 7)
+            rod(mut dark, building.v3(-0.375, 0.012, side * 0.135), building.v3(-0.43, 0.012, side * 0.150), 0.0105, 7)
+        }
+        rod(mut dark, building.v3(-0.36, 0.075, -0.115), building.v3(-0.36, 0.075, 0.115), 0.0095, 6)
+        // Small lines that break the big smooth parts: seams, badge without a name, passenger step.
+        for side in [1.0f32, -1.0f32] {
+            bent(mut dark, through([building.v3(-0.12, 0.35, side * 0.158), building.v3(-0.30, 0.375, side * 0.176), building.v3(-0.52, 0.475, side * 0.176)], 4), 0.0045, 5)
+            metal.block(building.v3(-0.66, 0.595, side * 0.170 - 0.006), building.v3(-0.60, 0.609, side * 0.170 + 0.006), 0.002)
+        }
+    } else {
+        rod(mut dark, building.v3(-0.30, 0.235, 0.05), building.v3(-0.375, 0.005, 0.135), 0.012, 3)
+        rod(mut dark, building.v3(-0.30, 0.235, -0.05), building.v3(-0.375, 0.005, -0.135), 0.012, 3)
+    }
+    let out: Vec<Piece> = []
+    if chance(seed, 25) < 0.5 {
+        let box = building.Maker.new(STEEL)
+        loft(mut box, building.Frame.at(building.v3(-0.80, 0.965, 0.0)), ribs([-165.0, 0.0, 110.0, 140.0, 0.0, -150.0, 0.0, 132.0, 178.0, 0.0, 0.0, 6.0, 146.0, 196.0, 0.0, 140.0, 0.0, 128.0, 176.0, 0.0, 160.0, 0.0, 104.0, 140.0, 0.0]), cut.of(16, 6), 0.55)
+        rod(mut dark, building.v3(-0.70, 0.79, 0.09), building.v3(-0.92, 0.825, 0.09), 0.009, cut.of(6, 3))
+        rod(mut dark, building.v3(-0.70, 0.79, -0.09), building.v3(-0.92, 0.825, -0.09), 0.009, cut.of(6, 3))
+        if cut.fine { red.block(building.v3(-0.978, 0.955, -0.12), building.v3(-0.955, 0.985, 0.12), 0.004) }
+        put_piece(mut out, box, rgb(0.032, 0.032, 0.034), whole)
+    }
+    // On its stand the front wheel touches and the back one just clears the ground.
+    let tilt = building.Frame.turned(building.v3(0.0, 0.004, 0.0), math.Quat.from_axis_angle(math.Vec3.Z, -0.006))
+    let hues = [rgb(0.46, 0.46, 0.44), rgb(0.030, 0.032, 0.036), rgb(0.22, 0.028, 0.028), rgb(0.10, 0.16, 0.17), rgb(0.20, 0.205, 0.21)]
+    put_piece(mut out, paint, hues[(chance(seed, 26) * 5.0).to_u64()], tilt)
+    put_piece(mut out, black, rgb(0.026, 0.025, 0.025), tilt)
+    put_piece(mut out, dark, rgb(0.034, 0.034, 0.036), tilt)
+    put_piece(mut out, metal, rgb(0.28, 0.28, 0.275), tilt)
+    put_piece(mut out, glass, rgb(0.42, 0.44, 0.45), tilt)
+    put_piece(mut out, red, rgb(0.34, 0.012, 0.010), tilt)
+    put_piece(mut out, amber, rgb(0.50, 0.17, 0.012), tilt)
+    put_piece(mut out, plate, rgb(0.58, 0.58, 0.55), tilt)
+    out
+}

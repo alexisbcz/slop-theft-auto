@@ -29,7 +29,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         let w = World.read(mut r)?
         if w.suns.len() > MAX_SUNS || w.volumes.len() > MAX_VOLUMES || w.rooms.len() > MAX_ROOMS || w.volumes.is_empty() { fail std.Malformed { at: r.at } }
         let read = std.perf.now_ns()
-        w.prepare(LAMP_SIGHT)
+        let side = w.lamp_side()
+        w.prepare(side)
         let b = w.bake()
         let baked = std.perf.now_ns()
         let out = w.write(b)
@@ -78,7 +79,8 @@ priv fn World.write(w: World, b: Bake) -> std.bytes.Bytes needs { std.tasks.Task
     let tile = SIGHT + 2
     let sight_row = WIDTH / tile
     let lamps_from = (w.probes + sight_row - 1) / sight_row * tile
-    let lamp_tile = LAMP_SIGHT + 2
+    let lamp_side = w.lamp_side()
+    let lamp_tile = lamp_side + 2
     let lamp_row = WIDTH / lamp_tile
     let sight_height = std.num.max(1, lamps_from + (w.lights.len() + lamp_row - 1) / lamp_row * lamp_tile)
     let sight: Vec<u16> = Vec.filled(WIDTH * sight_height * 2, 0u16)
@@ -96,14 +98,14 @@ priv fn World.write(w: World, b: Bake) -> std.bytes.Bytes needs { std.tasks.Task
     for i in 0..w.lights.len() {
         for ty in 0..lamp_tile {
             for tx in 0..lamp_tile {
-                let (sx, sy) = inside(tx, ty, LAMP_SIGHT)
-                sight[((lamps_from + i / lamp_row * lamp_tile + ty) * WIDTH + i % lamp_row * lamp_tile + tx) * 2] = half(w.lamp_far[i][sy * LAMP_SIGHT + sx])
+                let (sx, sy) = inside(tx, ty, lamp_side)
+                sight[((lamps_from + i / lamp_row * lamp_tile + ty) * WIDTH + i % lamp_row * lamp_tile + tx) * 2] = half(w.lamp_far[i][sy * lamp_side + sx])
             }
         }
     }
 
     let about = std.bytes.Bytes.new()
-    for n in [w.volumes.len(), w.rooms.len(), w.suns.len(), b.parts, rooms_from, lamps_from, 0u64, 0u64] { about.push_u32_le(n.to_u32()) }
+    for n in [w.volumes.len(), w.rooms.len(), w.suns.len(), b.parts, rooms_from, lamps_from, lamp_side, 0u64] { about.push_u32_le(n.to_u32()) }
     for i in 0..MAX_SUNS { put_row(mut about, if i < w.suns.len() { w.suns[i] } else { math.Vec3.ZERO }, 0) }
     for i in 0..MAX_VOLUMES {
         let v = if i < w.volumes.len() { w.volumes[i] } else { Volume { low: math.Vec3.ZERO, step: math.Vec3.ONE, size: [0; 3], first: 0 } }

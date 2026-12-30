@@ -39,11 +39,13 @@ fn in_worked_light(in: Spot, eye: vec3f, contact: f32) -> vec3f {
   let f0 = in.f0;
   var light = base * around.sky * cornered(contact, base);
   if dot(n, globals.sun.xyz) > 0.0 && globals.sun.w > 0.0 {
-    light += (base * dot(n, globals.sun.xyz) + highlight(n, v, globals.sun.xyz, rough, f0, SUN_LIMIT)) * sun_light() * sun_reaching(in.world, in.flat_normal);
+    light += (base * dot(n, globals.sun.xyz) + highlight(n, v, globals.sun.xyz, rough, f0, SUN_LIMIT)) * sun_light() * sun_reaching(in.world, in.flat_normal) * cloud_shade(in.world);
   }
   light += reflected(around, in.world, reflect(-v, n), rough, contact) * mirrored(f0, rough, max(dot(n, v), 0.0)) * contact;
-  for (var i = 0u; i < u32(globals.look.w); i++) {
-    let lamp = lamps[i];
+  let square = lamp_square(in.world);
+  for (var word = 0u; word < lamp_words(); word++) {
+  for (var near = lamps_near(square, word); near != 0u; near &= near - 1u) {
+    let lamp = lamps[word * 32u + firstTrailingBit(near)];
     let to = lamp.position - in.world;
     let far2 = dot(to, to);
     if far2 > lamp.reach * lamp.reach || dot(to, n) <= 0.0 { continue; }
@@ -52,7 +54,8 @@ fn in_worked_light(in: Spot, eye: vec3f, contact: f32) -> vec3f {
     let fade = 1.0 - q * q;
     light += (base * dot(n, l) + highlight(n, v, l, rough, f0, lamp_limit(lamp, far2))) * lamp.color * fade * fade / max(far2, 0.01) * lamp_reaches(lamp, in.world, n) * lamp_shape(lamp, -l);
   }
-  return light * exposure();
+  }
+  return hazed(light, -v, distance(eye, in.world), daylit(around.near, n)) * exposure();
 }
 
 // The same person in the image of each mirror, still in linear light.

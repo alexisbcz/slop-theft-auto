@@ -1,0 +1,9 @@
+/// `show_clutter`: litter, weeds, bicycles, goods and birds in rows, then ten metres of street that somebody uses.
+Package {
+    name: "show_clutter"
+    src: "."
+    entry: "show_clutter.root"
+    deps: [Dep { name: "streets", caps: [] }, Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

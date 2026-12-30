@@ -10,7 +10,8 @@
     "far_shadow_map": 20, "mirror_map": 21, "surface_color": 22, "surface_detail": 23,
     "repeat_sampler": 15,
     "light_info": 25, "light_parts": 26, "light_map": 27, "light_sight": 28, "meter_map": 29, "glow": 30, "scene_ms": 31, "ao_raw_map": 32, "second_mirror_map": 33,
-    "look_color": 34, "look_normal": 35, "look_surface": 36
+    "look_color": 34, "look_normal": 35, "look_surface": 36,
+    "air_through_map": 37, "air_bounce_map": 38, "sky_map": 39, "day_map": 40, "grain_map": 41, "cloud_map": 42, "dome_map": 43
   },
   "samplers": {
     "shadow_sampler": { "filter": "linear", "compare": "less-equal" },
@@ -22,6 +23,13 @@
   "looks": { "vertices": "look_skin", "images": ["look_color", "look_normal", "look_surface"], "about": "engine/assets/private/looks.pack, which may be missing. Draws: looks is the solid part, looks_cut has holes." },
   "light": { "info": "light_info", "info_bytes": 6432, "parts": "light_parts", "sight": "light_sight", "about": "Built by ./stage with tools/light for demos that offer stage_light. Without it these are empty." },
   "textures": {
+    "air_through_map": { "size": [256, 32], "format": "rgba16float" },
+    "air_bounce_map": { "size": [16, 16], "format": "rgba16float" },
+    "sky_map": { "size": [192, 108], "format": "rgba16float" },
+    "day_map": { "size": [24, 16], "format": "rgba16float" },
+    "grain_map": { "size": [256, 256], "format": "rgba16float" },
+    "cloud_map": { "size": [768, 432], "format": "rgba16float" },
+    "dome_map": { "size": [128, 128], "format": "rgba16float" },
     "light_map": { "size": "light", "format": "rgba16float" },
     "meter_map": { "size": [1, 1], "format": "rgba16float" },
     "shadow_map": { "size": [2048, 2048], "format": "depth32float" },
@@ -48,12 +56,50 @@
   },
   "passes": [
     {
+      "name": "air_through",
+      "about": "This pass and the next three work out the open sky from the direction of the sun. Without an open sky they stay black.",
+      "color": { "texture": "air_through_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "atmosphere", "vertex": "vs_air", "fragment": "fs_through", "bind": ["globals"] }
+      ]
+    },
+    {
+      "name": "air_bounce",
+      "color": { "texture": "air_bounce_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "atmosphere", "vertex": "vs_air", "fragment": "fs_bounce", "bind": ["globals", "linear_sampler", "air_through_map"] }
+      ]
+    },
+    {
+      "name": "sky",
+      "color": { "texture": "sky_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "atmosphere", "vertex": "vs_air", "fragment": "fs_sky", "bind": ["globals", "linear_sampler", "air_through_map", "air_bounce_map"] }
+      ]
+    },
+    {
+      "name": "grain",
+      "about": "Chance values for the clouds.",
+      "color": { "texture": "grain_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "clouds", "vertex": "vs_clouds", "fragment": "fs_grain", "bind": [] }
+      ]
+    },
+    {
+      "name": "day",
+      "about": "Colours of sun and sky for everything they light.",
+      "color": { "texture": "day_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "atmosphere", "vertex": "vs_air", "fragment": "fs_day", "bind": ["globals", "linear_sampler", "air_through_map", "sky_map", "repeat_sampler", "grain_map"] }
+      ]
+    },
+    {
       "name": "light_mix",
       "about": "Adds up the light that was worked out beforehand, with the sun, sky and lamps of this moment.",
       "when": "lit",
       "color": { "texture": "light_map", "clear": [0, 0, 0, 0] },
       "draws": [
-        { "draw": "fullscreen", "shader": "light_mix", "vertex": "vs_mix", "fragment": "fs_mix", "bind": ["globals", "light_info", "light_parts"] }
+        { "draw": "fullscreen", "shader": "light_mix", "vertex": "vs_mix", "fragment": "fs_mix", "bind": ["globals", "light_info", "light_parts", "day_map"] }
       ]
     },
     {
@@ -62,7 +108,7 @@
       "when": "lit",
       "color": { "texture": "meter_map", "clear": [0, 0, 0, 0] },
       "draws": [
-        { "draw": "fullscreen", "shader": "light_meter", "vertex": "vs_meter", "fragment": "fs_meter", "bind": ["globals", "lamps", "light_info", "light_map", "light_sight", "linear_sampler"] }
+        { "draw": "fullscreen", "shader": "light_meter", "vertex": "vs_meter", "fragment": "fs_meter", "bind": ["globals", "lamps", "light_info", "light_map", "light_sight", "linear_sampler", "day_map"] }
       ]
     },
     {
@@ -111,20 +157,36 @@
       ]
     },
     {
+      "name": "clouds",
+      "about": "After the prepass, so that hidden sky costs nothing.",
+      "color": { "texture": "cloud_map", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "clouds", "vertex": "vs_clouds", "fragment": "fs_clouds", "bind": ["globals", "depth_map", "linear_sampler", "repeat_sampler", "air_through_map", "sky_map", "day_map", "grain_map"] }
+      ]
+    },
+    {
+      "name": "dome",
+      "about": "The whole sky with its clouds, for mirrors and glass.",
+      "color": { "texture": "dome_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "clouds", "vertex": "vs_clouds", "fragment": "fs_dome", "bind": ["globals", "linear_sampler", "repeat_sampler", "air_through_map", "sky_map", "day_map", "grain_map"] }
+      ]
+    },
+    {
       "name": "mirror",
       "about": "What the first flat mirror sees, in linear light. It is drawn mirror-wise, so back and front change places.",
       "mirror": 0,
       "color": { "texture": "mirror_ms", "clear": [0, 0, 0, 1], "resolve": "mirror_map" },
       "depth": { "texture": "mirror_depth", "clear": 0},
       "draws": [
-        { "draw": "fullscreen", "shader": "model", "vertex": "vs_mirror_sky", "fragment": "fs_sky_in_first", "depth": "always", "bind": ["globals", "meter_map"] },
+        { "draw": "fullscreen", "shader": "model", "vertex": "vs_mirror_sky", "fragment": "fs_sky_in_first", "depth": "always", "bind": ["globals", "meter_map", "linear_sampler", "sky_map", "day_map", "dome_map"] },
         { "draw": "solid_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_depth_in_first", "cull": "front", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
-        { "draw": "solid_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_model_in_first", "cull": "front", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "people", "shader": "people", "vertex": "vs_person_in_first", "fragment": "fs_person_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks", "shader": "people", "vertex": "vs_look_in_first", "fragment": "fs_look_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look_in_first", "fragment": "fs_look_cut_in_first", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "mirrors_in_first", "shader": "mirror", "vertex": "vs_mirror_in_first", "fragment": "fs_mirror_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "placements", "model", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "glass_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_glass_in_first", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] }
+        { "draw": "solid_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_model_in_first", "cull": "front", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person_in_first", "fragment": "fs_person_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] },
+        { "draw": "looks", "shader": "people", "vertex": "vs_look_in_first", "fragment": "fs_look_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look_in_first", "fragment": "fs_look_cut_in_first", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "mirrors_in_first", "shader": "mirror", "vertex": "vs_mirror_in_first", "fragment": "fs_mirror_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "placements", "model", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map"] },
+        { "draw": "glass_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_glass_in_first", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] }
       ]
     },
     {
@@ -134,14 +196,14 @@
       "color": { "texture": "mirror_ms", "clear": [0, 0, 0, 1], "resolve": "second_mirror_map" },
       "depth": { "texture": "mirror_depth", "clear": 0},
       "draws": [
-        { "draw": "fullscreen", "shader": "model", "vertex": "vs_mirror_sky", "fragment": "fs_sky_in_second", "depth": "always", "bind": ["globals", "meter_map"] },
+        { "draw": "fullscreen", "shader": "model", "vertex": "vs_mirror_sky", "fragment": "fs_sky_in_second", "depth": "always", "bind": ["globals", "meter_map", "linear_sampler", "sky_map", "day_map", "dome_map"] },
         { "draw": "solid_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_depth_in_second", "cull": "front", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
-        { "draw": "solid_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_model_in_second", "cull": "front", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "people", "shader": "people", "vertex": "vs_person_in_second", "fragment": "fs_person_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks", "shader": "people", "vertex": "vs_look_in_second", "fragment": "fs_look_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look_in_second", "fragment": "fs_look_cut_in_second", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "mirrors_in_second", "shader": "mirror", "vertex": "vs_mirror_in_second", "fragment": "fs_mirror_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "placements", "model", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "glass_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_glass_in_second", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] }
+        { "draw": "solid_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_model_in_second", "cull": "front", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person_in_second", "fragment": "fs_person_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] },
+        { "draw": "looks", "shader": "people", "vertex": "vs_look_in_second", "fragment": "fs_look_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look_in_second", "fragment": "fs_look_cut_in_second", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "mirrors_in_second", "shader": "mirror", "vertex": "vs_mirror_in_second", "fragment": "fs_mirror_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "placements", "model", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map"] },
+        { "draw": "glass_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_glass_in_second", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] }
       ]
     },
     {
@@ -151,15 +213,15 @@
       "color": { "texture": "studio_ms", "clear": [0, 0, 0, 1], "resolve": "image" },
       "depth": { "texture": "scene_depth", "clear": 0},
       "draws": [
-        { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map"] },
-        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "lamps", "shadow_map", "shadow_sampler", "ao_map"] },
-        { "draw": "people", "shader": "people", "vertex": "vs_person", "fragment": "fs_person", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks", "shader": "people", "vertex": "vs_look", "fragment": "fs_look", "cull": "back", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look", "fragment": "fs_look_cut", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map", "linear_sampler", "sky_map", "day_map", "cloud_map", "dome_map"] },
+        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "lamps", "shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "repeat_sampler", "sky_map", "day_map", "grain_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person", "fragment": "fs_person", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] },
+        { "draw": "looks", "shader": "people", "vertex": "vs_look", "fragment": "fs_look", "cull": "back", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look", "fragment": "fs_look_cut", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
         { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_depth", "cull": "back", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
-        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_model", "cull": "back", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "mirrors", "shader": "mirror", "vertex": "vs_mirror", "fragment": "fs_mirror", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "mirror_map", "second_mirror_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "glass", "shader": "model", "vertex": "vs_model", "fragment": "fs_glass", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_model", "cull": "back", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "mirrors", "shader": "mirror", "vertex": "vs_mirror", "fragment": "fs_mirror", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "mirror_map", "second_mirror_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map"] },
+        { "draw": "glass", "shader": "model", "vertex": "vs_model", "fragment": "fs_glass", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] },
         { "draw": "signs", "shader": "signs", "vertex": "vs_sign", "fragment": "fs_sign", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "signs", "font_map", "linear_sampler"] }
       ]
     },
@@ -170,15 +232,15 @@
       "color": { "texture": "scene_ms", "clear": [0, 0, 0, 1] },
       "depth": { "texture": "scene_depth", "clear": 0},
       "draws": [
-        { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map"] },
-        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "lamps", "shadow_map", "shadow_sampler", "ao_map"] },
-        { "draw": "people", "shader": "people", "vertex": "vs_person", "fragment": "fs_person", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks", "shader": "people", "vertex": "vs_look", "fragment": "fs_look", "cull": "back", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look", "fragment": "fs_look_cut", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map", "linear_sampler", "sky_map", "day_map", "cloud_map", "dome_map"] },
+        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "lamps", "shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "repeat_sampler", "sky_map", "day_map", "grain_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person", "fragment": "fs_person", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] },
+        { "draw": "looks", "shader": "people", "vertex": "vs_look", "fragment": "fs_look", "cull": "back", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "looks_cut", "shader": "people", "vertex": "vs_look", "fragment": "fs_look_cut", "cull": "none", "depth": "greater", "bind": ["globals", "bones", "look_skin", "look_color", "look_normal", "look_surface", "repeat_sampler", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
         { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_depth", "cull": "back", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
-        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_model", "cull": "back", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "mirrors", "shader": "mirror", "vertex": "vs_mirror", "fragment": "fs_mirror", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "mirror_map", "second_mirror_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
-        { "draw": "glass", "shader": "model", "vertex": "vs_model", "fragment": "fs_glass", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_model", "cull": "back", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "grain_map"] },
+        { "draw": "mirrors", "shader": "mirror", "vertex": "vs_mirror", "fragment": "fs_mirror", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "mirror_map", "second_mirror_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map"] },
+        { "draw": "glass", "shader": "model", "vertex": "vs_model", "fragment": "fs_glass", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map", "sky_map", "day_map", "dome_map", "repeat_sampler", "grain_map"] },
         { "draw": "signs", "shader": "signs", "vertex": "vs_sign", "fragment": "fs_sign", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "signs", "font_map", "linear_sampler"] }
       ]
     },

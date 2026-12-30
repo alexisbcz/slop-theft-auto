@@ -14,8 +14,6 @@ struct Around {
 
 const SIGHT_SIDE: f32 = 8.0;
 const SIGHT_TILE: u32 = 10u;
-const LAMP_SIDE: f32 = 126.0;
-const LAMP_TILE: u32 = 128u;
 const LIGHT_WIDTH: u32 = 2048u;
 
 fn fold(d: vec3f) -> vec2f {
@@ -102,6 +100,12 @@ fn arriving_one(t: vec4f, n: vec3f) -> f32 {
 
 fn arriving(a: Around, n: vec3f) -> vec3f { return vec3f(arriving_one(a.r, n), arriving_one(a.g, n), arriving_one(a.b, n)); }
 
+// How much of the open sky's light reaches a place: 1 outside, little in a room.
+fn daylit(near: Around, n: vec3f) -> f32 {
+  if near.known <= 0.0 { return 1.0; }
+  return mix(1.0, saturate(brightness(arriving(near, n)) / max(brightness(sky_around(n)), 1e-7)), near.known);
+}
+
 fn room_level(index: u32, level: u32, d: vec2f) -> vec3f {
   let row = LIGHT_WIDTH / 258u;
   let corner = vec2u(index % row * 258u, light_info.rooms_row + index / row * 130u);
@@ -146,9 +150,10 @@ fn lamp_reaches(lamp: Lamp, world: vec3f, normal: vec3f) -> f32 {
   let to = straight + normal * (0.02 + 0.04 * sideways);
   let far = length(to);
   let index = lamp.shadow - 1u;
-  let row = LIGHT_WIDTH / LAMP_TILE;
-  let corner = vec2i(vec2u(index % row * LAMP_TILE, light_info.lamps_row + index / row * LAMP_TILE));
-  let spot = fold(to) * LAMP_SIDE + 0.5;
+  let tile = light_info.lamp_side + 2u;
+  let row = LIGHT_WIDTH / tile;
+  let corner = vec2i(vec2u(index % row * tile, light_info.lamps_row + index / row * tile));
+  let spot = fold(to) * f32(light_info.lamp_side) + 0.5;
   let base = vec2i(floor(spot));
   let f = fract(spot);
   let limit = far * 0.985 - 0.015;
@@ -159,7 +164,7 @@ fn lamp_reaches(lamp: Lamp, world: vec3f, normal: vec3f) -> f32 {
   var light = 0.0;
   for (var i = 0; i < 4; i++) {
     let c = vec2i(i & 1, i >> 1u);
-    let at = vec2f(corner + clamp(base + c * 2, vec2i(1), vec2i(i32(LAMP_TILE) - 1)));
+    let at = vec2f(corner + clamp(base + c * 2, vec2i(1), vec2i(i32(tile) - 1)));
     let open = select(vec4f(0.0), vec4f(1.0), textureGather(0, light_sight, linear_sampler, at / size) > vec4f(limit));
     let x = wx[c.x * 2] * (open.x * wy[c.y * 2 + 1] + open.w * wy[c.y * 2]) + wx[c.x * 2 + 1] * (open.y * wy[c.y * 2 + 1] + open.z * wy[c.y * 2]);
     light += x;

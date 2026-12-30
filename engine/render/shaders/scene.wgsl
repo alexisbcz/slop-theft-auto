@@ -69,5 +69,6 @@ fn fs_backdrop(in: Sky) -> @location(0) vec4f {
   let v = vec3f(in.ndc / globals.lens.xy, -1.0);
   // The view matrix only turns directions, so its transpose turns them back.
   let world = normalize(v * mat3x3f(globals.view[0].xyz, globals.view[1].xyz, globals.view[2].xyz));
-  return display(background(world) * exposure(), in.clip.xy);
+  if globals.look.y < 0.5 { return display(background(world) * exposure(), in.clip.xy); }
+  return display(open_view(world, in.clip.xy * globals.viewport.zw) * exposure(), in.clip.xy);
 }

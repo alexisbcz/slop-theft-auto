@@ -63,6 +63,8 @@ pub struct Light {
     pub color: math.Vec3
     pub size: f32
     pub group: u64
+    /// Shape of its light, as in lamps.wgsl.
+    pub beam: u32
 }
 
 @derive(Copy)
@@ -203,8 +205,8 @@ pub fn World.read(mut r: Reader) -> World needs { std.tasks.Tasks } fails { std.
         let color = math.Vec3.new(r.number(), r.number(), r.number())
         let size = r.number()
         r.at += 4
-        w.lights.push(Light { position, reach, color, size, group: r.word().to_u64() })
-        r.at += 8
+        w.lights.push(Light { position, reach, color, size, group: r.word().to_u64(), beam: r.word() & 7 })
+        r.at += 4
     }
     for _ in 0..volume_count {
         let (low, high, wish) = (r.row(), r.row(), r.row())

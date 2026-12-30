@@ -141,7 +141,7 @@ Little endian, in this order:
 | Part | Size | Holds |
 | --- | --- | --- |
 | Header | 128 | `0x46415453`, version, shape count, glyph count, tick, total size, people count, sign count, placement count, eleven draw counts, lamp count, whether worked-out light is on, the rectangles of two mirrors on the screen, whether the sky is open, the developer view (0 for the normal picture) |
-| Globals | 656 | Matrices, eye, light, sky, fog. Same order as `Globals` in `common.wgsl` |
+| Globals | 656 | Matrices, eye, light, sky, fog, tick. Same order as `Globals` in `common.wgsl` |
 | Shapes | 64 each | Centre and radius, rotation, half size, colour and flags |
 | Glyphs | 48 each | Position and size, colour, character, two more numbers. The low ten bits say what it is: 0 a filled panel, 1 a line, 2 a triangle, from 32 a letter, from 128 a letter of the second typeface. The bits above, if any, are one more than the number of the panel that everything outside of is hidden. See `engine/stage/ink.blood` |
 | People | 32 each | Two colours. The fourth number of the first one is the look |
@@ -158,22 +158,26 @@ Text positions use a screen that is always 1080 units tall.
 
 ## The passes
 
-1. `light_mix`, `light_meter`: add up the light worked out beforehand and measure how bright it is here. Only for demos
+1. `air_through`, `air_bounce`, `sky`, `grain`, `day`: the open sky and the light it gives, from the direction of the sun, and
+   the plan of the clouds. Small, and black in demos without an open sky.
+2. `light_mix`, `light_meter`: add up the light worked out beforehand and measure how bright it is here. Only for demos
    that show it, see `docs/lighting.md`.
-2. `shadow`: depth from the sun. `far_shadow` does it again for models, coarser, over a whole building.
-3. `prepass`: depth and direction of what the camera sees.
-4. `ao`, `ao_blur`: soft darkening where surfaces meet.
-5. `mirror` and `second_mirror`: what the two most important flat mirrors see, only where they are on the screen. Skipped
+3. `shadow`: depth from the sun. `far_shadow` does it again for models, coarser, over a whole building.
+4. `prepass`: depth and direction of what the camera sees.
+5. `ao`, `ao_blur`: soft darkening where surfaces meet.
+6. `clouds`, `dome`: clouds, at less than half size for the camera and small and round for mirrors and glass. After the
+   prepass, so that sky behind walls costs nothing.
+7. `mirror` and `second_mirror`: what the two most important flat mirrors see, only where they are on the screen. Skipped
    when they are not in view. Like `scene`, they write the depth of all models first, so that hidden surfaces cost little.
-6. `studio` or `scene`: the lit picture, with 4 samples per pixel. A demo without an open sky gets `studio`, which writes
+8. `studio` or `scene`: the lit picture, with 4 samples per pixel. A demo without an open sky gets `studio`, which writes
    display colours at once. `scene` keeps linear light in 16-bit floats, with the camera's exposure already in it: these
    numbers could not hold a night without that.
-7. `glow_1` to `glow_7`, `rise_6` to `rise_1`, `tone`: under an open sky only. The picture is halved seven times and added
+9. `glow_1` to `glow_7`, `rise_6` to `rise_1`, `tone`: under an open sky only. The picture is halved seven times and added
    up again, which spreads a small share of all light as a lens does. There is no threshold: a lamp glows by how bright it is.
    `tone` puts each of the 4 samples through the film and only then averages them, so edges of lamps stay smooth.
-8. `view_overdraw`, `view_triangles`, `view_lamps`: pictures for developers, only when asked for. See `docs/performance.md`.
-9. `enlarge`: only when the scene is drawn smaller than the window. The Mac uses MetalFX in its place.
-10. `overlay`: text and panels, at full size.
+10. `view_overdraw`, `view_triangles`, `view_lamps`: pictures for developers, only when asked for. See `docs/performance.md`.
+11. `enlarge`: only when the scene is drawn smaller than the window. The Mac uses MetalFX in its place.
+12. `overlay`: text and panels, at full size.
 
 ## Changing the shared parts
 

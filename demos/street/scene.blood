@@ -4,12 +4,22 @@ namespace street
 pub struct Scene {
     pub model: stage.Model
     pub copies: Vec<stage.Placement>
-    /// What glows in the lanterns when they burn.
+    /// Lanterns. Apart, because their iron is too close to the light to throw a true shadow; `stage.Beam.Lantern` has it.
+    pub lanterns: Vec<stage.Placement>
+    /// What glows in them when they burn.
     pub burning: Vec<stage.Placement>
+    /// The other bank and the river, too far away to matter to the light here.
+    pub distance: Vec<stage.Placement>
     /// Rooms behind the windows, by day and at night.
     pub day: Vec<stage.Placement>
     pub night: Vec<stage.Placement>
+    /// Lamps of the other bank.
+    pub far_lamps: Vec<stage.Lamp>
+    /// Lamps and probes for the light that is worked out beforehand.
+    pub lighting: stage.Lighting
     plan: streets.Plan
+    grove: streets.Grove
+    stands: Vec<streets.TreeStand>
     signals: streets.Signals
 }
 
@@ -22,7 +32,8 @@ pub fn Scene.put(mut s: Scene, mesh: stage.Mesh, r: f32, g: f32, b: f32) {
 pub fn Scene.new() -> Scene {
     let model = stage.Model.new()
     let signals = streets.Signals.new(mut model)
-    let s = Scene { model, copies: [], burning: [], day: [], night: [], plan: streets.Plan.two_streets(streets.Junction {}), signals }
+    let grove = streets.Grove.new(mut model, .Plane, .Summer)
+    let s = Scene { model, copies: [], lanterns: [], burning: [], distance: [], day: [], night: [], far_lamps: [], lighting: stage.Lighting.new(), plan: streets.Plan.two_streets(streets.Junction {}), grove, stands: [], signals }
     let p = quay()
 
     let land = streets.Land.new(building.v2(WEST, -24.0), building.v2(EAST, FAR), 0.25) { x, z => road_height(x, z) }
@@ -67,13 +78,17 @@ pub fn Scene.new() -> Scene {
         building.v3(x, near_walk(x, z) + 0.004, z)
     }
     s.put(studs.mesh, 0.50, 0.50, 0.47)
-    s.litter(land)
     s.plates()
     s.signs()
     s.furniture()
+    s.plant()
+    s.leave_things()
+    s.gather()
+    s.lamps()
     s.walls()
     // Last, because the pavement is dirty round everything that stands on it.
     s.pavements()
+    s.light_up()
     s
 }
 
@@ -117,7 +132,7 @@ pub fn Scene.plates(mut s: Scene) {
 }
 
 /// Puts an object of several colours at one place, turned about the upright.
-priv fn Scene.hang(mut s: Scene, pieces: [streets.Piece], at: math.Vec3, yaw: f32) {
+pub fn Scene.hang(mut s: Scene, pieces: [streets.Piece], at: math.Vec3, yaw: f32) {
     for p in pieces {
         if p.mesh.indices.is_empty() { continue }
         s.copies.push(stage.Placement { part: s.model.add(p.mesh, p.layer), position: at, rotation: math.Quat.from_rotation_y(yaw), tint: p.tint })
@@ -135,17 +150,92 @@ priv fn Scene.row(mut s: Scene, pieces: [streets.Piece], places: [math.Vec3], ya
     }
 }
 
-/// The middle of each lantern that burns at night.
-pub fn Scene.street_lamps(s: Scene) -> Vec<math.Vec3> {
-    let all: Vec<math.Vec3> = []
-    for x in LANTERNS { all.push(building.v3(x, far_walk(x, 17.45) + 4.12, 17.45)) }
-    all
+/// Lamps of one group are switched together.
+const POSTS: u32 = 0
+const BRACKETS: u32 = 1
+const SHOPS: u32 = 2
+
+/// Light that leaves an old lantern with a modern lamp on a quay. The city's register has 1400 to 4400 lumens, 2700 K
+/// and one lamp every 12 to 18 m for them.
+pub const POST_LUMENS: f32 = 4380.0
+/// Building line of the other bank.
+const BANK: f32 = 110.0
+const POST_KELVIN: f32 = 2700.0
+/// Along the river, and along the houses in between. The mouth of the side street and the drive stay free.
+const RIVER_LAMPS: [f32; 7] = [-57.0, -40.0, -23.0, -6.5, 11.6, 29.0, 46.0]
+const HOUSE_LAMPS: [f32; 6] = [-48.0, -31.5, 5.1, 16.4, 37.5, 54.0]
+
+/// Lanterns on brackets in the narrow side street: 2500 lumens, 2200 K, one every 12 to 14 m.
+pub const BRACKET_LUMENS: f32 = 2500.0
+const BRACKET_KELVIN: f32 = 2200.0
+const BRACKET_FOOT: f32 = 4.0
+
+/// Old lanterns on posts on both pavements of the quay, and on brackets on the houses of the side street.
+priv fn Scene.lamps(mut s: Scene) {
+    let warm = building.warm_white(POST_KELVIN)
+    let feet: Vec<math.Vec3> = []
+    for x in RIVER_LAMPS { feet.push(building.v3(x, far_walk(x, 17.45), 17.45)) }
+    for x in HOUSE_LAMPS { feet.push(building.v3(x, near_walk(x, 4.2), 4.2)) }
+    // One on each corner of the side street, where people cross.
+    for x in [-4.1f32, -21.4] { feet.push(building.v3(x, near_walk(-4.1, 3.1), 3.1)) }
+    let post = streets.old_street_lamp(4)
+    let fire = streets.old_street_lamp_burning(POST_LUMENS, warm)
+    for (pieces, burns) in [(post, false), (fire.clone(), true)] {
+        for p in pieces {
+            if p.mesh.indices.is_empty() { continue }
+            let part = s.model.add(p.mesh, p.layer)
+            for at in feet { s.lantern(stage.Placement { part, position: at, tint: p.tint }, burns) }
+        }
+    }
+    let light = stage.Beam.Lantern.lumens(POST_LUMENS, warm)
+    for at in feet { s.lighting.lamps.push(stage.Lamp { position: at.add(building.v3(0.0, 4.12, 0.0)), reach: 26.0, color: light, size: 0.05, beam: .Lantern, group: POSTS }) }
+
+    let amber = building.warm_white(BRACKET_KELVIN)
+    // The other bank has the same lamps. From here their posts are a line.
+    let post_far = building.Maker.new(streets.STEEL)
+    post_far.block(building.v3(-0.06, 0.0, -0.06), building.v3(0.06, 3.9, 0.06), 0.0)
+    post_far.block(building.v3(-0.24, 4.22, -0.24), building.v3(0.24, 4.5, 0.24), 0.0)
+    let line = s.model.add(post_far.mesh, .Solid)
+    let flames = [(s.model.add(p.mesh, p.layer), p.tint) for p in fire]
+    for i in 0..13u64 {
+        let at = building.v3(i.to_f32() * 17.0 - 118.0 + streets.jitter(77, i.to_u32(), 1.5), 0.0, BANK - 5.0)
+        s.distance.push(stage.Placement { part: line, position: at, tint: stage.Color { r: 0.02, g: 0.02, b: 0.02 } })
+        for p in flames { s.burning.push(stage.Placement { part: p.0, position: at, tint: p.1 }) }
+        s.far_lamps.push(stage.Lamp { position: at.add(building.v3(0.0, 4.12, 0.0)), reach: 24.0, color: light, size: 0.05, beam: .Lantern })
+    }
+
+    let glow = stage.Beam.Lantern.lumens(BRACKET_LUMENS, amber)
+    let seed: u32 = 1
+    for (x, z, yaw) in [(HOUSES, -5.4f32, -1.5707964f32), (HOUSES, -18.6, -1.5707964), (SIDE + SIDE_FAR - HOUSES, -12.0, 1.5707964)] {
+        let at = building.v3(x, BRACKET_FOOT, z)
+        let turn = math.Quat.from_rotation_y(yaw)
+        for (pieces, burns) in [(streets.wall_lantern(seed), false), (streets.wall_lantern_burning(BRACKET_LUMENS, amber), true)] {
+            for p in pieces {
+                if p.mesh.indices.is_empty() { continue }
+                s.lantern(stage.Placement { part: s.model.add(p.mesh, p.layer), position: at, rotation: turn, tint: p.tint }, burns)
+            }
+        }
+        s.lighting.lamps.push(stage.Lamp { position: at.add(turn.mul_vec3(streets.WALL_LANTERN_LIGHT)), reach: 24.0, color: glow, size: 0.05, beam: .Lantern, group: BRACKETS })
+        seed += 1
+    }
 }
 
-/// Light that leaves an old lantern with a modern lamp, and its colour at 2700 K.
-pub const LANTERN_LUMENS: f32 = 2400.0
-pub const LANTERN_COLOR: stage.Color = stage.Color { r: 1.93, g: 0.81, b: 0.19 }
-const LANTERNS: [f32; 3] = [-22.0, 11.6, 33.0]
+priv fn Scene.lantern(mut s: Scene, c: stage.Placement, burns: bool) { if burns { s.burning.push(c) } else { s.lanterns.push(c) } }
+
+/// Everything the light tool needs. Only blue hour and night use it, so there are no suns.
+priv fn Scene.light_up(mut s: Scene) {
+    let l = s.lighting.clone()
+    l.skyline = 0.1
+    for c in s.copies { l.copies.push(c) }
+    // With their walls, the shops light only what their windows let out.
+    for c in s.night { l.copies.push(c) }
+    l.probes = [
+        stage.ProbeBox { low: building.v3(-20.9, 0.3, -23.0), high: building.v3(-4.6, 21.0, 0.2), step: building.v3(1.9, 2.0, 1.9) },
+        stage.ProbeBox { low: building.v3(-36.0, 0.25, 0.6), high: building.v3(38.0, 21.0, 19.4), step: building.v3(2.2, 2.0, 2.1) },
+        stage.ProbeBox { low: building.v3(-58.5, 0.4, 0.7), high: building.v3(58.5, 24.0, 19.2), step: building.v3(4.0, 3.4, 3.1) },
+    ]
+    s.lighting = move l
+}
 
 pub fn Scene.furniture(mut s: Scene) {
     let quarter: f32 = 1.5707964
@@ -162,14 +252,7 @@ pub fn Scene.furniture(mut s: Scene) {
     let white: Vec<math.Vec3> = []
     for z in [15.35f32, 16.15] { white.push(building.v3(9.7, road_height(9.7, z), z)) }
     s.row(streets.island_post(2), white, 0.0)
-    let feet: Vec<math.Vec3> = []
-    for x in LANTERNS { feet.push(building.v3(x, far_walk(x, 17.45), 17.45)) }
-    s.row(streets.old_street_lamp(4), feet, 0.0)
-    for p in streets.old_street_lamp_burning(LANTERN_LUMENS, LANTERN_COLOR) {
-        let part = s.model.add(p.mesh, p.layer)
-        for at in feet { s.burning.push(stage.Placement { part, position: at, tint: p.tint }) }
-    }
-    s.row(streets.ring_bin(.Half, true, 7), [building.v3(5.6, near_walk(5.6, 4.2), 4.2)], 0.0)
+    s.row(streets.ring_bin(.Half, true, 7), [building.v3(5.75, near_walk(5.75, 4.2), 4.2)], 0.0)
     s.row(streets.double_bench(3), [building.v3(16.0, far_walk(16.0, 18.3), 18.3)], 0.0)
     let boxes: Vec<math.Vec3> = []
     for i in 0..4u64 { boxes.push(building.v3(19.5 + i.to_f32() * 2.1, 0.918, FAR_WALL + 0.22)) }
@@ -187,30 +270,6 @@ pub fn Scene.signs(mut s: Scene) {
     s.hang(streets.no_entry_sign(12), building.v3(-8.35, near_walk(-8.35, -1.2), -1.2), 0.0)
     // Seen from behind here: it speaks to drivers who come down the side street.
     s.hang(streets.two_way_cycling_sign(17), building.v3(-8.35, near_walk(-8.35, -14.0), -14.0), 2.0 * quarter)
-}
-
-/// Leaves lie anywhere, but wind and water sweep most of them into the gutter.
-pub fn Scene.litter(mut s: Scene, land: streets.Land) {
-    let shades = [(0.30f32, 0.185f32, 0.045f32), (0.15, 0.085, 0.035), (0.21, 0.18, 0.055)]
-    let seed: u32 = 90
-    for (r, g, b) in shades {
-        let m = building.Maker.new(streets.STEEL)
-        streets.leaves(mut m, 90, seed) { a, b =>
-            let x = -4.0 + a * 50.0
-            let z = NEAR + 0.03 + b * b * b * 0.5
-            building.v3(x, land.height(x, z), z)
-        }
-        streets.leaves(mut m, 26, seed + 1) { a, b =>
-            let (x, z) = (-4.0 + a * 40.0, NEAR + b * 11.0)
-            building.v3(x, land.height(x, z), z)
-        }
-        streets.leaves(mut m, 40, seed + 2) { a, b =>
-            let (x, z) = (-4.0 + a * 40.0, 0.1 + b * 4.3)
-            building.v3(x, near_walk(x, z) + 0.002, z)
-        }
-        s.put(m.mesh, r, g, b)
-        seed += 10
-    }
 }
 
 /// The far corner is the near one seen in a mirror that stands in the middle of the side street.
@@ -238,7 +297,7 @@ pub fn Scene.pavements(mut s: Scene) {
         far_walk(x, z) + streets.bumps(x, z, 13) * 0.002
     }
     let far_piece = both.piece
-    far.draw(mut both) { x, z => 0.4 + streets.bumps(x * 0.4, z * 0.4, 16) * 0.15 }
+    far.lay(mut both, building.rectangle(building.v2(WEST, FAR + k), building.v2(EAST, FAR_WALL + 0.3)), tree_holes(), 0.0) { x, z => 0.4 + streets.bumps(x * 0.4, z * 0.4, 16) * 0.15 }
     streets.mark(mut both.mesh) { x, z => on_walk(x, z) }
     s.stains(mut both, near, near_piece, far, far_piece)
     s.put(both.mesh, 1.02, 1.0, 0.96)
@@ -267,7 +326,9 @@ pub fn Scene.pavements(mut s: Scene) {
 /// for every picture.
 priv fn Scene.stains(s: Scene, mut both: building.Maker, near: streets.Land, near_piece: u32, far: streets.Land, far_piece: u32) {
     let feet: Vec<(math.Vec2, f32)> = [(building.v2(0.55, 4.18), 0.09), (building.v2(0.55, 17.42), 0.09), (building.v2(-4.5, 17.4), 0.07)]
-    for c in s.copies {
+    let all = s.copies.clone()
+    for c in s.lanterns { all.push(c) }
+    for c in all {
         if c.position == math.Vec3.ZERO { continue }
         let part = s.model.parts[c.part.index.to_u64()]
         let (at, r) = (building.v2(c.position.x, c.position.z), std.f32.max(part.half.x, part.half.z))
@@ -390,24 +451,32 @@ pub fn Scene.walls(mut s: Scene) {
     lots.push(building.HouseLot { at: building.Frame { origin: building.v3(WEST, 0.0, FAR_WALL + 0.4), x: math.Vec3.NEG_Z, z: math.Vec3.X }, kind: .Rich, seed: 65 })
     lots.push(building.HouseLot { at: building.Frame { origin: building.v3(EAST, 0.0, FAR_WALL + 0.4 - rich), x: math.Vec3.Z, z: math.Vec3.NEG_X }, kind: .Rich, seed: 67 })
     // The other bank.
-    let bank: f32 = 110.0
+    let beyond: Vec<building.HouseLot> = []
     x = 100.0
     for i in 0..22u32 {
         let kind: building.HouseKind = if i % 3 == 1 { .Rich } else { .Plain }
-        lots.push(building.HouseLot { at: building.Frame { origin: building.v3(x, 0.0, bank), x: math.Vec3.NEG_X, z: math.Vec3.NEG_Z }, kind, distant: true, seed: 70 + i * 3 })
+        beyond.push(building.HouseLot { at: building.Frame { origin: building.v3(x, 0.0, BANK), x: math.Vec3.NEG_X, z: math.Vec3.NEG_Z }, kind, distant: true, seed: 70 + i * 3 })
         x -= kind.size().0
     }
     let river = building.Maker.new(streets.ENAMEL)
-    river.block(building.v3(-220.0, -6.5, FAR_WALL + 0.4), building.v3(150.0, -6.0, bank - 8.0), 0.0)
+    river.block(building.v3(-220.0, -6.5, FAR_WALL + 0.4), building.v3(150.0, -6.0, BANK - 8.0), 0.0)
     s.put(river.mesh, 0.030, 0.038, 0.026)
     let quays = building.Maker.new(building.STONE)
-    quays.block(building.v3(-220.0, -7.0, bank - 8.0), building.v3(150.0, 0.9, bank - 7.5), 0.0)
-    quays.block(building.v3(-220.0, -1.0, bank - 7.6), building.v3(150.0, 0.0, bank + 1.0), 0.0)
+    quays.block(building.v3(-220.0, -7.0, BANK - 8.0), building.v3(150.0, 0.9, BANK - 7.5), 0.0)
+    quays.block(building.v3(-220.0, -1.0, BANK - 7.6), building.v3(150.0, 0.0, BANK + 1.0), 0.0)
     s.put(quays.mesh, 0.9, 0.9, 0.9)
+    // The road falls away under the house at the end of the side street. A footing hides the sky below it.
+    let footing = building.Maker.new(building.STONE)
+    footing.block(building.v3(HOUSES - 1.0, -0.8, -24.2), building.v3(across + 1.0, 0.02, -23.75), 0.0)
+    s.put(footing.mesh, 0.5, 0.5, 0.5)
     let row = building.house_row(mut s.model, lots)
     for c in row.copies { s.copies.push(c) }
     for c in row.day { s.day.push(c) }
     for c in row.night { s.night.push(c) }
+    for l in row.shops { s.lighting.lamps.push(stage.Lamp { group: SHOPS, ..l }) }
+    let far_row = building.house_row(mut s.model, beyond)
+    for c in far_row.copies { s.distance.push(c) }
+    for c in far_row.night { s.burning.push(c) }
 
     let wall = building.Maker.new(building.STONE)
     for course in 0..3u64 {

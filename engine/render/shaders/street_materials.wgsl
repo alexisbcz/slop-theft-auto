@@ -12,6 +12,12 @@ const LENS: u32 = 38u;
 const DIRT: u32 = 39u;
 const SETT: u32 = 40u;
 const ENAMEL: u32 = 41u;
+const BARK: u32 = 42u;
+const LEAF: u32 = 43u;
+
+// A copy's number on trees: 16 bits of luck, 6 of season, 8 of depth in the crown, 2 of kind (plane, lime, pagoda tree).
+fn tree_turned(number: u32) -> f32 { return f32((number >> 16u) & 63u) / 63.0; }
+fn tree_depth(number: u32) -> f32 { return f32((number >> 22u) & 255u) / 255.0; }
 
 // How much rain lies on the street: 0 dry, 0.3 damp and drying, 1 pouring. A real setting would replace this constant.
 const WET: f32 = 0.0;
@@ -331,6 +337,8 @@ fn street_material(row: u32) -> Material {
     case 39u: { return Material(vec3f(1.00, 1.00, 1.00), 0.0, vec2f(0.0, 1.0), vec2f(0.5), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }  // dirt
     case 40u: { return Material(vec3f(0.90, 0.90, 0.90), 0.0, vec2f(0.0, 1.0), vec2f(0.5), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }  // granite setts
     case 41u: { return Material(vec3f(1.00, 1.00, 1.00), 0.0, vec2f(0.0, 1.0), vec2f(0.5), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }  // enamel
+    case 42u: { return Material(vec3f(1.00, 1.00, 1.00), 0.0, vec2f(0.0, 1.0), vec2f(0.5), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }  // bark
+    case 43u: { return Material(vec3f(1.00, 1.00, 1.00), 0.0, vec2f(0.0, 1.0), vec2f(0.5), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }  // leaves
     default: { return Material(vec3f(1.0, 0.0, 1.0), 0.0, vec2f(0.0, 1.0), vec2f(0.5), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }  // a row nobody wrote
   }
 }
@@ -524,6 +532,158 @@ fn weather_beaten(plain: Surface, tint: vec3f, p: vec3f, uv: vec2f, size: f32, a
 }
 
 // The rows above hold averages. Here they are painted in full, starting from the copy's own colour.
+// Three layers of plane bark that flake off one after another. x: how much of the old one is left, y: of the middle one,
+// z: height.
+fn plates(p: vec3f, girth: f32, size: f32) -> vec3f {
+  // Flakes have ragged round edges, and are a little taller than wide.
+  let q = p * vec3f(1.0, 0.62, 1.0);
+  let bend = vec3f(noise3(q * 21.0), noise3(q * 21.0 + 9.0), noise3(q * 21.0 + 23.0)) - 0.5;
+  let w = q + bend * 0.045;
+  let fine = (noise3(w * 62.0) - 0.5) * 0.16 * (1.0 - smoothstep(0.006, 0.02, size));
+  let a = noise3(w * 13.0 + 3.0) * 0.6 + noise3(w * 29.0 + 11.0) * 0.4 + fine;
+  let b = noise3(w * 10.0 + 41.0) * 0.55 + noise3(w * 24.0 + 57.0) * 0.45 + fine;
+  let soft = 0.012 + size * 2.2;
+  // Old trunks keep their bark, limbs shed nearly all of it.
+  let old = smoothstep(-soft, soft, a - mix(0.80, 0.485, smoothstep(0.35, 0.95, girth)));
+  let middle = max(old, smoothstep(-soft, soft, b - mix(0.66, 0.49, smoothstep(0.30, 0.95, girth))));
+  return vec3f(old, middle, old * 0.6 + middle * 0.4);
+}
+
+// Long ridges that part and meet, for limes and pagoda trees. 1 on a ridge, 0 in a furrow.
+fn furrows(p: vec3f, scale: f32) -> f32 {
+  let bend = vec3f(noise3(p * vec3f(9.0, 4.0, 9.0)), 0.0, noise3(p * vec3f(9.0, 4.0, 9.0) + 19.0)) - 0.5;
+  let q = (p + bend * 0.030) * vec3f(scale, scale * 0.085, scale);
+  let deep = smoothstep(0.02, 0.24, abs(noise3(q) - 0.5));
+  let small = smoothstep(0.0, 0.22, abs(noise3(q * vec3f(2.1, 2.6, 2.1) + 7.0) - 0.5));
+  return deep * (0.62 + 0.38 * small);
+}
+
+fn bark(in: Out, plain: Surface, size: f32) -> Surface {
+  let number = placements[in.copy].seed;
+  let tint = placements[in.copy].tint;
+  let girth = in.open;
+  var s = plain;
+  s.rough = 0.86;
+  // The crown shades its own wood from the sky.
+  let shade = tree_depth(number) * 0.7;
+  let wide = cloudy(in.world * 1.7);
+  if girth < 0.06 {
+    // Bare old wood in a cut: grey, cracked, darker in the middle.
+    s.color = tint * vec3f(0.62, 0.56, 0.50) * (0.55 + 0.9 * noise3(in.world * vec3f(60.0, 60.0, 60.0)));
+    s.hollow = 0.6;
+    return s;
+  }
+  let p = in.world + f32(number & 255u);
+  let normal = normalize(in.normal);
+  let across = normalize(cross(vec3f(0.02, 1.0, 0.03), normal));
+  let along = cross(normal, across);
+  let step = max(0.0022, size * 0.8);
+  let near = 1.0 - smoothstep(0.004, 0.016, size);
+  if number >> 30u == 0u {
+    let k = plates(p, girth, size);
+    // Twigs are brown, limbs pale, trunks a jigsaw of all ages of bark.
+    let grain = noise3(p * vec3f(170.0, 95.0, 170.0)) * near + 0.5 * (1.0 - near);
+    // Old plates are cracked and pocked.
+    let pock = smoothstep(0.66, 0.76, noise3(p * vec3f(88.0, 60.0, 88.0) + 31.0)) * k.x * near;
+    let line = noise3(p * vec3f(24.0, 17.0, 24.0) + 13.0) + 0.35 * noise3(p * vec3f(70.0, 50.0, 70.0));
+    let crack = (1.0 - smoothstep(0.004, 0.016 + size * 4.0, abs(line - 0.70))) * k.x * near * smoothstep(0.42, 0.62, noise3(p * 7.0 + 3.0));
+    let fresh = mix(vec3f(0.47, 0.44, 0.33), vec3f(0.40, 0.385, 0.325), smoothstep(0.35, 0.7, wide)) / vec3f(0.235, 0.205, 0.155);
+    let olive = vec3f(0.235, 0.226, 0.165) / vec3f(0.235, 0.205, 0.155);
+    let brown = mix(vec3f(0.155, 0.128, 0.095), vec3f(0.190, 0.172, 0.138), noise3(p * 9.0)) / vec3f(0.235, 0.205, 0.155);
+    var c = mix(mix(fresh, olive, k.y), brown, k.x);
+    // The newest wounds are ochre for a summer.
+    let ochre = smoothstep(0.66, 0.72, noise3(p * vec3f(5.0, 3.4, 5.0) + 77.0)) * (1.0 - k.y);
+    c = mix(c, vec3f(2.05, 1.72, 1.05), ochre * 0.55);
+    let young = 1.0 - smoothstep(0.24, 0.46, girth);
+    c = mix(c, vec3f(0.62, 0.56, 0.48), young);
+    // Rain and soot run down the trunk; the foot stays damp and dark, with a breath of green.
+    let foot = exp(-max(in.world.y, 0.0) * 2.2) * smoothstep(0.7, 0.95, girth);
+    let streak = smoothstep(0.50, 0.78, noise3(p * vec3f(7.0, 0.7, 7.0) + 5.0)) * smoothstep(0.5, 0.9, girth);
+    c *= (0.86 + 0.28 * wide) * (0.84 + 0.32 * grain) * (1.0 - streak * 0.36) * mix(vec3f(1.0), vec3f(0.46, 0.47, 0.42), foot);
+    c *= (1.0 - 0.40 * pock) * (1.0 - 0.55 * crack);
+    s.color = tint * c;
+    if near > 0.0 {
+      let e = vec2f(plates(p + across * step, girth, size).z, plates(p + along * step, girth, size).z) - k.z;
+      // The old plates stand one to two millimetres proud, and the light catches their edges.
+      s.normal = normalize(normal - (across * e.x + along * e.y) * (0.0016 / step) * near * (1.0 - young));
+      let edge = saturate(length(e) * 1.4) * (1.0 - young);
+      s.color *= 1.0 - edge * 0.42 * near;
+      s.hollow = edge * 0.3;
+    }
+  } else {
+    let scale = select(58.0, 38.0, number >> 30u == 2u);
+    let thick = smoothstep(0.34, 0.85, girth);
+    let r = furrows(p, scale);
+    s.color = tint * mix(1.0, 0.38 + 0.98 * r, thick) * (0.80 + 0.40 * wide) * (0.85 + 0.30 * mix(0.5, noise3(p * vec3f(150.0, 60.0, 150.0)), near));
+    if near > 0.0 {
+      let e = vec2f(furrows(p + across * step, scale), furrows(p + along * step, scale)) - r;
+      s.normal = normalize(normal - (across * e.x + along * e.y) * (0.0045 / step) * near * thick);
+    }
+    s.hollow = (1.0 - r) * 0.8 * thick;
+  }
+  s.hollow = 1.0 - (1.0 - s.hollow * 0.6) * (1.0 - shade);
+  s.hollow /= 0.6;
+  return s;
+}
+
+// How far a point of a leaf is from its veins. They run from the stalk into the lobes, or from the middle to the rim.
+fn veins(uv: vec2f, kind: u32, size: f32) -> f32 {
+  let side = vec2f(abs(uv.x), uv.y);
+  var d = side.x;
+  if kind == 0u {
+    let lobe = normalize(vec2f(0.60, 0.52));
+    d = min(d, abs(side.x * lobe.y - side.y * lobe.x) + step(dot(side, lobe), 0.0));
+    let rib = abs(fract((side.y - side.x * 0.75) * 7.0) - 0.5) / 7.0;
+    d = min(d, rib + 0.010);
+  } else {
+    d = min(d, abs(fract((side.y - side.x * 0.8) * 8.0) - 0.5) / 8.0 + 0.009);
+  }
+  return 1.0 - smoothstep(0.006, 0.016 + size * 6.0, d);
+}
+
+fn leaf(in: Out, plain: Surface, size: f32) -> Surface {
+  let copy = placements[in.copy];
+  let kind = copy.seed >> 30u;
+  let season = tree_turned(copy.seed);
+  let luck = hash(in.piece * 7919u + copy.seed * 104729u + 17u);
+  // Seen from afar, one triangle stands for several leaves, which differ less.
+  let many = select(1.0, mix(0.45, 0.85, step(0.01, season)), abs(abs(in.open - 0.5) - 0.25) < 0.1);
+  let one = 0.5 + (unit(luck) - 0.5) * many;
+  let two = 0.5 + (unit(hash(luck + 1u)) - 0.5) * many;
+  let three = unit(hash(luck + 2u));
+  var s = plain;
+  // Seen from below a leaf is paler, greyer and matt.
+  let under = 1.0 - step(0.5, in.open);
+  let vein = veins(in.uv, kind, size) * (1.0 - smoothstep(0.004, 0.014, size));
+  var c = copy.tint * (0.78 + 0.44 * one) * mix(vec3f(0.92, 0.97, 1.10), vec3f(1.14, 1.04, 0.80), two);
+  if season > 0.0 {
+    // Every leaf is somewhere between green, yellow and brown, and turns from its rim inwards.
+    let rim = smoothstep(0.15, 0.62, length(in.uv - vec2f(0.0, 0.42)));
+    let age = season + (one - 0.5) * 0.95 + (rim - 0.45) * 0.30 + (noise3(vec3f(in.uv * 9.0, three * 40.0)) - 0.5) * 0.25 - vein * 0.10;
+    let green = vec3f(0.36, 0.86, 0.80);
+    let gold = mix(vec3f(1.45, 1.42, 0.90), vec3f(1.42, 1.08, 0.80), three);
+    let brown = mix(vec3f(0.86, 0.47, 0.60), vec3f(0.46, 0.32, 0.60), two);
+    c = copy.tint * (0.85 + 0.30 * two) * mix(mix(green, gold, smoothstep(0.18, 0.46, age)), brown, smoothstep(0.56, 0.86, age));
+  }
+  c = mix(c, c * 1.35 + 0.012, vein * 0.45);
+  // Deep in the crown the light has already been through other leaves.
+  let depth = tree_depth(copy.seed);
+  c *= mix(vec3f(1.0), vec3f(0.50, 0.56, 0.42), depth);
+  s.color = mix(c, mix(c, vec3f(brightness(c)), 0.28) * 1.55, under * (1.0 - season * 0.5));
+  s.rough = mix(0.46 + 0.2 * three, 0.85, under) + season * 0.2;
+  s.hollow = depth * 1.05;
+  return s;
+}
+
+// Light that has gone through a leaf: more yellow than what it sends back, and darker along the veins. `behind` is what
+// falls on its other side.
+fn leaf_through(in: Out, s: Surface, behind: vec3f) -> vec3f {
+  let season = tree_turned(placements[in.copy].seed);
+  let vein = veins(in.uv, placements[in.copy].seed >> 30u, 0.0);
+  let under = 1.0 - step(0.5, in.open);
+  return s.color * mix(1.0, 0.72, under) * mix(vec3f(1.55, 1.65, 0.48), vec3f(1.45, 1.20, 0.35), season) * (1.0 - 0.35 * vein) * behind;
+}
+
 fn street_surface(in: Out, plain: Surface, dx: vec3f, dy: vec3f) -> Surface {
   let copy = placements[in.copy];
   let tint = copy.tint * in.shade;
@@ -617,6 +777,8 @@ fn street_surface(in: Out, plain: Surface, dx: vec3f, dy: vec3f) -> Surface {
       s.rough = 0.97;
       soil.pores = 0.9;
     }
+    case BARK: { s = bark(in, s, size); }
+    case LEAF: { s = leaf(in, s, size); }
     default: { s.rough = 0.13; }                     // enamel, and the paint of cars
   }
   if in.paint != LENS { s = rained(s, normal, soil); }

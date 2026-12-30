@@ -1,0 +1,39 @@
+namespace stage
+
+test "the list names every lamp that reaches a point" {
+    let lamps = [Lamp { position: math.Vec3.new((i * 37 % 200).to_f32() - 100.0, 4.0, (i * 53 % 170).to_f32() - 85.0), reach: 5.0 + (i % 7).to_f32() * 4.0, color: Color { r: 1.0, g: 1.0, b: 1.0 } } for i in 0..70u64]
+    let eye = math.Vec3.new(13.0, 1.6, -7.5)
+    let list = lamp_list(lamps, eye)
+    let words: u64 = 3
+    let named: u64 = 0
+    for p in 0..900u64 {
+        let (x, z) = ((p % 30).to_f32() * 8.3 - 120.0, (p / 30).to_f32() * 8.1 - 118.0)
+        let column = std.f32.clamp(std.f32.floor((x - list_start(eye.x)) / LIST_SQUARE), 0.0, 31.0).to_u64()
+        let row = std.f32.clamp(std.f32.floor((z - list_start(eye.z)) / LIST_SQUARE), 0.0, 31.0).to_u64()
+        for i in 0..lamps.len() {
+            let bit = list[(row * LIST_SIDE + column) * words + i / 32] >> (i % 32).to_u32() & 1
+            named += bit.to_u64()
+            let (dx, dz) = (lamps[i].position.x - x, lamps[i].position.z - z)
+            if dx * dx + dz * dz < lamps[i].reach * lamps[i].reach { assert bit == 1 }
+        }
+    }
+    // A tenth of all pairs at most, or it would save nothing.
+    assert named * 10 < 900 * 70
+}
+
+test "a street lamp sends most light out sideways and none up" {
+    let best: f32 = 0.0
+    let angle: f32 = 0.0
+    for i in 0..180u64 {
+        let share = Beam.Street.share(std.f32.cos(i.to_f32() * 0.017453292))
+        if share > best { best = share; angle = i.to_f32() }
+        if i > 80 { assert share == 0.0 }
+    }
+    assert angle > 60.0 && angle < 68.0
+    // 4900 lumens 7 metres up: 11 lux at the foot, 7 as far out as it is high, 3 twice as far.
+    let peak = Beam.Street.lumens(4900.0, Color { r: 1.0, g: 1.0, b: 1.0 }).r / LUX
+    for (out, lux) in [(0.0f32, 11.5f32), (1.0, 6.8), (2.0, 2.9)] {
+        let c = 1.0 / std.f32.sqrt(1.0 + out * out)
+        assert (peak * Beam.Street.share(c) * c * c * c / 49.0 - lux).abs() < 0.8
+    }
+}

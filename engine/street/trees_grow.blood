@@ -1,0 +1,307 @@
+namespace streets
+
+@derive(Copy, Eq)
+pub enum TreeKind { Plane, Lime, Pagoda }
+
+/// Size and manner of growth of one tree, before chance changes it. Metres.
+@derive(Copy)
+pub struct Habit {
+    pub height: f32
+    /// Radius of the trunk at breast height.
+    pub trunk: f32
+    /// Height up to which the town keeps the trunk free of limbs.
+    pub clear: f32
+    /// Radius of the crown where it is widest.
+    pub spread: f32
+    /// Below 1 the crown is widest above its middle, above 1 below it.
+    pub widest: f32
+    pub limbs: u64
+    /// How far limbs lean out from the trunk, in radians.
+    pub lean: f32
+    /// Twigs with leaves on them.
+    pub sprays: u64
+}
+
+pub fn Habit.usual(kind: TreeKind) -> Habit {
+    match kind {
+        .Plane => Habit { height: 16.7, trunk: 0.25, clear: 4.3, spread: 4.5, widest: 0.82, limbs: 6, lean: 0.62, sprays: 590 }
+        .Lime => Habit { height: 12.1, trunk: 0.171, clear: 3.0, spread: 3.3, widest: 1.12, limbs: 9, lean: 0.72, sprays: 540 }
+        .Pagoda => Habit { height: 12.8, trunk: 0.19, clear: 3.3, spread: 4.7, widest: 0.72, limbs: 6, lean: 0.70, sprays: 540 }
+    }
+}
+
+/// A point of the wood. Each one but the first grows out of an earlier one.
+@derive(Copy)
+pub struct Joint {
+    pub at: math.Vec3
+    pub from: u32
+    pub radius: f32
+    /// How many tips hang on it.
+    load: f32
+}
+
+/// A twig with its leaves: where it starts, where it points, and how deep in the crown it is (0 at the rim).
+@derive(Copy)
+pub struct Spray {
+    pub at: math.Vec3
+    pub yaw: f32
+    pub pitch: f32
+    pub depth: f32
+}
+
+pub struct Skeleton {
+    pub habit: Habit
+    pub joints: Vec<Joint>
+    pub sprays: Vec<Spray>
+    seed: u32
+}
+
+const STRIDE: f32 = 0.30
+
+/// How wide the crown is at height `y` on the side of `turn`. No crown is round: neighbours, lamps and pruners see to it.
+fn Habit.reach(h: Habit, y: f32, turn: f32, seed: u32) -> f32 {
+    let low = h.clear * 0.80
+    let t = (y - low) / (h.height - low)
+    if t <= 0.0 || t >= 1.0 { return 0.0 }
+    let (s, c) = std.f32.sin_cos(turn)
+    let lumps = bumps(c * 1.4 + y * 0.30, s * 1.4 - y * 0.24, seed + 71) * 0.30
+    let round = std.f32.sin(std.f32.PI * std.f32.pow(t, h.widest))
+    h.spread * std.f32.pow(std.f32.max(round, 0.0), 0.62) * (1.0 + lumps)
+}
+
+priv fn wander(seed: u32, index: u32, size: f32) -> math.Vec3 {
+    building.v3(jitter(seed, index * 3, size), jitter(seed, index * 3 + 1, size), jitter(seed, index * 3 + 2, size))
+}
+
+/// Grows a tree. The town shapes the trunk and first limbs; from there branches grow towards free places in the crown,
+/// which keeps them apart from each other as light does.
+pub fn Skeleton.grow(kind: TreeKind, seed: u32) -> Skeleton {
+    let u = Habit.usual(kind)
+    // Age, light and luck make neighbours differ: one is tall and narrow, the next low and wide.
+    let size = 1.0 + jitter(seed, 1, 0.16)
+    let wide = 1.0 + jitter(seed, 1, 0.05) + jitter(seed, 4, 0.17)
+    let h = Habit {
+        height: u.height * size,
+        trunk: u.trunk * (size + jitter(seed, 2, 0.10)),
+        clear: u.clear * (1.0 + jitter(seed, 3, 0.08)),
+        spread: u.spread * wide,
+        widest: u.widest * (1.0 + jitter(seed, 7, 0.22)),
+        limbs: u.limbs - 1 + (chance(seed, 8) * 2.99).to_u64(),
+        ..u
+    }
+    let joints: Vec<Joint> = [Joint { at: building.v3(0.0, -0.15, 0.0), from: 0, radius: 0.0, load: 0.0 }]
+    let i: u32 = 0
+    // The trunk. It leans a little and is never quite straight.
+    let (ls, lc) = std.f32.sin_cos(chance(seed, 5) * building.TURN)
+    let tilt = 0.02 + 0.13 * chance(seed, 9)
+    let way = building.v3(ls * tilt, 1.0, lc * tilt)
+    let top = h.clear + (h.height - h.clear) * 0.34
+    while joints[joints.len() - 1].at.y < top {
+        let last = joints.len().to_u32() - 1
+        let from = joints[last.to_u64()].at
+        let loose: f32 = if from.y < h.clear { 0.045 } else { 0.16 }
+        way = way.add(wander(seed + 11, i, loose)).add(building.v3(-from.x * 0.04, 0.05, -from.z * 0.04)).normalize_or_zero()
+        joints.push(Joint { at: from.add(way.scale(STRIDE)), from: last, radius: 0.0, load: 0.0 })
+        i += 1
+    }
+    let trunk_end = joints.len()
+    // First limbs, one above the other around the trunk.
+    let round = chance(seed, 6) * building.TURN
+    for k in 0..h.limbs {
+        let share = k.to_f32() / h.limbs.to_f32()
+        let y = h.clear * 0.97 + (top - h.clear) * share
+        let base: u64 = 0
+        while base + 1 < trunk_end && joints[base].at.y < y { base += 1 }
+        round += 2.4 + jitter(seed + 21, k.to_u32(), 0.5)
+        let (s, c) = std.f32.sin_cos(round)
+        let lean = h.lean * (1.20 - 0.45 * share) + jitter(seed + 22, k.to_u32(), 0.16)
+        let (out, up) = std.f32.sin_cos(lean)
+        let go = building.v3(s * out, up, c * out)
+        let last = base.to_u32()
+        let far = 0.62 + jitter(seed + 23, k.to_u32(), 0.10)
+        for step in 0..26u32 {
+            let from = joints[last.to_u64()].at
+            go = go.add(wander(seed + 31 + k.to_u32(), step, 0.24)).add(building.v3(0.0, 0.045, 0.0)).normalize_or_zero()
+            let at = from.add(go.scale(STRIDE))
+            let flat = std.f32.sqrt(at.x * at.x + at.z * at.z)
+            if step > 3 && flat > h.reach(at.y, std.f32.atan2(at.x, at.z), seed) * far { break }
+            joints.push(Joint { at, from: last, radius: 0.0, load: 0.0 })
+            last = joints.len().to_u32() - 1
+        }
+    }
+    fill(h, seed, mut joints, h.clear * 0.9)
+    thicken(h, mut joints)
+    relax(mut joints)
+    let sprays = sprout(h, seed, joints)
+    Skeleton { habit: h, joints: move joints, sprays: move sprays, seed }
+}
+
+/// Free places pull the nearest wood towards them until it gets there.
+priv fn fill(h: Habit, seed: u32, mut joints: Vec<Joint>, low: f32) {
+    let (reach, close) = (2.6f32, 0.62f32)
+    let goals: Vec<math.Vec3> = []
+    let nearest: Vec<u32> = []
+    let gap: Vec<f32> = []
+    for i in 0..5200u32 {
+        let y = mix(h.clear * 0.80, h.height, chance(seed + 41, i))
+        let x = jitter(seed + 42, i, h.spread * 1.3)
+        let z = jitter(seed + 43, i, h.spread * 1.3)
+        let wide = h.reach(y, std.f32.atan2(x, z), seed)
+        if x * x + z * z > wide * wide { continue }
+        // Crowns are made of clumps with sky between them.
+        if bumps(x * 0.62 + y * 0.48, z * 0.62 - y * 0.40, seed + 44) < -0.48 { continue }
+        goals.push(building.v3(x, y, z))
+        nearest.push(0)
+        gap.push(1.0e9)
+        if goals.len() >= 1500 { break }
+    }
+    let first: Vec<math.Vec3> = Vec.filled(joints.len(), math.Vec3.ZERO)
+    let twice: Vec<u32> = Vec.filled(joints.len(), 0u32)
+    for j in joints {
+        // Wood already growing counts as a child, so that nothing doubles it.
+        if j.at.y > 0.0 { first[j.from.to_u64()] = j.at }
+    }
+    let known: u64 = 0
+    for round in 0..110u32 {
+        for g in 0..goals.len() {
+            if gap[g] < 0.0 { continue }
+            for j in known..joints.len() {
+                if joints[j].at.y < low { continue }
+                let d = goals[g].distance_sq(joints[j].at)
+                if d < gap[g] {
+                    gap[g] = d
+                    nearest[g] = j.to_u32()
+                }
+            }
+            if gap[g] < close * close { gap[g] = -1.0 }
+        }
+        known = joints.len()
+        let pull: Vec<math.Vec3> = Vec.filled(known, math.Vec3.ZERO)
+        for g in 0..goals.len() {
+            if gap[g] < 0.0 || (gap[g] > reach * reach && round > 6) { continue }
+            let n = nearest[g].to_u64()
+            pull[n] = pull[n].add(goals[g].sub(joints[n].at).normalize_or_zero())
+        }
+        for n in 0..known {
+            if pull[n].length_sq() < 1.0e-6 || twice[n] >= 3 { continue }
+            let from = joints[n]
+            let before = from.at.sub(joints[from.from.to_u64()].at).normalize_or_zero()
+            let way = pull[n].normalize_or_zero().add(before.scale(0.55)).add(wander(seed + 51 + round, n.to_u32(), 0.42)).add(building.v3(0.0, 0.10, 0.0)).normalize_or_zero()
+            let at = from.at.add(way.scale(STRIDE))
+            if first[n].distance_sq(at) < STRIDE * STRIDE * 0.35 { continue }
+            first[n] = at
+            twice[n] += 1
+            joints.push(Joint { at, from: n.to_u32(), radius: 0.0, load: 0.0 })
+            first.push(math.Vec3.ZERO)
+            twice.push(0)
+        }
+        if joints.len() == known || joints.len() > 2600 { break }
+    }
+}
+
+/// Leonardo's rule: where wood forks, the cross-sections of the branches add up to that of the stem.
+priv fn thicken(h: Habit, mut joints: Vec<Joint>) {
+    let n = joints.len()
+    let forked: Vec<bool> = Vec.filled(n, false)
+    for i in 1..n { forked[joints[i].from.to_u64()] = true }
+    for back in 0..n - 1 {
+        let i = n - 1 - back
+        if !forked[i] { joints[i].load = 1.0 }
+        let load = joints[i].load
+        let p = joints[i].from.to_u64()
+        // Every stretch also carries a few twigs of its own.
+        joints[p].load += load + 0.03
+    }
+    let all = joints[0].load
+    for j in mut joints {
+        let share = std.f32.pow(j.load / all, 0.52)
+        let taper = 1.0 + 0.10 * (1.0 - std.f32.clamp(j.at.y / h.clear, 0.0, 1.0))
+        j.radius = std.f32.max(h.trunk * share * taper, 0.0055)
+    }
+}
+
+/// Takes the sharpest corners out of the branches.
+priv fn relax(mut joints: Vec<Joint>) {
+    let n = joints.len()
+    let heir: Vec<u32> = Vec.filled(n, 0u32)
+    for i in 1..n {
+        let p = joints[i].from.to_u64()
+        if heir[p] == 0 || joints[i].load > joints[heir[p].to_u64()].load { heir[p] = i.to_u32() }
+    }
+    for round in 0..14u64 {
+        for i in 1..n {
+            // Thick wood keeps some of its elbows.
+            if heir[i] == 0 || (round > 2 && joints[i].load > 40.0) { continue }
+            let middle = joints[joints[i].from.to_u64()].at.lerp(joints[heir[i].to_u64()].at, 0.5)
+            joints[i].at = joints[i].at.lerp(middle, 0.45)
+        }
+    }
+}
+
+/// Leaves grow on young wood only.
+priv fn sprout(h: Habit, seed: u32, joints: [Joint]) -> Vec<Spray> {
+    // Every tip has a twig; what is left goes to the wood just behind the tips.
+    let ends: Vec<Spray> = []
+    let rest: Vec<Spray> = []
+    for i in 1..joints.len() {
+        let j = joints[i]
+        if j.load > 5.0 || j.at.y < h.clear * 0.75 { continue }
+        let k = i.to_u32()
+        let way = j.at.sub(joints[j.from.to_u64()].at).normalize_or_zero()
+        let flat = std.f32.sqrt(j.at.x * j.at.x + j.at.z * j.at.z)
+        let wide = h.reach(j.at.y, std.f32.atan2(j.at.x, j.at.z), seed)
+        // Tips go on as they were growing; twigs along a branch leave it to one side or the other.
+        let aside: f32 = if j.load <= 1.0 { jitter(seed + 61, k, 0.5) } else if chance(seed + 62, k) < 0.5 { 1.0 } else { -1.0 }
+        let depth = std.f32.clamp((wide - flat) / 2.6, 0.0, 1.0) * std.f32.clamp((h.height - j.at.y) / 2.5, 0.25, 1.0)
+        let one = Spray {
+            at: j.at,
+            yaw: std.f32.atan2(way.x, way.z) + aside,
+            pitch: std.f32.clamp(std.f32.asin(std.f32.clamp(way.y, -1.0, 1.0)) * 0.55 + jitter(seed + 63, k, 0.35), -0.7, 0.9),
+            depth: std.f32.clamp(depth, 0.0, 1.0),
+        }
+        if j.load <= 1.0 { ends.push(one) } else { rest.push(one) }
+    }
+    let out = evenly(ends, h.sprays)
+    for w in evenly(rest, h.sprays - out.len()) { out.push(w) }
+    neighbours(mut out)
+    out
+}
+
+/// Puts sprays that are near each other next to each other, so that a tuft can stand for a few of them.
+priv fn neighbours(mut all: Vec<Spray>) {
+    let open: Vec<(u64, u64)> = [(0, all.len())]
+    while !open.is_empty() {
+        let (from, to) = open.pop() ?? (0, 0)
+        let n = to - from
+        if n <= TUFT { continue }
+        let (low, high) = (all[from].at, all[from].at)
+        for w in all[from..to] {
+            low = low.min(w.at)
+            high = high.max(w.at)
+        }
+        let size = high.sub(low)
+        let axis: u64 = if size.x >= size.y && size.x >= size.z { 0 } else if size.y >= size.z { 1 } else { 2 }
+        // Few enough for the plainest of sorts.
+        for i in from + 1..to {
+            let one = all[i]
+            let k = i
+            while k > from && spray_axis(all[k - 1], axis) > spray_axis(one, axis) {
+                all[k] = all[k - 1]
+                k -= 1
+            }
+            all[k] = one
+        }
+        let whole = if n > BUNCH { BUNCH } else { TUFT }
+        let cut = from + std.num.max(n / 2 / whole, 1) * whole
+        open.push((from, cut))
+        open.push((cut, to))
+    }
+}
+
+priv fn spray_axis(w: Spray, axis: u64) -> f32 { match axis { 0 => w.at.x, 1 => w.at.y, _ => w.at.z } }
+
+/// `count` of them, spread through the list.
+priv fn evenly(all: [Spray], count: u64) -> Vec<Spray> {
+    if all.len() <= count { return all.to_vec() }
+    [all[i * all.len() / count] for i in 0..count]
+}

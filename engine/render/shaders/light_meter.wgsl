@@ -35,7 +35,7 @@ fn fs_meter() -> @location(0) vec4f {
   }
   light = exp2(light);
   // Under the open sky: the sky, and a fifth of the sun by way of ground and walls.
-  let outside = globals.sky.w * 0.75 + globals.sun.w * max(globals.sun.y, 0.0) * 0.35;
+  let outside = brightness(sky_around(vec3f(0.0, 1.0, 0.0))) * 0.885 + brightness(sun_around()) * max(globals.sun.y, 0.0) * 0.2;
   // A camera takes back most of the colour of warm light. The rest is what makes a room look lit by bulbs.
   let balance = pow(max(mix(vec3f(1.0), color, known), vec3f(0.02)), -vec3f(0.6, 0.6, 0.7) * smoothstep(1.35, 2.6, color.r / max(color.b, 0.02)) * known);
   return vec4f(balance / max(brightness(balance * mix(vec3f(1.0), color, known)), 1e-3), exp2(mix(log2(max(outside, 1e-7)), log2(light), known)));

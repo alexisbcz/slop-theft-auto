@@ -1,0 +1,80 @@
+namespace street
+
+// What people, wind and weather leave in the street, and the trees along the river.
+
+/// Plane trees stand between the lamps of the river side.
+const TREES: [f32; 7] = [-48.5, -31.5, -14.0, 2.6, 20.4, 37.6, 54.5]
+const TREE_LINE: f32 = 18.15
+
+/// Height of whatever lies at a place, roads and pavements alike.
+priv fn floor_height(x: f32, z: f32) -> f32 { if z < NEAR { near_walk(x, z) } else if z < FAR { road_height(x, z) } else { far_walk(x, z) } }
+
+/// The holes that the trees need in the pavement.
+priv fn tree_holes() -> Vec<Vec<math.Vec2>> { [building.circle(building.v2(x, TREE_LINE), streets.PIT_RADIUS, 48) for x in TREES] }
+
+/// Trees with their pits and grilles. Few are grown, and each stands in several places, turned.
+pub fn Scene.plant(mut s: Scene) {
+    let tilt = math.Quat.from_rotation_x(-quay().pavement_fall)
+    let grown: Vec<u64> = []
+    for seed in [1u32, 2, 3] { grown.push(s.grove.grow(mut s.model, seed)) }
+    let iron = [(s.model.add(p.mesh, p.layer), p.tint) for p in streets.tree_grille(3)]
+    let soil = [(s.model.add(p.mesh, p.layer), p.tint) for p in streets.tree_pit(3)]
+    for i in 0..TREES.len() {
+        let at = building.v3(TREES[i], far_walk(TREES[i], TREE_LINE), TREE_LINE)
+        for p in iron { s.copies.push(stage.Placement { part: p.0, position: at, rotation: tilt, tint: p.1 }) }
+        for p in soil { s.copies.push(stage.Placement { part: p.0, position: at, rotation: tilt, tint: p.1 }) }
+        s.stands.push(streets.TreeStand { tree: grown[i % grown.len()], at, turn: i.to_f32() * 2.1 })
+    }
+}
+
+/// The trees as they look from `eye`: the closer, the finer.
+pub fn Scene.trees(s: Scene, eye: math.Vec3, mut out: Vec<stage.Placement>) {
+    for t in s.stands { s.grove.place(t, eye, mut out) }
+}
+
+priv fn Scene.stand(mut s: Scene, pieces: [streets.Piece], x: f32, z: f32, yaw: f32) { s.hang(pieces, building.v3(x, floor_height(x, z), z), yaw) }
+
+/// A café, rubbish day, parked cycles, and birds.
+pub fn Scene.leave_things(mut s: Scene) {
+    let quarter: f32 = 1.5707964
+    s.stand(streets.terrace_set(0, true, 1), 1.4, 0.35, 0.0)
+    s.stand(streets.terrace_set(0, true, 5), 3.5, 0.35, 0.0)
+    // Put out for collection.
+    s.stand(streets.wheeled_bin(streets.LID_YELLOW, 0.22, 4), 14.95, 3.75, 3.0)
+    s.stand(streets.wheeled_bin(streets.LID_GREEN, 0.0, 2), 15.65, 3.82, 3.25)
+    s.stand(streets.bin_bag(0.56, 1), 16.40, 3.80, 1.0)
+    s.stand(streets.bin_bag(0.48, 3), 16.85, 3.55, 2.2)
+    s.stand(streets.carton(building.v3(0.44, 0.30, 0.34), .Open, 6), 17.45, 3.85, 0.5)
+    s.stand(streets.stacked_crates(3, true, 5), 9.6, 0.45, 0.05)
+    s.stand(streets.carton(building.v3(0.36, 0.24, 0.28), .Shut, 8), 10.15, 0.5, -0.35)
+    // Along the kerb, and in the racks across the road.
+    s.stand(streets.parked_scooter(6), 10.9, 3.85, 0.10)
+    for (i, kind, side) in [(0u32, streets.Cycle.Town, 1.0f32), (1, .Old, -1.0), (3, .Old, 1.0)] {
+        s.stand(streets.racked_bicycle(kind, side, true, i + 3), 6.0 + i.to_f32() * 0.75, 15.75, quarter)
+    }
+    s.hang(streets.pigeon_flock(6, 0.7, 3) { x, z => floor_height(x + 14.0, z + 18.4) }, building.v3(14.0, 0.0, 18.4), 0.0)
+    s.hang(streets.pigeon_flock(4, 0.5, 8) { x, z => floor_height(x + 7.3, z + 2.2) }, building.v3(7.3, 0.0, 2.2), 0.0)
+    // Names on the river wall.
+    let paint = [stage.Color { r: 0.020, g: 0.020, b: 0.024 }, stage.Color { r: 0.03, g: 0.06, b: 0.22 }, stage.Color { r: 0.27, g: 0.03, b: 0.04 }]
+    for (i, x) in [(0u32, 27.6f32), (1, 9.2), (2, -7.5), (0, 33.4)] {
+        s.hang(streets.paint_tag(i, 0.26, 0.022, paint[i.to_u64()], i + 3), building.v3(x, 0.42, FAR_WALL - 0.002), 2.0 * quarter)
+    }
+}
+
+/// What gathers by itself: rubbish and leaves in the gutters and at the foot of walls, and weeds in the cracks there.
+pub fn Scene.gather(mut s: Scene) {
+    let (up, down) = (building.v2(0.0, 1.0), building.v2(0.0, -1.0))
+    let nooks: Vec<streets.Nook> = [
+        streets.Nook.gutter(building.v2(-4.0, NEAR), building.v2(42.0, NEAR), up),
+        streets.Nook.gutter(building.v2(-20.0, FAR), building.v2(42.0, FAR), down),
+        streets.Nook.wall_foot(building.v2(HOUSES + 1.6, 0.0), building.v2(42.0, 0.0), up),
+        streets.Nook.wall_foot(building.v2(-20.0, FAR_WALL), building.v2(42.0, FAR_WALL), down),
+    ]
+    s.hang(streets.drift(nooks, 3.0, 13) { x, z => floor_height(x, z) }, math.Vec3.ZERO, 0.0)
+    s.hang(streets.weeds(nooks[2..4], 0.9, 7) { x, z => floor_height(x, z) }, math.Vec3.ZERO, 0.0)
+    nooks.push(streets.Nook.bin(building.v2(5.75, 4.2), 0.25))
+    nooks.push(streets.Nook.seat(building.v2(15.1, 17.9), building.v2(16.9, 17.9), down))
+    nooks.push(streets.Nook.open(building.v2(-3.0, 0.4), building.v2(40.0, 0.4), up, 3.8))
+    for x in TREES { nooks.push(streets.Nook.pit(building.v2(x, TREE_LINE), streets.PIT_RADIUS)) }
+    s.hang(streets.lay_rubbish(streets.scatter(nooks, 1.0, 9)) { x, z => floor_height(x, z) }, math.Vec3.ZERO, 0.0)
+}

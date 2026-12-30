@@ -1,0 +1,9 @@
+/// `show_trees`: street trees through the year, near and far.
+Package {
+    name: "show_trees"
+    src: "."
+    entry: "show_trees.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "streets", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

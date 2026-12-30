@@ -1,0 +1,127 @@
+namespace streets
+
+// Where small things end up. Wind and water carry them until something stops them, feet kick them aside, and people drop
+// them where they stand. So rubbish is listed by the edges it gathers at, never by area.
+//
+// Counted on photos of real streets, for ten metres: next to a full bin about 60 pieces in the gutter and 25 on the
+// pavement, nine out of ten within 40 cm of the kerb or the bin; in a swept street 10 to 20 cigarette ends and 4 to 8
+// larger things in all. `mess` 1 stands for an ordinary street in the afternoon, 0.3 for a swept one, 3 for a market day.
+
+@derive(Copy, Eq)
+pub enum Haunt { Gutter, WallFoot, Pit, Bin, Seat, Open }
+
+/// A line or a ring that stops loose things.
+@derive(Copy)
+pub struct Nook {
+    pub haunt: Haunt
+    pub from: math.Vec2
+    pub to: math.Vec2
+    /// From the edge towards the open side, one long.
+    pub out: math.Vec2
+    /// Radius of a ring, or 0 for a line.
+    pub radius: f32 = 0.0
+    /// How far from the edge the last pieces lie.
+    pub reach: f32 = 0.45
+    /// Pieces for each metre of edge at `mess` 1.
+    pub pull: f32 = 2.0
+}
+
+/// The gutter below a kerb. All places are the world's x and z.
+pub fn Nook.gutter(from: math.Vec2, to: math.Vec2, out: math.Vec2) -> Nook { Nook { haunt: .Gutter, from, to, out, reach: 0.42, pull: 3.0 } }
+
+pub fn Nook.wall_foot(from: math.Vec2, to: math.Vec2, out: math.Vec2) -> Nook { Nook { haunt: .WallFoot, from, to, out, reach: 0.22, pull: 0.9 } }
+
+/// Bare earth round a tree. Things collect inside its edge.
+pub fn Nook.pit(centre: math.Vec2, radius: f32) -> Nook { Nook { haunt: .Pit, from: centre, to: centre, out: math.Vec2.ZERO, radius, reach: radius * -0.7, pull: 2.0 } }
+
+pub fn Nook.bin(centre: math.Vec2, radius: f32) -> Nook { Nook { haunt: .Bin, from: centre, to: centre, out: math.Vec2.ZERO, radius, reach: 0.75, pull: 7.0 } }
+
+/// The front of a bench, a doorstep, a bus stop.
+pub fn Nook.seat(from: math.Vec2, to: math.Vec2, out: math.Vec2) -> Nook { Nook { haunt: .Seat, from, to, out, reach: 0.7, pull: 3.5 } }
+
+/// The few pieces that lie in the middle of a pavement. `out` spans its width.
+pub fn Nook.open(from: math.Vec2, to: math.Vec2, out: math.Vec2, width: f32) -> Nook { Nook { haunt: .Open, from, to, out, reach: width, pull: 0.35 } }
+
+/// About how long the edge is.
+pub fn Nook.length(n: Nook) -> f32 { if n.radius > 0.0 { n.radius * building.TURN } else { n.from.distance(n.to) } }
+
+/// A place on the edge, `t` from 0 to 1 along it and `away` metres from it.
+pub fn Nook.spot(n: Nook, t: f32, away: f32) -> math.Vec2 {
+    if n.radius > 0.0 {
+        let (s, c) = std.f32.sin_cos(t * building.TURN)
+        return n.from.add(building.v2(c, s).scale(n.radius + away))
+    }
+    n.from.lerp(n.to, t).add(n.out.scale(away))
+}
+
+/// Where along an edge the thing number `k` comes to rest: two in three join a heap that is already there.
+pub fn Nook.along(n: Nook, seed: u32, k: u32) -> f32 {
+    let heaps = std.num.max(1u32, (n.length() / 1.9).to_u32())
+    let t = chance(seed, k * 7)
+    if chance(seed, k * 7 + 1) < 0.65 {
+        let middle = chance(seed + 5, (chance(seed, k * 7 + 2) * heaps.to_f32()).to_u32())
+        t = middle + (chance(seed, k * 7 + 3) + chance(seed, k * 7 + 4) - 1.0) * 0.42 / std.f32.max(n.length(), 0.5)
+    }
+    if n.radius > 0.0 { t - std.f32.floor(t) } else { std.f32.clamp(t, 0.0, 1.0) }
+}
+
+/// One thing on the ground. `kind` and `variant` name a mesh, so a host may also place it as a copy.
+@derive(Copy)
+pub struct Scrap {
+    pub kind: Rubbish
+    pub variant: u32
+    pub at: math.Vec2
+    pub turn: f32
+}
+
+/// Radius that keeps a thing from sinking into the edge it leans on.
+priv fn stout(kind: Rubbish) -> f32 {
+    match kind {
+        .Butt | .Cap => 0.014
+        .Wrapper | .Ball => 0.03
+        .Paper | .Pack | .Cup | .Receipt => 0.055
+        .FlatCan | .Can => 0.06
+        .Bag | .Glass => 0.11
+    }
+}
+
+/// What gets dropped here, by a number from 0 to 1. Each table ends with its rarest kinds.
+priv fn drawn(haunt: Haunt, t: f32) -> Rubbish {
+    let table: Vec<(f32, Rubbish)> = match haunt {
+        .Gutter => [(0.60, .Butt), (0.70, .Paper), (0.77, .Wrapper), (0.84, .Ball), (0.875, .Receipt), (0.915, .FlatCan), (0.94, .Cap), (0.96, .Cup), (0.98, .Pack), (0.99, .Bag), (1.0, .Can)]
+        .WallFoot => [(0.52, .Butt), (0.66, .Paper), (0.77, .Receipt), (0.86, .Ball), (0.92, .Wrapper), (0.95, .Cup), (0.98, .Can), (1.0, .Bag)]
+        .Pit => [(0.55, .Butt), (0.70, .Cap), (0.80, .Paper), (0.89, .Wrapper), (0.94, .Cup), (0.97, .Can), (1.0, .Bag)]
+        .Bin => [(0.34, .Butt), (0.50, .Ball), (0.62, .Paper), (0.74, .Receipt), (0.83, .Wrapper), (0.90, .Cup), (0.94, .Pack), (0.97, .Can), (1.0, .Bag)]
+        .Seat => [(0.66, .Butt), (0.80, .Cap), (0.89, .Wrapper), (0.95, .Ball), (1.0, .Receipt)]
+        .Open => [(0.60, .Butt), (0.75, .Paper), (0.87, .Receipt), (1.0, .Wrapper)]
+    }
+    for (top, kind) in table { if t < top { return kind } }
+    .Butt
+}
+
+/// Decides what lies where. The same places, mess and seed always give the same rubbish.
+pub fn scatter(nooks: [Nook], mess: f32, seed: u32) -> Vec<Scrap> {
+    let out: Vec<Scrap> = []
+    let s = seed * 131
+    for n in nooks {
+        s += 17
+        let wanted = n.length() * n.pull * mess
+        let count = wanted.to_u32() + if chance(s, 9001) < wanted - std.f32.floor(wanted) { 1 } else { 0 }
+        for k in 0..count {
+            let kind = drawn(n.haunt, chance(s + 1, k))
+            let q = chance(s + 2, k)
+            // Most lie against the edge. On open ground every distance is as likely.
+            let share = if n.haunt == .Open { q } else { q * q * q * 0.8 + q * 0.2 }
+            let away = if n.reach < 0.0 { share * n.reach - stout(kind) } else { stout(kind) + share * n.reach }
+            out.push(Scrap { kind, variant: (chance(s + 3, k) * RUBBISH_VARIANTS.to_f32()).to_u32(), at: n.spot(n.along(s + 4, k), away), turn: chance(s + 6, k) * building.TURN })
+        }
+    }
+    out
+}
+
+/// Turns scattered things into one mesh for each colour, already in place. `ground` gives the height at x and z.
+pub fn lay_rubbish(scraps: [Scrap], ground: (f32, f32) -> f32) -> Vec<Piece> {
+    let heap = Heap.new()
+    for s in scraps { heap.add(rubbish(s.kind, s.variant + 1), resting(s.at.x, s.at.y, s.turn, ground)) }
+    heap.pieces()
+}

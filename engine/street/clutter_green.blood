@@ -1,0 +1,302 @@
+namespace streets
+
+// Grit, dead leaves and the plants that grow where nobody treads.
+
+/// Outlines of half a leaf, from stalk to tip: how far along and how wide, for a leaf one long.
+priv fn leaf_outline(kind: u32) -> Vec<math.Vec2> {
+    match kind {
+        // Five lobes, as broad as long.
+        0 => line([0.0, 0.03, 0.10, 0.20, 0.02, 0.46, 0.24, 0.34, 0.46, 0.56, 0.52, 0.26, 0.78, 0.22])
+        // A plain oval, a heart, a narrow blade, a broad fan, a leaf that lost its end.
+        1 => line([0.0, 0.02, 0.18, 0.20, 0.45, 0.27, 0.75, 0.16])
+        2 => line([0.05, 0.02, -0.02, 0.22, 0.16, 0.42, 0.45, 0.38, 0.78, 0.13])
+        3 => line([0.0, 0.01, 0.25, 0.10, 0.55, 0.12, 0.85, 0.05])
+        4 => line([0.0, 0.02, 0.40, 0.22, 0.78, 0.50, 0.98, 0.30])
+        _ => line([0.0, 0.03, 0.14, 0.26, 0.40, 0.30, 0.52, 0.18])
+    }
+}
+
+/// One dead leaf around the origin, `long` metres, curled along its rib. Under 32 triangles.
+pub fn dead_leaf(mut m: building.Maker, f: building.Frame, long: f32, seed: u32) {
+    let half = leaf_outline((chance(seed, 1) * 6.0).to_u32())
+    let curl = 0.05 + chance(seed, 2) * chance(seed, 2) * 0.75
+    let bend = jitter(seed, 3, 0.35)
+    let broken = chance(seed, 4) < 0.3
+    let at = half.len()
+    let ribs_at: Vec<math.Vec3> = []
+    let (left, right): (Vec<math.Vec3>, Vec<math.Vec3>) = ([], [])
+    let tip: f32 = if broken { half[at - 1].x } else { 1.0 }
+    for i in 0..at + 1 {
+        let (x, w) = if i < at { (half[i].x, half[i].y) } else { (tip, 0.0f32) }
+        let rib = std.f32.max(x, 0.0)
+        let rise = 0.02 + bend.abs() * (rib - 0.5) * (rib - 0.5) * 0.9
+        ribs_at.push(f.point(building.v3((rib - 0.5) * long, rise * long, bend * rib * rib * 0.15 * long)))
+        for (side, slot) in [(1.0f32, 0u32), (-1.0, 1)] {
+            let wide = w * (1.0 + jitter(seed, 20 + i.to_u32() * 2 + slot, 0.28))
+            let p = f.point(building.v3((x - 0.5) * long, (rise + wide * curl * (1.0 + jitter(seed, 60 + i.to_u32() * 2 + slot, 0.6))) * long, side * wide * long * (1.0 - curl * 0.35) + bend * rib * rib * 0.15 * long))
+            if slot == 0 { left.push(p) } else { right.push(p) }
+        }
+    }
+    for i in 0..at {
+        for (a, b, flip) in [(left[i], left[i + 1], true), (right[i], right[i + 1], false)] {
+            for (p, q, r) in [(ribs_at[i], a, b), (ribs_at[i], b, ribs_at[i + 1])] {
+                if q.sub(p).cross(r.sub(p)).length_sq() < 1.0e-14 { continue }
+                if flip { m.flat(p, q, r) } else { m.flat(p, r, q) }
+                // Only strongly curled leaves show their backs.
+                if curl > 0.35 { if flip { m.flat(p, r, q) } else { m.flat(p, q, r) } }
+            }
+        }
+    }
+}
+
+priv fn leaf_shade(k: u32) -> stage.Color {
+    match k {
+        0 => rgb(0.185, 0.115, 0.058)
+        1 => rgb(0.095, 0.060, 0.036)
+        2 => rgb(0.265, 0.185, 0.080)
+        3 => rgb(0.150, 0.120, 0.078)
+        _ => rgb(0.120, 0.150, 0.045)
+    }
+}
+
+/// What the wind sweeps together along an edge: dust in the corner, grit, scraps of leaf, and `leafiness` whole leaves
+/// for each metre. In summer 2 is plenty; under a plane tree in autumn 25.
+pub fn drift(nooks: [Nook], leafiness: f32, seed: u32, ground: (f32, f32) -> f32) -> Vec<Piece> {
+    let heap = Heap.new()
+    let dust = building.Maker.new(DIRT)
+    let sand = building.Maker.new(DIRT)
+    let dark = building.Maker.new(DIRT)
+    let dead: Vec<building.Maker> = [building.Maker.new(DIRT) for _i in 0..5u64]
+    let s = seed * 57
+    for n in nooks {
+        s += 23
+        let long = n.length()
+        if n.haunt != .Open && n.haunt != .Bin && n.haunt != .Seat { dust_line(mut dust, n, s, ground) }
+        // Grit: more where the dust is.
+        let grains = if n.haunt == .Open || n.haunt == .Bin || n.haunt == .Seat { 0u32 } else { (long * 130.0).to_u32() }
+        for k in 0..grains {
+            let q = chance(s + 1, k)
+            let away = std.f32.min(n.reach.abs(), 0.3) * q * q * q * (if n.reach < 0.0 { -1.0f32 } else { 1.0 })
+            let p = n.spot(n.along(s + 2, k), away)
+            let size = 0.0011 + chance(s + 3, k) * chance(s + 4, k) * 0.0038
+            let at = building.v3(p.x, ground(p.x, p.y), p.y)
+            if k % 3 == 0 { pebble(mut dark, at, size, s + k) } else { pebble(mut sand, at, size, s + k) }
+        }
+        let whole = (long * leafiness).to_u32()
+        for k in 0..whole {
+            let q = chance(s + 5, k)
+            let share = if n.haunt == .Open { q } else { q * q }
+            let away = if n.reach < 0.0 { share * n.reach - 0.01 } else { 0.012 + share * n.reach }
+            let p = n.spot(n.along(s + 6, k), away)
+            let f = resting(p.x, p.y, chance(s + 7, k) * building.TURN, ground)
+            // Late ones lie on top of others.
+            let lift = if share < 0.25 { chance(s + 8, k) * std.f32.min(leafiness * 0.0012, 0.02) } else { 0.001 }
+            let size = 0.025 + chance(s + 9, k) * chance(s + 10, k) * 0.085
+            dead_leaf(mut dead[(chance(s + 11, k) * 5.0).to_u64()], building.Frame { origin: f.origin.add(f.y.scale(lift)), ..f }, size, s + k * 3)
+        }
+        // Crumbs of leaf.
+        for k in 0..if n.haunt == .Open { whole } else { (long * (6.0 + leafiness * 2.0)).to_u32() } {
+            let q = chance(s + 12, k)
+            let away = if n.reach < 0.0 { q * q * n.reach } else { 0.004 + q * q * n.reach * 0.6 }
+            let p = n.spot(n.along(s + 13, k), away)
+            let f = resting(p.x, p.y, chance(s + 14, k) * building.TURN, ground)
+            let (a, b) = (0.003 + chance(s + 15, k) * 0.008, 0.002 + chance(s + 16, k) * 0.004)
+            dead[(k % 4).to_u64()].flat(f.point(building.v3(-a, 0.002, 0.0)), f.point(building.v3(a, 0.004, b)), f.point(building.v3(a * 0.4, 0.003, -b)))
+        }
+    }
+    heap.put(dust.mesh, rgb(0.052, 0.045, 0.036), .Solid, building.Frame {})
+    heap.put(sand.mesh, rgb(0.155, 0.140, 0.115), .Solid, building.Frame {})
+    heap.put(dark.mesh, rgb(0.055, 0.052, 0.048), .Solid, building.Frame {})
+    for i in 0..5u64 { heap.put(dead[i].mesh, leaf_shade(i.to_u32()), .Solid, building.Frame {}) }
+    heap.pieces()
+}
+
+/// A low wedge of dirt in the corner, wide in some places and gone in others.
+priv fn dust_line(mut m: building.Maker, n: Nook, seed: u32, ground: (f32, f32) -> f32) {
+    let steps = std.num.max(6u64, (n.length() / 0.05).to_u64())
+    let away: f32 = if n.reach < 0.0 { -1.0 } else { 1.0 }
+    let wide = if n.haunt == .Gutter { 0.075f32 } else { 0.040f32 }
+    let last: (math.Vec3, math.Vec3) = (math.Vec3.ZERO, math.Vec3.ZERO)
+    for i in 0..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        let x = t * n.length()
+        let swell = 0.5 + bumps(x * 1.1, 3.0, seed) * 0.35 + bumps(x * 6.0, 7.0, seed) * 0.22
+        let far = std.f32.max(0.003, wide * swell * swell * 1.4 + jitter(seed, i.to_u32(), 0.005))
+        let (p, q) = (n.spot(t, -0.002 * away), n.spot(t, far * away))
+        let here = (building.v3(p.x, ground(p.x, p.y) + 0.0012 + far * 0.06, p.y), building.v3(q.x, ground(q.x, q.y) + 0.0007, q.y))
+        if i > 0 {
+            for (a, b, c) in [(last.0, last.1, here.1), (last.0, here.1, here.0)] {
+                if b.sub(a).cross(c.sub(a)).y > 0.0 { m.flat(a, b, c) } else { m.flat(a, c, b) }
+            }
+        }
+        last = here
+    }
+}
+
+/// A grain of sand or gravel: three sides, no floor.
+priv fn pebble(mut m: building.Maker, at: math.Vec3, size: f32, seed: u32) {
+    let turn = chance(seed, 31) * 2.1
+    let top = at.add(building.v3(jitter(seed, 32, size * 0.4), size * (0.8 + chance(seed, 33) * 0.8), jitter(seed, 34, size * 0.4)))
+    let foot: Vec<math.Vec3> = []
+    for i in 0..3u32 {
+        let (s, c) = std.f32.sin_cos(turn + i.to_f32() * 2.0944)
+        foot.push(at.add(building.v3(s * size * (0.8 + chance(seed, 35 + i) * 0.7), 0.0, c * size * (0.8 + chance(seed, 38 + i) * 0.7))))
+    }
+    for i in 0..3u64 { m.flat(foot[i], foot[(i + 1) % 3], top) }
+}
+
+/// Plants of cracks and wall feet.
+@derive(Copy, Eq)
+pub enum Weed { Rosette, Grass, Creeper, Tall, Moss }
+
+/// One plant around the origin. Rosettes and tufts have under 260 triangles, the tall one under 420.
+pub fn weed(kind: Weed, seed: u32) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    match kind {
+        .Rosette => {
+            let leafs = [building.Maker.new(DIRT), building.Maker.new(DIRT)]
+            let count = 6 + (chance(seed, 1) * 6.0).to_u32()
+            for i in 0..count {
+                let turn = i.to_f32() * 2.4 + jitter(seed, 10 + i, 0.4)
+                toothed(mut leafs[(i % 2).to_u64()], turn, 0.05 + chance(seed, 30 + i) * 0.085, 0.10 + chance(seed, 50 + i) * 0.55, seed * 31 + i)
+            }
+            keep(mut out, leafs[0], rgb(0.060, 0.135, 0.022))
+            keep(mut out, leafs[1], rgb(0.090, 0.175, 0.030))
+        }
+        .Grass => {
+            let leafs = [building.Maker.new(DIRT), building.Maker.new(DIRT)]
+            let count = 18 + (chance(seed, 1) * 14.0).to_u32()
+            for i in 0..count {
+                let (s, c) = std.f32.sin_cos(chance(seed, 100 + i) * building.TURN)
+                let long = 0.04 + chance(seed, 140 + i) * 0.11
+                let lean = 0.15 + chance(seed, 180 + i) * 0.75
+                let foot = building.v3(s * 0.012 * chance(seed, 220 + i), 0.0, c * 0.012 * chance(seed, 260 + i))
+                let wide = building.v3(c, 0.0, -s).scale(0.0011 + chance(seed, 300 + i) * 0.0012)
+                let middle = foot.add(building.v3(s * long * 0.45 * lean, long * 0.55, c * long * 0.45 * lean))
+                let tip = foot.add(building.v3(s * long * 1.05 * lean, long * (0.92 - lean * 0.45), c * long * 1.05 * lean))
+                let m = if chance(seed, 340 + i) < 0.22 { 1u64 } else { 0 }
+                leafy(mut leafs[m], foot.sub(wide), foot.add(wide), middle.add(wide))
+                leafy(mut leafs[m], foot.sub(wide), middle.add(wide), middle.sub(wide))
+                leafy(mut leafs[m], middle.sub(wide), middle.add(wide), tip)
+            }
+            keep(mut out, leafs[0], rgb(0.080, 0.165, 0.028))
+            keep(mut out, leafs[1], rgb(0.27, 0.225, 0.095))
+        }
+        .Creeper => {
+            // Round leaves no bigger than a fingernail, pressed into the joint. The plant runs along x.
+            let m = building.Maker.new(DIRT)
+            for i in 0..34u32 {
+                let x = (chance(seed, 10 + i) + chance(seed, 50 + i) - 1.0) * 0.13
+                let z = jitter(seed, 90 + i, 0.013 * (1.2 - x.abs() * 5.0))
+                let size = 0.0025 + chance(seed, 130 + i) * 0.0045
+                small_leaf(mut m, building.v3(x, 0.003 + chance(seed, 170 + i) * 0.014, z), size, chance(seed, 210 + i) * building.TURN, 0.4)
+            }
+            keep(mut out, m, rgb(0.090, 0.145, 0.035))
+        }
+        .Tall => {
+            let stalk = building.Maker.new(DIRT)
+            let leafs = building.Maker.new(DIRT)
+            let bloom = building.Maker.new(DIRT)
+            for i in 0..5u32 { toothed(mut leafs, i.to_f32() * 2.4 + jitter(seed, 5 + i, 0.4), 0.06 + chance(seed, 15 + i) * 0.06, 0.45, seed * 37 + i) }
+            for b in 0..2u32 + (chance(seed, 2) * 2.0).to_u32() {
+                let (s, c) = std.f32.sin_cos(chance(seed, 20 + b) * building.TURN)
+                let high = 0.18 + chance(seed, 24 + b) * 0.30
+                let lean = 0.10 + chance(seed, 28 + b) * 0.25
+                let path = through([math.Vec3.ZERO, building.v3(s * high * lean * 0.4, high * 0.5, c * high * lean * 0.4), building.v3(s * high * lean, high, c * high * lean)], 3)
+                bent(mut stalk, path, 0.0016, 3)
+                for k in 1..5u32 {
+                    let p = path[k.to_u64()]
+                    let turn = k.to_f32() * 2.4 + b.to_f32()
+                    let (ls, lc) = std.f32.sin_cos(turn)
+                    let long = 0.055 * (1.1 - k.to_f32() * 0.17)
+                    let side = building.v3(lc, 0.0, -ls).scale(long * 0.17)
+                    let half = p.add(building.v3(ls * long * 0.5, long * 0.35, lc * long * 0.5))
+                    leafy(mut leafs, p, half.add(side), p.add(building.v3(ls * long, long * 0.25, lc * long)))
+                    leafy(mut leafs, p, p.add(building.v3(ls * long, long * 0.25, lc * long)), half.sub(side))
+                }
+                if chance(seed, 40 + b) < 0.75 {
+                    let top = path[path.len() - 1]
+                    for k in 0..7u64 {
+                        let (s0, c0) = std.f32.sin_cos(k.to_f32() * 0.8976)
+                        let (s1, c1) = std.f32.sin_cos((k.to_f32() + 0.9) * 0.8976)
+                        leafy(mut bloom, top.add(building.v3(0.0, 0.002, 0.0)), top.add(building.v3(s0 * 0.010, 0.006, c0 * 0.010)), top.add(building.v3(s1 * 0.010, 0.006, c1 * 0.010)))
+                    }
+                }
+            }
+            keep(mut out, stalk, rgb(0.095, 0.130, 0.045))
+            keep(mut out, leafs, rgb(0.075, 0.140, 0.030))
+            keep(mut out, bloom, rgb(0.62, 0.42, 0.015))
+        }
+        .Moss => {
+            // Cushions in a row along x, because moss follows the joint.
+            let m = building.Maker.new(DIRT)
+            let count = 3 + (chance(seed, 1) * 4.0).to_u32()
+            for i in 0..count {
+                let r = 0.006 + chance(seed, 10 + i) * 0.014
+                let at = building.v3((i.to_f32() / count.to_f32() - 0.5) * 0.13 + jitter(seed, 30 + i, 0.012), 0.0, jitter(seed, 50 + i, 0.005))
+                let rows: Vec<math.Vec3> = []
+                for (up, out) in [(0.0f32, 1.0f32), (0.42, 0.72), (0.58, 0.0)] {
+                    for k in 0..7u32 {
+                        let (s, c) = std.f32.sin_cos(k.to_f32() / 7.0 * building.TURN)
+                        let wide = out * r * (0.8 + chance(seed, 70 + i * 7 + k) * 0.5)
+                        rows.push(at.add(building.v3(s * wide * 1.4, up * r, c * wide * 0.8)))
+                    }
+                }
+                drape(mut m, rows, 7, true, false)
+            }
+            keep(mut out, m, rgb(0.050, 0.080, 0.016))
+        }
+    }
+    out
+}
+
+/// A long leaf with teeth that point back, as a dandelion has. `rise` is how steeply it leaves the ground.
+priv fn toothed(mut m: building.Maker, turn: f32, long: f32, rise: f32, seed: u32) {
+    let (s, c) = std.f32.sin_cos(turn)
+    let spine: Vec<math.Vec3> = []
+    for i in 0..5u64 {
+        let t = i.to_f32() / 4.0
+        // Up from the root, then over.
+        let y = 0.003 + long * (t * rise - t * t * rise * 0.75)
+        spine.push(building.v3(s * t * long, y, c * t * long))
+    }
+    let across = building.v3(c, 0.0, -s)
+    for i in 0..4u64 {
+        let t = (i.to_f32() + 0.55) / 4.0
+        let wide = long * 0.17 * std.f32.sin(std.f32.min(t * 1.25, 1.0) * 2.4) * (0.7 + chance(seed, i.to_u32()) * 0.6)
+        let back = spine[i].lerp(spine[i + 1], if i == 3 { 0.35 } else { 0.10 })
+        for side in [1.0f32, -1.0f32] {
+            let tooth = back.add(across.scale(wide * side)).add(building.v3(0.0, wide * 0.35, 0.0))
+            leafy(mut m, spine[i], tooth, spine[i + 1])
+        }
+    }
+}
+
+priv fn small_leaf(mut m: building.Maker, at: math.Vec3, size: f32, turn: f32, tilt: f32) {
+    let (s, c) = std.f32.sin_cos(turn)
+    let (a, b) = (building.v3(s, tilt * 0.5, c).scale(size), building.v3(c, 0.0, -s).scale(size * 0.75))
+    let (p, q, r, t) = (at.sub(a), at.add(b), at.add(a), at.sub(b))
+    m.flat(p, r, q)
+    m.flat(p, t, r)
+}
+
+/// Plants along edges and joints: `thick` for each metre. They grow only where nobody walks, so give them wall feet, kerb
+/// joints and cracks, not open ground.
+pub fn weeds(nooks: [Nook], thick: f32, seed: u32, ground: (f32, f32) -> f32) -> Vec<Piece> {
+    let heap = Heap.new()
+    let s = seed * 61
+    for n in nooks {
+        s += 29
+        let d = n.to.sub(n.from).normalize_or_zero()
+        let along = if n.radius > 0.0 { 0.0 } else { std.f32.atan2(-d.y, d.x) }
+        for k in 0..(n.length() * thick + 0.5).to_u32() {
+            let pick = chance(s + 1, k)
+            let kind: Weed = if pick < 0.34 { .Moss } else if pick < 0.56 { .Creeper } else if pick < 0.78 { .Grass } else if pick < 0.94 { .Rosette } else { .Tall }
+            let p = n.spot(n.along(s + 2, k), if n.reach < 0.0 { -0.01 } else { 0.004 })
+            // Small ones follow the joint; the rest look any way.
+            let turn = if kind == .Moss || kind == .Creeper { along } else { chance(s + 3, k) * building.TURN }
+            heap.add(weed(kind, s + (chance(s + 4, k) * 40.0).to_u32()), resting(p.x, p.y, turn, ground))
+        }
+    }
+    heap.pieces()
+}

@@ -1,0 +1,70 @@
+namespace streets
+
+test "a tree stands on its foot and grows to its height" {
+    for kind in [TreeKind.Plane, TreeKind.Lime, TreeKind.Pagoda] {
+        let t = Skeleton.grow(kind, 3)
+        let high: f32 = 0.0
+        for j in t.joints { high = std.f32.max(high, j.at.y) }
+        assert high > t.habit.height * 0.85 && high < t.habit.height * 1.08
+        assert t.sprays.len() > 250
+    }
+}
+
+test "wood adds up at every fork" {
+    let t = Skeleton.grow(.Plane, 5)
+    let sum: Vec<f32> = Vec.filled(t.joints.len(), 0.0f32)
+    for i in 1..t.joints.len() {
+        let j = t.joints[i]
+        assert j.radius <= t.joints[j.from.to_u64()].radius + 0.0001
+        sum[j.from.to_u64()] += j.radius * j.radius
+    }
+    for i in 1..t.joints.len() {
+        let r = t.joints[i].radius
+        if r > 0.03 { assert sum[i] > r * r * 0.7 && sum[i] < r * r * 1.35 }
+    }
+}
+
+test "no two trees are alike, and one seed always gives the same tree" {
+    let (a, b, c) = (Skeleton.grow(.Plane, 1), Skeleton.grow(.Plane, 2), Skeleton.grow(.Plane, 1))
+    assert a.joints.len() == c.joints.len() && a.joints[200].at.distance(c.joints[200].at) == 0.0
+    assert a.joints[200].at.distance(b.joints[200].at) > 0.05
+}
+
+/// Two trees of a kind in every season, seen from close by.
+priv fn within_budget(kind: TreeKind) -> bool {
+    let model = stage.Model.new()
+    for season in [Season.Summer, Season.Autumn, Season.Winter] {
+        let g = Grove.new(mut model, kind, season)
+        for seed in [1u32, 12] {
+            let tree = g.grow(mut model, seed)
+            for (level, most) in [(0u64, 60000u64), (1, 12000), (2, 1500)] {
+                let copies: Vec<stage.Placement> = []
+                g.place_level(TreeStand { tree, at: math.Vec3.ZERO }, level, building.v3(6.0, 1.6, 0.0), mut copies)
+                assert count_triangles(model, copies) <= most
+            }
+        }
+    }
+    true
+}
+
+test "planes keep to their triangles at each distance" { assert within_budget(.Plane) }
+
+test "a plane in summer has fifteen thousand leaves" {
+    let model = stage.Model.new()
+    let g = Grove.new(mut model, .Plane, .Summer)
+    for seed in 1..6u32 { let tree = g.grow(mut model, seed); assert g.leaves(tree) >= 15000 }
+}
+
+test "limes keep to their triangles at each distance" { assert within_budget(.Lime) }
+
+test "pagoda trees keep to their triangles at each distance" { assert within_budget(.Pagoda) }
+
+test "grille and pit fit in their hole" {
+    let n: u64 = 0
+    for p in tree_grille(1) {
+        n += p.mesh.triangles()
+        for v in p.mesh.vertices { assert v.position.x * v.position.x + v.position.z * v.position.z < 1.02 }
+    }
+    assert n < 8000
+    for p in tree_pit(1) { for v in p.mesh.vertices { assert v.position.y < 0.01 } }
+}

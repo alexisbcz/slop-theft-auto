@@ -230,6 +230,23 @@ priv fn foot_grime(mut m: building.Maker, half: f32, sides: u64, high: f32, seed
     }
 }
 
+/// Where the light of a [[wall_lantern]] leaves it, on the frame of the lantern.
+pub const WALL_LANTERN_LIGHT: math.Vec3 = math.Vec3 { x: 0.0, y: 0.46, z: 1.364 }
+
+/// What burns in [[wall_lantern]] at night. Place it together with a [[stage.Lamp]] of the same colour.
+pub fn wall_lantern_burning(lumens: f32, color: stage.Color) -> Vec<Piece> {
+    let o = building.Frame.at(building.v3(0.0, 0.0, WALL_LANTERN_LIGHT.z))
+    let tube = building.Maker.new(building.GLOW)
+    tube.lathe(o, turned_mm([0.0, 398.0, 28.0, 404.0, 34.0, 430.0, 34.0, 508.0]), 14)
+    let dish = building.Maker.new(building.GLOW)
+    dish.lathe(o, turned_mm([0.0, 502.0, 95.0, 507.0, 165.0, 557.0]), 20)
+    let out: Vec<Piece> = []
+    // Areas as on the post lantern: 0.021 square metres of tube, 0.092 of dish.
+    put_piece(mut out, tube, glow(color, lumens * 0.6 / (0.021 * std.f32.PI)), building.Frame {})
+    put_piece(mut out, dish, glow(color, lumens * 0.4 / (0.092 * std.f32.PI)), building.Frame {})
+    out
+}
+
 /// The four-sided lantern on an iron arm. The wall is the plane z = 0, the lowest point is y = 0; it reaches 1.66 out
 /// and the arm runs 1.13 above its foot.
 pub fn wall_lantern(seed: u32) -> Vec<Piece> {

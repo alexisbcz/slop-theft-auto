@@ -1,0 +1,326 @@
+namespace streets
+
+// Bicycles left in the street. They stand along x with the front wheel towards +x; the side to look at faces +z.
+
+@derive(Copy, Eq)
+pub enum Cycle {
+    /// A low frame to step through, basket, mudguards, carrier, dynamo lamp.
+    Town
+    /// An old diamond frame with a straight bar. Its back tyre has been flat for months.
+    Old
+}
+
+/// The meshes of one bicycle, by what they are made of.
+priv struct CycleKit {
+    paint: building.Maker
+    rubber: building.Maker
+    metal: building.Maker
+    dark: building.Maker
+    seat: building.Maker
+    red: building.Maker
+    glass: building.Maker
+}
+
+priv fn CycleKit.new() -> CycleKit {
+    CycleKit { paint: building.Maker.new(STEEL), rubber: building.Maker.new(DIRT), metal: building.Maker.new(STEEL), dark: building.Maker.new(STEEL), seat: building.Maker.new(STEEL), red: building.Maker.new(ENAMEL), glass: building.Maker.new(ENAMEL) }
+}
+
+priv fn CycleKit.finish(k: CycleKit, mut out: Vec<Piece>, paint: stage.Color, seat: stage.Color, f: building.Frame) {
+    put_piece(mut out, k.paint, paint, f)
+    put_piece(mut out, k.rubber, rgb(0.026, 0.025, 0.024), f)
+    put_piece(mut out, k.metal, rgb(0.36, 0.355, 0.34), f)
+    put_piece(mut out, k.dark, rgb(0.028, 0.028, 0.030), f)
+    put_piece(mut out, k.seat, seat, f)
+    put_piece(mut out, k.red, rgb(0.36, 0.012, 0.010), f)
+    put_piece(mut out, k.glass, rgb(0.50, 0.51, 0.50), f)
+}
+
+const AXLE: f32 = 0.345
+const BACK: f32 = -0.525
+const FRONT: f32 = 0.525
+
+/// Tyre, rim, hub and spokes round `(x, y)`. `sag` is how far a flat tyre lets the rim down.
+priv fn cycle_wheel(mut k: CycleKit, cut: Cut, x: f32, sag: f32) {
+    let y = AXLE - sag
+    let around = cut.of(34, 13)
+    let tyre = building.Maker.new(DIRT)
+    tyre.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, 0.0175, cut.of(6, 3)), path: circle_at(x, y, 0.327, around), path_closed: true, up: math.Vec3.Z })
+    if sag > 0.0 {
+        // Without air the tyre spreads under the rim.
+        for v in mut tyre.mesh.vertices {
+            let under = std.f32.max(0.0, 0.030 - v.position.y)
+            v.position = building.v3(v.position.x, std.f32.max(v.position.y, 0.001), v.position.z * (1.0 + under * 26.0))
+        }
+    }
+    k.rubber.append(tyre.mesh, building.Frame {})
+    if cut.fine {
+        k.metal.sweep(building.Sweep { section: building.rectangle(building.v2(-0.0125, -0.0085), building.v2(0.0125, 0.0085)), path: circle_at(x, y, 0.304, around), path_closed: true, up: math.Vec3.Z })
+        let hub = building.Frame { origin: building.v3(x, y, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }
+        k.metal.lathe(hub, turned_mm([0.0, -58.0, 7.0, -58.0, 7.0, -34.0, 21.0, -33.0, 21.0, -30.0, 11.0, -27.0, 11.0, 27.0, 21.0, 30.0, 21.0, 33.0, 7.0, 34.0, 7.0, 58.0, 0.0, 58.0]), 8)
+    }
+    let count = cut.of(28, 8)
+    let thick = if cut.fine { 0.0011f32 } else { 0.0016 }
+    for i in 0..count {
+        let side = if i % 2 == 0 { 1.0f32 } else { -1.0 }
+        // Spokes leave the hub sideways and cross their neighbours.
+        let lean = if i % 4 < 2 { 0.9f32 } else { -0.9 }
+        let (s, c) = std.f32.sin_cos(i.to_f32() / count.to_f32() * building.TURN)
+        let (hs, hc) = std.f32.sin_cos(i.to_f32() / count.to_f32() * building.TURN + lean)
+        rod(mut k.metal, building.v3(x + hc * 0.020, y + hs * 0.020, side * 0.031), building.v3(x + c * 0.296, y + s * 0.296, side * 0.002), thick, 3)
+    }
+}
+
+priv fn circle_at(x: f32, y: f32, radius: f32, steps: u64) -> Vec<math.Vec3> { [p.extend(0.0) for p in building.circle(building.v2(x, y), radius, steps)] }
+
+/// A strip bent over a wheel, from `from` to `to` in degrees, a little proud of the tyre.
+priv fn mudguard(mut m: building.Maker, cut: Cut, x: f32, from: f32, to: f32) {
+    let path: Vec<math.Vec3> = []
+    for p in building.arc(building.v2(x, AXLE), 0.366, from * 0.017453292, to * 0.017453292, cut.of(12, 5)) { path.push(p.extend(0.0)) }
+    let section: Vec<math.Vec2> = if cut.fine { [building.v2(-0.024, -0.010), building.v2(-0.015, 0.001), building.v2(0.0, 0.005), building.v2(0.015, 0.001), building.v2(0.024, -0.010), building.v2(0.0, 0.002)] } else { [building.v2(-0.022, -0.008), building.v2(0.0, 0.004), building.v2(0.022, -0.008)] }
+    // The path turns over the wheel, so its own up is away from the axle on either way round.
+    m.sweep(building.Sweep { section: turned_round(section), path: move path, up: math.Vec3.Z, caps: false })
+}
+
+/// Swaps right and up in a section, for paths that lie in the xy plane with z as their up.
+priv fn turned_round(section: [math.Vec2]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [building.v2(p.y, p.x) for p in section]
+    if building.signed_area(out) < 0.0 { out.reverse() }
+    out
+}
+
+/// A bicycle on its own wheels, without the lean. Under 6,000 triangles.
+pub fn bicycle(kind: Cycle, seed: u32) -> Vec<Piece> { cycle_in(kind, Cut { fine: true }, seed, building.Frame {}) }
+
+/// The same one seen from across the street. Under 800 triangles.
+pub fn far_bicycle(kind: Cycle, seed: u32) -> Vec<Piece> { cycle_in(kind, Cut { fine: false }, seed, building.Frame {}) }
+
+priv fn cycle_paint(kind: Cycle, seed: u32) -> stage.Color {
+    match (chance(seed, 71) * 5.0).to_u32() {
+        0 => rgb(0.50, 0.50, 0.47)
+        1 => rgb(0.022, 0.024, 0.028)
+        2 => rgb(0.030, 0.085, 0.060)
+        3 => if kind == .Town { rgb(0.17, 0.30, 0.31) } else { rgb(0.21, 0.022, 0.026) }
+        _ => if kind == .Town { rgb(0.24, 0.035, 0.030) } else { rgb(0.035, 0.065, 0.16) }
+    }
+}
+
+priv fn cycle_in(kind: Cycle, cut: Cut, seed: u32, stand: building.Frame) -> Vec<Piece> {
+    let k = CycleKit.new()
+    let town = kind == .Town
+    let sag = if town { 0.0f32 } else { 0.026 }
+    let sides = cut.of(8, 3)
+    cycle_wheel(mut k, cut, BACK, sag)
+    let crank = building.v3(-0.09, 0.285, 0.0)
+    let clamp = if town { building.v3(-0.243, 0.755, 0.0) } else { building.v3(-0.262, 0.815, 0.0) }
+    let (low, top) = (building.v3(0.352, 0.715, 0.0), building.v3(0.316, 0.825, 0.0))
+    rod(mut k.paint, crank, clamp, 0.0145, sides)
+    rod(mut k.paint, low, top, 0.0180, sides)
+    if town {
+        // One low tube bends down from the head to the crank, and a second one follows it.
+        bent(mut k.paint, through([low, building.v3(0.235, 0.50, 0.0), building.v3(0.07, 0.335, 0.0), crank], cut.of(4, 1)), 0.0190, sides)
+        bent(mut k.paint, through([top.lerp(low, 0.35), building.v3(0.165, 0.565, 0.0), building.v3(-0.02, 0.445, 0.0), building.v3(-0.148, 0.465, 0.0)], cut.of(4, 1)), 0.0125, sides)
+    } else {
+        rod(mut k.paint, low, crank, 0.0160, sides)
+        rod(mut k.paint, top.lerp(low, 0.18), clamp.lerp(crank, 0.06), 0.0145, sides)
+    }
+    let axle = building.v3(BACK, AXLE - sag, 0.0)
+    for side in [1.0f32, -1.0f32] {
+        let out = building.v3(0.0, 0.0, side * 0.055)
+        let near = building.v3(0.0, 0.0, side * 0.026)
+        rod(mut k.paint, crank.add(near), axle.add(out), 0.0085, cut.of(6, 3))
+        rod(mut k.paint, clamp.lerp(crank, if town { 0.18 } else { 0.05 }).add(near.scale(0.6)), axle.add(out), 0.0070, cut.of(6, 3))
+    }
+    // Seat post and saddle.
+    let lift = 0.13 + chance(seed, 3) * 0.05
+    let seat = clamp.add(building.v3(-0.309 * lift, 0.951 * lift, 0.0))
+    rod(mut k.metal, clamp, seat, 0.0125, cut.of(6, 3))
+    let saddle = if cut.fine {
+        ribs([-140.0, 14.0, 10.0, 40.0, 0.0, -128.0, 16.0, 22.0, 72.0, 0.0, -90.0, 14.0, 26.0, 80.0, 0.0, -40.0, 8.0, 24.0, 56.0, 0.0, 10.0, 6.0, 20.0, 30.0, 0.0, 80.0, 6.0, 17.0, 20.0, 0.0, 122.0, 2.0, 11.0, 13.0, 0.0])
+    } else { ribs([-135.0, 14.0, 20.0, 66.0, 0.0, -40.0, 8.0, 22.0, 56.0, 0.0, 120.0, 4.0, 13.0, 15.0, 0.0]) }
+    loft(mut k.seat, building.Frame.turned(seat.add(building.v3(0.012, 0.022, 0.0)), math.Quat.from_axis_angle(math.Vec3.Z, jitter(seed, 4, 0.07))), saddle, cut.of(10, 4), 0.85)
+    if cut.fine {
+        for side in [1.0f32, -1.0] { rod(mut k.metal, seat.add(building.v3(-0.09, 0.006, side * 0.022)), seat.add(building.v3(0.07, 0.004, side * 0.018)), 0.0035, 4) }
+        // The joint where frame tubes meet, and the bolt that holds the saddle.
+        k.paint.lathe(building.Frame { origin: crank, x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, turned_mm([0.0, -36.0, 21.0, -36.0, 21.0, 36.0, 0.0, 36.0]), 10)
+        k.metal.lathe(building.Frame { origin: clamp.add(building.v3(0.004, -0.012, 0.0)), x: building.v3(0.951, 0.309, 0.0), y: building.v3(-0.309, 0.951, 0.0), z: math.Vec3.Z }, turned_mm([14.0, 0.0, 19.0, 0.0, 19.0, 15.0, 12.0, 15.0]), 10)
+    }
+    cycle_drive(mut k, cut, crank, axle, seed)
+    if cut.fine {
+        if town { cycle_carrier(mut k, cut, axle, clamp) } else { k.red.block(building.v3(-0.318, 0.70, -0.018), building.v3(-0.298, 0.735, 0.018), 0.003) }
+    }
+    if town { mudguard(mut k.paint, cut, BACK, 12.0, 178.0) }
+
+    // Everything that turns with the handlebar.
+    let front = CycleKit.new()
+    cycle_front(mut front, cut, kind, low, top, seed)
+    let axis = top.sub(low).normalize_or_zero()
+    let q = math.Quat.from_axis_angle(axis, jitter(seed, 5, 0.30) + 0.22)
+    let turned = building.Frame.turned(low.sub(q.mul_vec3(low)), q)
+    let out: Vec<Piece> = []
+    let paint = cycle_paint(kind, seed)
+    let leather = if town { rgb(0.085, 0.042, 0.022) } else { rgb(0.022, 0.022, 0.024) }
+    let whole = CycleKit.new()
+    whole.join(k, building.Frame {})
+    whole.join(front, turned)
+    whole.finish(mut out, paint, leather, stand)
+    out
+}
+
+priv fn CycleKit.join(mut k: CycleKit, other: CycleKit, f: building.Frame) {
+    if !other.paint.mesh.indices.is_empty() { k.paint.append(other.paint.mesh, f) }
+    if !other.rubber.mesh.indices.is_empty() { k.rubber.append(other.rubber.mesh, f) }
+    if !other.metal.mesh.indices.is_empty() { k.metal.append(other.metal.mesh, f) }
+    if !other.dark.mesh.indices.is_empty() { k.dark.append(other.dark.mesh, f) }
+    if !other.seat.mesh.indices.is_empty() { k.seat.append(other.seat.mesh, f) }
+    if !other.red.mesh.indices.is_empty() { k.red.append(other.red.mesh, f) }
+    if !other.glass.mesh.indices.is_empty() { k.glass.append(other.glass.mesh, f) }
+}
+
+/// Chainwheel on the +z side, cranks, pedals, chain and sprocket.
+priv fn cycle_drive(mut k: CycleKit, cut: Cut, crank: math.Vec3, axle: math.Vec3, seed: u32) {
+    let z: f32 = 0.046
+    // The crank on the -z side points up and forward, so that a rack fits beside it.
+    let turn = -2.45 + jitter(seed, 6, 0.25)
+    let (s, c) = std.f32.sin_cos(turn)
+    for side in [1.0f32, -1.0f32] {
+        let end = crank.add(building.v3(c * 0.17 * side, s * 0.17 * side, side * 0.075))
+        rod(mut k.metal, crank.add(building.v3(0.0, 0.0, side * 0.060)), end, 0.0085, cut.of(6, 3))
+        let foot = building.Frame.turned(end.add(building.v3(0.0, 0.0, side * 0.052)), math.Quat.from_axis_angle(math.Vec3.Z, jitter(seed, if side > 0.0 { 7 } else { 8 }, 0.5)))
+        k.dark.block_on(foot, building.v3(-0.045, -0.012, -0.045), building.v3(0.045, 0.012, 0.045), if cut.fine { 0.004 } else { 0.0 })
+    }
+    let ring: Vec<math.Vec3> = [p.extend(z) for p in building.circle(crank.truncate(), 0.088, cut.of(20, 7))]
+    k.dark.sweep(building.Sweep { section: building.rectangle(building.v2(-0.006, -0.0015), building.v2(0.006, 0.0015)), path: move ring, path_closed: true, up: math.Vec3.Z })
+    if !cut.fine { return }
+    for i in 0..5u64 {
+        let (a, b) = std.f32.sin_cos(i.to_f32() * 1.2566 + turn)
+        rod(mut k.metal, crank.add(building.v3(0.0, 0.0, z)), crank.add(building.v3(b * 0.084, a * 0.084, z)), 0.0055, 4)
+    }
+    // The chain runs over both wheels as one loop.
+    let loop_line: Vec<math.Vec3> = []
+    for p in building.arc(crank.truncate(), 0.092, -1.45, 1.75, 9) { loop_line.push(p.extend(z)) }
+    for p in building.arc(axle.truncate(), 0.034, 1.75, 4.83, 5) { loop_line.push(p.extend(z)) }
+    k.dark.sweep(building.Sweep { section: building.rectangle(building.v2(-0.0045, -0.003), building.v2(0.0045, 0.003)), path: move loop_line, path_closed: true, up: math.Vec3.Z })
+    k.metal.lathe(building.Frame { origin: axle, x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, turned_mm([0.0, 34.0, 33.0, 34.0, 33.0, 50.0, 0.0, 52.0]), 12)
+}
+
+/// Carrier over the back wheel, its stays, the stand and the red lamp.
+priv fn cycle_carrier(mut k: CycleKit, cut: Cut, axle: math.Vec3, clamp: math.Vec3) {
+    let (x0, x1, y) = (-0.72f32, -0.33f32, 0.742f32)
+    let rim: Vec<math.Vec3> = [building.v3(x1, y, 0.055), building.v3(x0 + 0.03, y, 0.060), building.v3(x0, y, 0.035), building.v3(x0, y, -0.035), building.v3(x0 + 0.03, y, -0.060), building.v3(x1, y, -0.055)]
+    k.metal.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, 0.0050, 5), path: move rim, path_closed: true })
+    for z in [-0.028f32, 0.0, 0.028] { rod(mut k.metal, building.v3(x0 + 0.004, y, z), building.v3(x1, y, z), 0.0030, 4) }
+    for side in [1.0f32, -1.0f32] {
+        rod(mut k.metal, axle.add(building.v3(0.0, 0.015, side * 0.062)), building.v3(-0.575, y, side * 0.060), 0.0042, 5)
+        rod(mut k.metal, axle.add(building.v3(0.0, 0.015, side * 0.062)), building.v3(-0.68, y, side * 0.058), 0.0036, 4)
+        rod(mut k.metal, building.v3(x1, y, side * 0.05), clamp.add(building.v3(0.01, -0.06, side * 0.016)), 0.0036, 4)
+    }
+    k.red.block(building.v3(x0 - 0.022, y - 0.035, -0.032), building.v3(x0 - 0.003, y + 0.004, 0.032), 0.006)
+    // The kick stand is folded up while the rack holds the bicycle.
+    rod(mut k.metal, building.v3(-0.17, 0.275, -0.045), building.v3(-0.42, 0.225, -0.075), 0.0065, cut.of(6, 3))
+}
+
+/// Front wheel, fork, bar and lamp in their straight position.
+priv fn cycle_front(mut k: CycleKit, cut: Cut, kind: Cycle, low: math.Vec3, top: math.Vec3, seed: u32) {
+    let town = kind == .Town
+    let sides = cut.of(7, 3)
+    cycle_wheel(mut k, cut, FRONT, 0.0)
+    let axle = building.v3(FRONT, AXLE, 0.0)
+    let up = top.sub(low).normalize_or_zero()
+    let crown = low.sub(up.scale(0.018))
+    for side in [1.0f32, -1.0f32] {
+        let at = building.v3(0.0, 0.0, side * 0.032)
+        let down = through([crown.add(at), building.v3(0.462, 0.45, side * 0.043), axle.add(building.v3(0.0, 0.0, side * 0.050))], cut.of(4, 1))
+        bent(mut k.paint, down, 0.0100, sides)
+        if cut.fine { rod(mut k.metal, crown.add(at.scale(1.35)), crown.add(at.scale(-0.2)), 0.012, 6) }
+    }
+    if town { mudguard(mut k.paint, cut, FRONT, 25.0, 172.0) }
+    // Stem and bar.
+    let head = top.add(up.scale(if town { 0.13 } else { 0.075 }))
+    rod(mut k.metal, top, head, 0.0115, sides)
+    let bar_at = if town { head.add(building.v3(0.035, 0.012, 0.0)) } else { head.add(building.v3(0.085, 0.004, 0.0)) }
+    rod(mut k.metal, head.sub(up.scale(0.008)), bar_at, 0.0120, sides)
+    for side in [1.0f32, -1.0f32] {
+        let knots: Vec<math.Vec3> = if town {
+            [bar_at, bar_at.add(building.v3(0.035, 0.045, side * 0.12)), bar_at.add(building.v3(-0.02, 0.072, side * 0.245)), bar_at.add(building.v3(-0.20, 0.052, side * 0.295))]
+        } else {
+            [bar_at, bar_at.add(building.v3(-0.004, 0.006, side * 0.14)), bar_at.add(building.v3(-0.045, 0.018, side * 0.29))]
+        }
+        let path = through(knots, cut.of(4, 1))
+        bent(mut k.metal, path, 0.0110, sides)
+        let end = path[path.len() - 1]
+        let into = end.sub(path[path.len() - 2]).normalize_or_zero()
+        rod(mut k.dark, end.sub(into.scale(0.105)), end.add(into.scale(0.012)), 0.0165, sides)
+        if cut.fine {
+            // Brake lever, and its cable in a bow to the brake.
+            let grip = end.sub(into.scale(0.135))
+            let reach = end.sub(into.scale(0.02)).add(building.v3(if town { 0.0 } else { 0.05 }, -0.045, if town { side * 0.02 } else { 0.0 }))
+            rod(mut k.metal, grip.add(building.v3(0.01, -0.012, 0.0)), reach, 0.0050, 4)
+            let goal = if side > 0.0 { crown.add(building.v3(0.035, 0.03, 0.0)) } else { top.add(building.v3(-0.03, -0.03, 0.022)) }
+            bent(mut k.dark, through([grip.add(building.v3(0.012, -0.008, 0.0)), grip.lerp(goal, 0.35).add(building.v3(0.10, 0.085, 0.0)), goal.add(building.v3(0.055, 0.06, 0.0)), goal], 4), 0.0024, 3)
+        }
+    }
+    if cut.fine {
+        // The brake over the tyre.
+        k.dark.block(crown.add(building.v3(0.012, -0.055, -0.036)), crown.add(building.v3(0.034, 0.012, 0.036)), 0.006)
+        let lamp = building.Frame { origin: crown.add(building.v3(0.075, 0.075, 0.0)), x: math.Vec3.Z.neg(), y: math.Vec3.X, z: math.Vec3.Y.neg() }
+        if town || chance(seed, 9) < 0.5 {
+            k.metal.lathe(lamp, turned_mm([0.0, -38.0, 14.0, -34.0, 26.0, -14.0, 31.0, 4.0, 29.0, 6.0]), 12)
+            k.glass.lathe(lamp, turned_mm([29.0, 5.0, 20.0, 9.0, 0.0, 11.0]), 12)
+            rod(mut k.metal, crown.add(building.v3(0.02, 0.02, 0.0)), crown.add(building.v3(0.075, 0.045, 0.0)), 0.004, 4)
+        }
+    }
+    if town { cycle_basket(mut k, cut, bar_at) }
+}
+
+/// A wire basket hung on the bar.
+priv fn cycle_basket(mut k: CycleKit, cut: Cut, bar: math.Vec3) {
+    let (x0, x1, y1, y0) = (bar.x + 0.055, bar.x + 0.305, bar.y - 0.005, bar.y - 0.225)
+    for (y, grow, r) in [(y1, 0.0f32, 0.0036f32), (mix(y0, y1, 0.66), -0.010, 0.0017), (mix(y0, y1, 0.33), -0.020, 0.0017), (y0, -0.030, 0.0026)] {
+        let (a, b, z) = (x0 - grow * 0.4, x1 + grow, 0.175 + grow)
+        k.dark.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, r, if cut.fine { 4 } else { 3 }), path: [building.v3(a, y, z), building.v3(a, y, -z), building.v3(b, y, -z), building.v3(b, y, z)], path_closed: true })
+    }
+    let (na, nb) = (cut.of(9, 2), cut.of(7, 1))
+    let wire: f32 = 0.0014
+    for i in 0..na + 1 {
+        let t = i.to_f32() / na.to_f32() * 2.0 - 1.0
+        for (top, foot) in [(x0, x0 + 0.012), (x1, x1 - 0.030)] { rod(mut k.dark, building.v3(top, y1, t * 0.175), building.v3(foot, y0, t * 0.145), wire, 3) }
+        rod(mut k.dark, building.v3(x0 + 0.012, y0, t * 0.145), building.v3(x1 - 0.030, y0, t * 0.145), wire, 3)
+    }
+    for i in 1..nb {
+        let t = i.to_f32() / nb.to_f32()
+        for side in [1.0f32, -1.0f32] { rod(mut k.dark, building.v3(mix(x0, x1, t), y1, side * 0.175), building.v3(mix(x0 + 0.012, x1 - 0.030, t), y0, side * 0.145), wire, 3) }
+    }
+}
+
+/// A bicycle leaning on a [[cycle_rack]], in the rack's own place. `side` is 1 for the +z side of the rack, -1 for the
+/// other, so that two fit. It is tied to one leg with a shackle lock.
+pub fn racked_bicycle(kind: Cycle, side: f32, fine: bool, seed: u32) -> Vec<Piece> {
+    // The saddle tube stands beside a leg of the rack, 40 mm away at the height of the top bar.
+    let slip = -0.135 + jitter(seed, 11, 0.03)
+    let lean = 0.055 + chance(seed, 12) * 0.02
+    let foot = 0.047 + std.f32.sin(lean) * 0.676
+    let turn = if side > 0.0 { 0.0f32 } else { std.f32.PI }
+    let q = math.Quat.from_rotation_y(turn).mul(math.Quat.from_axis_angle(math.Vec3.X, -lean))
+    let stand = building.Frame.turned(math.Quat.from_rotation_y(turn).mul_vec3(building.v3(slip, 0.0, foot)), q)
+    let out = cycle_in(kind, Cut { fine }, seed, stand)
+    if fine {
+        let box = building.Maker.new(STEEL)
+        let bow = building.Maker.new(STEEL)
+        // The bow goes round both tubes; the bar closes it on the open side.
+        let tube = stand.point(building.v3(-0.205, 0.64, 0.0))
+        let leg = math.Quat.from_rotation_y(turn).mul_vec3(building.v3(-0.376, 0.50, 0.0))
+        let along = building.v3(tube.x - leg.x, 0.0, tube.z - leg.z)
+        let d = along.normalize_or_zero()
+        let across = building.v3(-d.z, 0.0, d.x)
+        let middle = building.v3((tube.x + leg.x) * 0.5, 0.535, (tube.z + leg.z) * 0.5)
+        let reach = std.f32.max(along.length() * 0.5 + 0.035, 0.085)
+        let line_of: Vec<math.Vec3> = [middle.sub(d.scale(reach)).add(across.scale(0.048))]
+        for p in building.arc(math.Vec2.ZERO, 0.048, std.f32.PI * 0.5, std.f32.PI * -0.5, 8) { line_of.push(middle.add(d.scale(reach - 0.045 + p.x)).add(across.scale(p.y))) }
+        line_of.push(middle.sub(d.scale(reach)).sub(across.scale(0.048)))
+        bow.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, 0.0070, 7), path: move line_of, caps: false })
+        box.tube([middle.sub(d.scale(reach)).add(across.scale(0.082)), middle.sub(d.scale(reach)).sub(across.scale(0.082))], 0.0165, 10, math.Vec3.Y)
+        put_piece(mut out, bow, rgb(0.24, 0.24, 0.24), building.Frame {})
+        put_piece(mut out, box, rgb(0.028, 0.028, 0.030), building.Frame {})
+    }
+    out
+}

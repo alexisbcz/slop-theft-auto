@@ -1,0 +1,42 @@
+namespace stage
+
+/// How strong sun and sky are for one height of the sun, in the units of `docs/lighting.md`.
+@derive(Copy)
+pub struct Daylight {
+    pub sun: f32
+    pub sky: f32
+}
+
+/// Sine of the sun's height, lux on a surface that faces the sun, lux from the sky on open ground. Worked out with the
+/// air of `air.wgsl` for a clear day.
+const DAYLIGHT: [[f32; 3]; 15] = [
+    [-0.250, 0.0, 0.03],
+    [-0.208, 0.0, 0.032],
+    [-0.156, 0.0, 0.12],
+    [-0.105, 0.0, 4.6],
+    [-0.077, 0.0, 30.0],
+    [-0.035, 0.0, 270.0],
+    [0.0, 200.0, 880.0],
+    [0.035, 1200.0, 1960.0],
+    [0.070, 7200.0, 3350.0],
+    [0.104, 16200.0, 4760.0],
+    [0.208, 42900.0, 8380.0],
+    [0.342, 66000.0, 11800.0],
+    [0.500, 82000.0, 14700.0],
+    [0.669, 92500.0, 16900.0],
+    [0.866, 100000.0, 18900.0],
+]
+
+/// The light of a clear day or night with the sun in this direction. Use it to fill [[Mood]].
+pub fn daylight(sun: math.Vec3) -> Daylight {
+    let up = sun.normalize_or_zero().y
+    let last = DAYLIGHT.len() - 1
+    let k: u64 = 0
+    while k + 1 < last && DAYLIGHT[k + 1][0] <= up { k += 1 }
+    let (a, b) = (DAYLIGHT[k], DAYLIGHT[k + 1])
+    let t = std.f32.clamp((up - a[0]) / (b[0] - a[0]), 0.0, 1.0)
+    // Twilight falls by the same factor for each degree, so mix the logarithms.
+    let sky = std.f32.exp(std.f32.lerp(std.f32.ln(a[2]), std.f32.ln(b[2]), t))
+    let bright = std.f32.lerp(a[1], b[1], t)
+    Daylight { sun: sun_lux(bright), sky: sky_lux(sky) }
+}

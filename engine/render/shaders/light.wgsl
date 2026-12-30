@@ -77,6 +77,11 @@ fn lit(base: vec3f, gloss: f32, tight: f32, world: vec3f, normal: vec3f, at: vec
   let half_way = normalize(view + globals.sun.xyz);
   let shine = pow(max(dot(normal, half_way), 0.0), tight) * gloss;
   let rim = pow(1.0 - max(dot(normal, view), 0.0), 5.0) * 0.12 * open;
+  if globals.look.y > 0.5 {
+    // The same sun and sky as on models.
+    let day = sunlight(world, normal, facing) * max(facing, 0.0) * cloud_shade(world) * sun_light();
+    return hazed((base + shine) * day + (base * open + rim) * sky_around(normal), -view, distance, 1.0);
+  }
   let light = base * (sky + sun * vec3f(1.0, 0.965, 0.91)) + vec3f(shine * sun) + globals.sky.rgb * rim;
 
   let fog = 1.0 - exp(-distance * globals.air.w - pow(distance * globals.air.w * 0.9, 2.0));

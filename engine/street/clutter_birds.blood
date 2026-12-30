@@ -1,0 +1,170 @@
+namespace streets
+
+/// What a pigeon is doing. All are still poses.
+@derive(Copy, Eq)
+pub enum Perch { Stand, Peck, Walk, Rest }
+
+/// A street pigeon, 0.30 long, its beak towards +x, feet on the ground at the origin. Under 900 triangles. One in three
+/// is chequered, one in eight nearly black.
+pub fn pigeon(perch: Perch, seed: u32) -> Vec<Piece> {
+    let body = building.Maker.new(DIRT)
+    let neck = building.Maker.new(STEEL)
+    let wing = building.Maker.new(DIRT)
+    let bars = building.Maker.new(DIRT)
+    let feet = building.Maker.new(DIRT)
+    let beak = building.Maker.new(DIRT)
+    let eye = building.Maker.new(ENAMEL)
+    // Down for pecking, up a little when it struts.
+    let pitch = match perch { .Peck => -0.42f32, .Walk => 0.10, .Rest => 0.08, .Stand => 0.30 + jitter(seed, 1, 0.10) }
+    let hip = match perch { .Rest => 0.058f32, .Peck => 0.108, _ => 0.112 }
+    let trunk = building.Frame.turned(building.v3(0.0, hip, 0.0), math.Quat.from_axis_angle(math.Vec3.Z, pitch))
+    let puff = if perch == .Rest { 1.12f32 } else { 1.0 }
+
+    // Trunk from tail to shoulders, then the tail as a flat fan.
+    let spine = ribs([-118.0, 4.0, 10.0, 15.0, -6.0, -95.0, 4.0, 19.0, 27.0, -4.0, -60.0, 2.0, 34.0, 43.0, 0.0, -20.0, -1.0, 45.0, 52.0, 3.0, 20.0, 0.0, 49.0, 53.0, 8.0, 52.0, 6.0, 43.0, 45.0, 22.0, 72.0, 15.0, 33.0, 33.0, 38.0, 84.0, 22.0, 20.0, 20.0, 46.0])
+    let fat: Vec<Rib> = []
+    for r in spine { fat.push(Rib { high: r.high * puff, wide: r.wide * puff, ..r }) }
+    loft(mut body, trunk, fat, 12, 0.95)
+    let tail: Vec<math.Vec3> = []
+    for (x, y, wide, drop) in [(-0.085f32, 0.014f32, 0.022f32, 0.004f32), (-0.140, 0.006, 0.026, 0.004), (-0.200, -0.004, 0.033, 0.005)] {
+        for i in 0..5u64 {
+            let t = 1.0 - i.to_f32() * 0.5
+            tail.push(trunk.point(building.v3(x, y - t * t * drop, t * wide)))
+        }
+    }
+    // Rows run to the back, so the sheet looks down first; both sides are drawn.
+    drape(mut wing, tail[0..10], 5, false, true)
+    drape(mut bars, tail[5..15], 5, false, true)
+
+    // Neck and head follow a curve from the shoulders.
+    let root = trunk.point(building.v3(0.060, 0.012, 0.0))
+    let head = match perch {
+        .Stand => root.add(building.v3(0.020, 0.088, 0.0))
+        .Walk => root.add(building.v3(0.040 + jitter(seed, 2, 0.012), 0.070, 0.0))
+        .Rest => root.add(building.v3(0.012, 0.046, 0.0))
+        .Peck => building.v3(root.x + 0.052, 0.030, 0.0)
+    }
+    let nod = match perch { .Peck => -1.05f32, .Rest => -0.15, _ => -0.10 }
+    let bend = match perch { .Peck => root.lerp(head, 0.5).add(building.v3(0.018, 0.004, 0.0)), _ => root.lerp(head, 0.5).add(building.v3(0.013, -0.004, 0.0)) }
+    let line_of = through([root, bend, head], 3)
+    let throat: Vec<Rib> = []
+    for i in 0..line_of.len() {
+        let d = line_of[std.num.min(i + 1, line_of.len() - 1)].sub(line_of[if i > 0 { i - 1 } else { 0 }])
+        let t = i.to_f32() / 6.0
+        let r = (0.038 - 0.042 * t + 0.0205 * t * t) * puff
+        throat.push(Rib { x: line_of[i].x, y: line_of[i].y, high: r * 1.05, wide: r * 0.94, tilt: std.f32.atan2(d.y, d.x) })
+    }
+    loft(mut neck, building.Frame {}, throat, 10, 1.0)
+    // Looking a little to one side.
+    let look = if perch == .Peck { 0.0f32 } else { jitter(seed, 4, 0.7) }
+    let face = building.Frame.turned(head, math.Quat.from_rotation_y(look).mul(math.Quat.from_axis_angle(math.Vec3.Z, nod)))
+    loft(mut body, face, ribs([-17.0, 2.0, 7.0, 7.0, 0.0, -11.0, 3.0, 13.5, 12.0, 0.0, 0.0, 4.0, 16.0, 13.5, 0.0, 11.0, 3.0, 13.0, 10.5, 0.0, 20.0, 0.0, 7.0, 6.0, 0.0]), 9, 1.0)
+    loft(mut beak, face, ribs([17.0, 0.0, 4.4, 4.0, 0.0, 28.0, -2.0, 3.2, 2.6, -8.0, 37.0, -5.0, 1.2, 1.0, -20.0]), 6, 1.0)
+    let cere = building.Maker.new(DIRT)
+    loft(mut cere, face, ribs([17.0, 4.0, 2.4, 4.2, 0.0, 23.0, 3.0, 2.0, 3.4, -10.0]), 6, 1.0)
+    for side in [1.0f32, -1.0f32] {
+        eye.lathe(building.Frame { origin: face.point(building.v3(0.006, 0.006, side * 0.0118)), x: face.x.scale(side), y: face.z.scale(side), z: face.y.neg() }, turned_mm([3.4, 0.0, 2.6, 1.3, 0.0, 1.8]), 7)
+    }
+
+    // Folded wings: a shell over each side that ends in crossed dark feathers above the tail.
+    for side in [1.0f32, -1.0f32] {
+        let shell: Vec<math.Vec3> = []
+        for (x, low, high, off) in [(0.058f32, -0.10f32, 0.45f32, 0.0005f32), (0.045, -0.42, 0.85, 0.0035), (0.018, -0.55, 1.10, 0.0050), (-0.015, -0.55, 1.20, 0.0055), (-0.048, -0.42, 1.25, 0.0058), (-0.080, -0.20, 1.25, 0.0060), (-0.108, 0.05, 1.20, 0.0060)] {
+            for i in 0..5u64 { shell.push(trunk.point(plumage(x, mix(low, high, i.to_f32() / 4.0), off, puff, side))) }
+        }
+        wing_sheet(mut wing, shell, 5, side)
+        // Two bars across the back of the wing.
+        for (from, wide, low) in [(-0.040f32, 0.011f32, -0.40f32), (-0.068, 0.013, -0.22)] {
+            let strip: Vec<math.Vec3> = []
+            for x in [from, from - wide] {
+                for i in 0..5u64 {
+                    let t = i.to_f32() / 4.0
+                    strip.push(trunk.point(plumage(x - t * 0.014, mix(low, 0.95, t), 0.0080, puff, side)))
+                }
+            }
+            wing_sheet(mut bars, strip, 5, side)
+        }
+        // Long flight feathers.
+        let tips: Vec<math.Vec3> = [
+            trunk.point(building.v3(-0.085, -0.004, 0.040 * side)), trunk.point(building.v3(-0.085, 0.022, 0.034 * side)),
+            trunk.point(building.v3(-0.135, 0.004, 0.022 * side)), trunk.point(building.v3(-0.135, 0.020, 0.012 * side)),
+            trunk.point(building.v3(-0.178, 0.008, 0.006 * side)), trunk.point(building.v3(-0.178, 0.012, 0.001 * side)),
+        ]
+        wing_sheet(mut bars, tips, 2, side)
+        if chance(seed, 6) < 0.34 {
+            // Chequers.
+            for i in 0..9u32 {
+                let (x, t) = (0.020 - (i % 5).to_f32() * 0.017 + jitter(seed, 60 + i, 0.005), 0.25 + (i / 5).to_f32() * 0.32)
+                let angle = mix(-0.45, 1.0, t)
+                let p: Vec<math.Vec3> = [trunk.point(plumage(x, angle, 0.0075, puff, side)), trunk.point(plumage(x - 0.012, angle - 0.10, 0.0080, puff, side)), trunk.point(plumage(x - 0.009, angle + 0.20, 0.0080, puff, side))]
+                if side > 0.0 { bars.flat(p[0], p[2], p[1]) } else { bars.flat(p[0], p[1], p[2]) }
+            }
+        }
+    }
+
+    // Red legs. When it rests they are hidden.
+    if perch != .Rest {
+        for side in [1.0f32, -1.0f32] {
+            let step = if perch == .Walk { side * 0.030 } else { side * 0.006 }
+            let lift = if perch == .Walk && side < 0.0 { 0.012f32 } else { 0.0 }
+            let knee = building.v3(-0.004 + step * 0.4, 0.052 + lift, side * 0.022)
+            let foot = building.v3(0.006 + step, 0.0045 + lift, side * 0.024)
+            let thigh = building.v3(0.004, hip - 0.034, side * 0.022)
+            bent(mut feet, [thigh, knee, foot], 0.0028, 5)
+            for (angle, long) in [(0.0f32, 0.030f32), (0.62, 0.025), (-0.62, 0.025), (3.14, 0.014)] {
+                let (s, c) = std.f32.sin_cos(angle)
+                let toe = foot.add(building.v3(c * long, -0.003 - lift * 0.3, s * long))
+                rod(mut feet, foot, toe, 0.0020, 4)
+                feet.flat(toe.add(building.v3(s * 0.0014, 0.001, c * -0.0014)), toe.add(building.v3(s * -0.0014, 0.001, c * 0.0014)), toe.add(building.v3(c * 0.006, -0.0012, s * 0.006)))
+            }
+        }
+    }
+    let f = building.Frame.turned(math.Vec3.ZERO, math.Quat.from_rotation_y(jitter(seed, 7, 0.2)))
+    let black = chance(seed, 8) < 0.125
+    let out: Vec<Piece> = []
+    put_piece(mut out, body, if black { rgb(0.030, 0.031, 0.036) } else { rgb(0.115, 0.130, 0.155) }, f)
+    put_piece(mut out, neck, if chance(seed, 9) < 0.5 { rgb(0.032, 0.062, 0.056) } else { rgb(0.056, 0.044, 0.062) }, f)
+    put_piece(mut out, wing, if black { rgb(0.042, 0.043, 0.048) } else { rgb(0.235, 0.255, 0.285) }, f)
+    put_piece(mut out, bars, rgb(0.026, 0.026, 0.030), f)
+    put_piece(mut out, feet, rgb(0.27, 0.075, 0.065), f)
+    put_piece(mut out, beak, rgb(0.050, 0.047, 0.045), f)
+    put_piece(mut out, cere, rgb(0.48, 0.47, 0.44), f)
+    put_piece(mut out, eye, rgb(0.42, 0.11, 0.012), f)
+    out
+}
+
+/// A place just over the trunk: `x` along it, `angle` up from its widest line, `off` metres clear of the body.
+priv fn plumage(x: f32, angle: f32, off: f32, puff: f32, side: f32) -> math.Vec3 {
+    // The trunk at six stations: x, middle, half height, half width.
+    let at = [(-0.118f32, 0.004f32, 0.010f32, 0.015f32), (-0.095, 0.004, 0.019, 0.027), (-0.060, 0.002, 0.034, 0.043), (-0.020, -0.001, 0.045, 0.052), (0.020, 0.0, 0.049, 0.053), (0.060, 0.010, 0.040, 0.042)]
+    let k: u64 = 0
+    while k < 4 && x > at[k + 1].0 { k += 1 }
+    let t = std.f32.clamp((x - at[k].0) / (at[k + 1].0 - at[k].0), 0.0, 1.0)
+    let (s, c) = std.f32.sin_cos(angle)
+    let (high, wide) = (mix(at[k].2, at[k + 1].2, t) * puff + off, mix(at[k].3, at[k + 1].3, t) * puff + off)
+    building.v3(x, mix(at[k].1, at[k + 1].1, t) + s * high, c * wide * side)
+}
+
+/// Rows from front to back, columns from low to high, on the side `side` of the bird.
+priv fn wing_sheet(mut m: building.Maker, rows: [math.Vec3], across: u64, side: f32) {
+    if side > 0.0 { drape(mut m, rows, across, false, false) } else {
+        let other: Vec<math.Vec3> = []
+        for j in 0..rows.len() / across { for i in 0..across { other.push(rows[j * across + across - 1 - i]) } }
+        drape(mut m, other, across, false, false)
+    }
+}
+
+/// A few pigeons round something to eat, all in one set of meshes.
+pub fn pigeon_flock(count: u32, spread: f32, seed: u32, ground: (f32, f32) -> f32) -> Vec<Piece> {
+    let heap = Heap.new()
+    for i in 0..count {
+        let k = seed * 43 + i
+        let (s, c) = std.f32.sin_cos((i.to_f32() + chance(k, 1) * 0.7) / count.to_f32() * building.TURN)
+        let r = spread * (0.35 + chance(k, 2) * 0.65)
+        let perch: Perch = match (chance(k, 3) * 5.0).to_u32() { 0 | 1 => .Peck, 2 | 3 => .Walk, _ => .Stand }
+        // Most look towards the middle.
+        let turn = std.f32.atan2(s, -c) + jitter(k, 4, 1.1)
+        heap.add(pigeon(perch, k), resting(c * r, s * r, turn, ground))
+    }
+    heap.pieces()
+}

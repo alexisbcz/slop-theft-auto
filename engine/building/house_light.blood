@@ -1,0 +1,177 @@
+namespace building
+
+// Light behind the windows of a street at night. Values in candela per square metre, as counted in real streets.
+
+/// Light of brightness 1 from a lamp of so many kelvin, 2200 to 4000, as measured for LED lamps.
+pub fn warm_white(kelvin: f32) -> stage.Color {
+    let rows: [(f32, stage.Color); 4] = [
+        (2200.0, stage.Color { r: 2.31, g: 0.70, b: 0.07 }),
+        (2700.0, stage.Color { r: 1.93, g: 0.81, b: 0.19 }),
+        (3000.0, stage.Color { r: 1.77, g: 0.85, b: 0.27 }),
+        (4000.0, stage.Color { r: 1.41, g: 0.92, b: 0.53 }),
+    ]
+    let k = std.f32.clamp(kelvin, 2200.0, 4000.0)
+    let i: u64 = 0
+    while i < 2 && k > rows[i + 1].0 { i += 1 }
+    let (a, b) = (rows[i], rows[i + 1])
+    let t = (k - a.0) / (b.0 - a.0)
+    stage.Color { r: std.f32.lerp(a.1.r, b.1.r, t), g: std.f32.lerp(a.1.g, b.1.g, t), b: std.f32.lerp(a.1.b, b.1.b, t) }
+}
+
+/// Tint that makes [[GLOW]] send out `color` with so many candela per square metre. Undoes the colour and strength of
+/// that material.
+pub fn glowing(color: stage.Color, nits: f32) -> stage.Color {
+    let k = stage.nits(nits) / 3.0
+    stage.Color { r: color.r * k, g: color.g * k / 0.72, b: color.b * k / 0.38 }
+}
+
+/// Share of the flats with a light on in the evening. Counted: at most half.
+const FLATS_LIT: f32 = 0.36
+/// Mean brightness of an open shop, seen through its window.
+const SHOP_NITS: f32 = 50.0
+/// Part of it that has bounced off walls and ceiling. The rest comes from the shop's own lamp.
+const SHOP_WALLS: f32 = 0.25
+/// What the lamps of one shop give in every direction, in candela. They put about 400 lux on its shelves.
+const SHOP_CANDELA: f32 = 620.0
+
+fn flat_is_lit(seed: u32) -> bool { window_chance(seed, 73) < FLATS_LIT }
+
+/// Brightness of a lit flat: 1 to 30, 6 on average, so most are dim and a few are bright.
+fn flat_nits(seed: u32) -> f32 { std.f32.pow(30.0, std.f32.pow(window_chance(seed, 74), 1.65)) }
+
+/// Nobody buys the same bulb as the neighbour: 2300 to 3200 K, and now and then a cold one.
+fn flat_colour(seed: u32) -> stage.Color {
+    let luck = window_chance(seed, 76)
+    warm_white(if luck > 0.88 { 4000.0 } else { 2300.0 + luck * 1000.0 })
+}
+
+/// Mean of `open` over the meshes below, as seen through the window from the street without furniture. Dividing by it
+/// makes the mean brightness of a window what was asked for.
+const ROOM_MEAN: f32 = 0.55
+const SHOP_MEAN: f32 = 0.28
+const BLIND_MEAN: f32 = 0.65
+
+/// The walls and ceiling of a room in the light of its lamp: brightest round the lamp, dim in the corners. Furniture
+/// stands dark before it. On GLOW, `open` is the share of the light that a place gives.
+fn lit_walls(r: WindowRoom) -> stage.Mesh {
+    let m = Maker.new(GLOW)
+    let e: f32 = 0.025
+    let (x0, x1) = (-r.width * 0.5 + e, r.width * 0.5 - e)
+    let (y0, y1) = (-r.sill + e, r.height - r.sill - e)
+    let (z0, z1) = (-r.wall - e, -r.wall - r.depth + e)
+    let lamp = v3(0.0, y1 - 0.75, (z0 + z1) * 0.5)
+    // Corner, two edges, and how many squares along each.
+    let sides = [
+        (v3(x0, y0, z1), v3(x1 - x0, 0.0, 0.0), v3(0.0, y1 - y0, 0.0)),
+        (v3(x0, y1, z1), v3(x1 - x0, 0.0, 0.0), v3(0.0, 0.0, z0 - z1)),
+        (v3(x0, y0, z0), v3(0.0, 0.0, z1 - z0), v3(0.0, y1 - y0, 0.0)),
+        (v3(x1, y0, z1), v3(0.0, 0.0, z0 - z1), v3(0.0, y1 - y0, 0.0)),
+    ]
+    let n: u32 = 6
+    for (corner, a, b) in sides {
+        let normal = a.cross(b).normalize_or_zero()
+        let first = m.mesh.vertices.len().to_u32()
+        for j in 0..=n {
+            for i in 0..=n {
+                let p = corner.add(a.scale(i.to_f32() / n.to_f32())).add(b.scale(j.to_f32() / n.to_f32()))
+                let to = lamp.sub(p)
+                let far2 = std.f32.max(to.length_sq(), 0.2)
+                m.open = std.f32.clamp(0.20 + 0.85 * std.f32.max(to.dot(normal), 0.0) / (far2 * std.f32.sqrt(far2)), 0.0, 1.0)
+                let _ = m.vertex(p, normal, v2(i.to_f32(), j.to_f32()))
+            }
+        }
+        grid(mut m, first, n, n)
+    }
+    m.mesh
+}
+
+/// A drawn curtain with a lamp behind it: folds, and a brighter place where the lamp stands. It stands on its bottom
+/// edge and faces the street.
+fn lit_blind(w: f32, h: f32, left: bool) -> stage.Mesh {
+    let m = Maker.new(GLOW)
+    let (across, up) = (18u32, 7u32)
+    let at = v2(if left { -w * 0.16 } else { w * 0.2 }, h * 0.62)
+    for j in 0..=up {
+        for i in 0..=across {
+            let p = v2((i.to_f32() / across.to_f32() - 0.5) * w, j.to_f32() / up.to_f32() * h)
+            let far = p.distance(at) / (0.75 * std.f32.max(w, h * 0.6))
+            let fold = if i % 2 == 0 { 0.92f32 } else { 1.0 }
+            m.open = fold * (0.42 + 0.58 * std.f32.exp(-far * far * 1.6))
+            let _ = m.vertex(v3(p.x, p.y, 0.0), math.Vec3.Z, p)
+        }
+    }
+    grid(mut m, 0, across, up)
+    m.mesh
+}
+
+/// The same from far away: one flat sheet of the same mean brightness.
+fn plain_blind(w: f32, h: f32) -> stage.Mesh {
+    let m = Maker.new(GLOW)
+    m.open = BLIND_MEAN
+    for y in [0.0f32, h] {
+        for x in [-w * 0.5, w * 0.5] { let _ = m.vertex(v3(x, y, 0.0), math.Vec3.Z, v2(x, y)) }
+    }
+    grid(mut m, 0, 1, 1)
+    m.mesh
+}
+
+/// Triangles between rows of vertices, `across` + 1 to a row.
+fn grid(mut m: Maker, first: u32, across: u32, up: u32) {
+    for j in 0..up {
+        for i in 0..across {
+            let a = first + j * (across + 1) + i
+            m.triangle(a, a + 1, a + across + 2)
+            m.triangle(a, a + across + 2, a + across + 1)
+        }
+    }
+}
+
+fn HouseShelf.glow_part(mut s: HouseShelf, mut model: stage.Model, name: str, make: () -> stage.Mesh) -> stage.PartId {
+    if s.sheets.lookup(name) is .Some(i) { return i }
+    let part = model.add(make(), .Solid)
+    s.sheets.insert(name.clone(), part)
+    part
+}
+
+/// A lit flat: a drawn curtain, or a room that one can look into.
+fn HouseRow.flat(mut a: HouseRow, mut model: stage.Model, mut shelf: HouseShelf, here: Frame, room: Option<WindowRoom>, w: f32, h: f32, seed: u32) {
+    let (nits, color) = (flat_nits(seed), flat_colour(seed))
+    if room is .Some(r) && window_chance(seed, 75) >= 0.45 {
+        let part = shelf.glow_part(mut model, "lit ${house_size(r.depth, r.height)} ${house_size(r.width, r.sill)}") { lit_walls(r) }
+        a.night.push(stage.Placement { part, position: here.origin, rotation: turn_to(here.z), tint: glowing(color, nits / ROOM_MEAN) })
+        return
+    }
+    let left = window_chance(seed, 77) < 0.5
+    let near = room is .Some(_)
+    // Across the river nobody can count the folds.
+    let part = if near {
+        shelf.glow_part(mut model, "blind ${house_size(w, h)} $left") { lit_blind(w, h, left) }
+    } else {
+        shelf.glow_part(mut model, "far blind ${house_size(w, h)}") { plain_blind(w, h) }
+    }
+    let deep: f32 = if near { -0.42 } else { 0.04 }
+    a.night.push(stage.Placement { part, position: here.point(v3(0.0, 0.05, deep)), rotation: turn_to(here.z), tint: glowing(color, nits / BLIND_MEAN) })
+}
+
+/// The shade of a lamp that is off. [[HOUSE_SHADE_OFF]] stands for white cloth by daylight and would glow at night.
+const SHADE_DARK: stage.Color = stage.Color { r: 0.0, g: 0.0, b: 0.0 }
+
+/// A cloth shade round the bulb is about ten times as bright as the room it lights.
+fn shade_on(nits: f32, color: stage.Color) -> stage.Color { glowing(color, std.f32.min(nits * 10.0, 200.0)) }
+
+/// An open shop: bright walls, and a lamp that shines on the goods and out onto the pavement.
+fn HouseRow.shop(mut a: HouseRow, mut model: stage.Model, mut shelf: HouseShelf, here: Frame, r: WindowRoom, seed: u32) {
+    let color = warm_white(2800.0 + window_chance(seed, 76) * 1200.0)
+    // From one spot over the till to a window full of lamps: 8 to 130, 50 on average.
+    let luck = window_chance(seed, 74)
+    let share = 0.16 + 2.5 * luck * luck
+    let part = shelf.glow_part(mut model, "lit shop") { lit_walls(r) }
+    a.night.push(stage.Placement { part, position: here.origin, rotation: turn_to(here.z), tint: glowing(color, SHOP_NITS * SHOP_WALLS * share / SHOP_MEAN) })
+    a.shops.push(stage.Lamp { position: here.point(v3(0.0, r.height - r.sill - 0.55, -r.wall - 0.75)), reach: 11.0, color: stage.candela(SHOP_CANDELA * share, color), size: 0.12 })
+}
+
+/// The room behind a window, with the shade of its lamp dark by day and `shade` at night.
+fn HouseRow.room(mut a: HouseRow, shelf: HouseShelf, stock: u64, at: Frame, seed: u32, shade: stage.Color) {
+    for c in shelf.stocks[stock].copies(at, [], HOUSE_SHADE_OFF, seed) { a.day.push(c) }
+    for c in shelf.stocks[stock].copies(at, [], shade, seed) { a.night.push(c) }
+}

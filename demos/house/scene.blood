@@ -13,7 +13,7 @@ pub struct Scene {
 }
 
 /// The sun has just gone down behind the houses: no light of its own, and a paler sky.
-pub const DUSK_SUN: math.Vec3 = math.Vec3 { x: -0.9, y: 0.12, z: 0.42 }
+pub const DUSK_SUN: math.Vec3 = math.Vec3 { x: -0.9, y: -0.07, z: 0.42 }
 
 /// Late morning, from the right of the street.
 pub const SUN: math.Vec3 = math.Vec3 { x: 0.55, y: 0.68, z: 0.62 }

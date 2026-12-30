@@ -1,0 +1,58 @@
+namespace stage
+
+// Which lamps reach which part of the ground, so that a pixel asks a handful of lamps instead of all of them. The shaders
+// read it back in lamps.wgsl. It travels behind the lamps in their own buffer, so the hosts know nothing about it.
+
+/// Squares a side, and metres a square. The middle square holds the camera. Whatever lies outside counts as the
+/// nearest square at the rim.
+const LIST_SIDE: u64 = 32
+const LIST_SQUARE: f32 = 4.0
+/// With fewer lamps the list costs more than it saves.
+const LIST_FROM: u64 = 8
+
+/// One bit for each lamp, square after square. Empty when there are too few lamps.
+fn lamp_list(lamps: [Lamp], eye: math.Vec3) -> Vec<u32> {
+    if lamps.len() < LIST_FROM { return [] }
+    let words = (lamps.len() + 31) / 32
+    let out: Vec<u32> = Vec.filled(LIST_SIDE * LIST_SIDE * words, 0u32)
+    let (low_x, low_z) = (list_start(eye.x), list_start(eye.z))
+    let last = (LIST_SIDE - 1).to_f32()
+    for i in 0..lamps.len() {
+        let l = lamps[i]
+        // A little wider, because the shader rounds in its own way.
+        let r = l.reach + 0.05
+        let (x, z) = (l.position.x - low_x, l.position.z - low_z)
+        let from_x = std.f32.clamp(std.f32.floor((x - r) / LIST_SQUARE), 0.0, last).to_u64()
+        let to_x = std.f32.clamp(std.f32.floor((x + r) / LIST_SQUARE), 0.0, last).to_u64()
+        let from_z = std.f32.clamp(std.f32.floor((z - r) / LIST_SQUARE), 0.0, last).to_u64()
+        let to_z = std.f32.clamp(std.f32.floor((z + r) / LIST_SQUARE), 0.0, last).to_u64()
+        for row in from_z..=to_z {
+            for column in from_x..=to_x {
+                // Squares at the rim go on for ever, so only inner ones can be told to be out of reach.
+                let inner = row > 0 && column > 0 && row + 1 < LIST_SIDE && column + 1 < LIST_SIDE
+                let dx = beyond(x, column.to_f32() * LIST_SQUARE)
+                let dz = beyond(z, row.to_f32() * LIST_SQUARE)
+                if inner && dx * dx + dz * dz > r * r { continue }
+                let at = (row * LIST_SIDE + column) * words + i / 32
+                out[at] = out[at] | (1u32 << (i % 32).to_u32())
+            }
+        }
+    }
+    out
+}
+
+/// Where the list begins along one axis.
+fn list_start(eye: f32) -> f32 { (std.f32.floor(eye / LIST_SQUARE) - (LIST_SIDE / 2).to_f32()) * LIST_SQUARE }
+
+/// How far `x` is from a square that begins at `from`.
+priv fn beyond(x: f32, from: f32) -> f32 { std.f32.max(0.0, std.f32.max(from - x, x - from - LIST_SQUARE)) }
+
+/// How many places for lamps the list takes: each holds four words, in the fields that are whole numbers.
+fn list_places(list: [u32]) -> u64 { (list.len() + 3) / 4 }
+
+fn push_list(mut out: std.bytes.Bytes, list: [u32]) {
+    for k in 0..list_places(list) {
+        for _ in 0..8u64 { out.push_u32_le(0) }
+        for w in 0..4u64 { out.push_u32_le(if k * 4 + w < list.len() { list[k * 4 + w] } else { 0 }) }
+    }
+}

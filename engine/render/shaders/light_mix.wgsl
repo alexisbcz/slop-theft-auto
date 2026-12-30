@@ -37,10 +37,11 @@ fn fs_mix(in: Out) -> @location(0) vec4f {
   if probes && (at.x & 3) == 3 { return textureLoad(light_parts, at, 0, 0); }
   let channel = at.x & 3;
   var sum = vec4f(0.0);
-  sum += textureLoad(light_parts, at, 0, 0) * strength(sky_low(), probes, channel);
-  sum += textureLoad(light_parts, at, 1, 0) * strength(sky_deep(), probes, channel);
+  let dusk = after_sunset();
+  sum += textureLoad(light_parts, at, 0, 0) * strength(sky_low() * dusk, probes, channel);
+  sum += textureLoad(light_parts, at, 1, 0) * strength(sky_deep() * dusk, probes, channel);
   for (var k = 0; k < 2; k++) {
-    if in.share[k] > 0.0 { sum += textureLoad(light_parts, at, 2u + in.suns[k], 0) * strength(sun_light() * in.share[k], probes, channel); }
+    if in.share[k] > 0.0 { sum += textureLoad(light_parts, at, 2u + in.suns[k], 0) * strength(sun_around() * in.share[k], probes, channel); }
   }
   for (var layer = 2u + light_info.suns; layer < light_info.parts; layer++) {
     let group = layer - 2u - light_info.suns;
@@ -48,6 +49,14 @@ fn fs_mix(in: Out) -> @location(0) vec4f {
     if power > 0.0 { sum += textureLoad(light_parts, at, layer, 0) * power; }
   }
   return sum;
+}
+
+// Makes the light of the sky after sunset what `stage.sky_lux` promises on open ground, in the blue that it is measured
+// to have. Open ground gets 0.184 of the first half and 0.816 of the second. 1 as soon as sky.wgsl gives this by itself.
+fn after_sunset() -> vec3f {
+  let gives = sky_low() * 0.184 + sky_deep() * 0.816;
+  let wanted = vec3f(0.73, 1.01, 1.68) * 0.846 * globals.sky.w;
+  return mix(wanted / max(gives, vec3f(1e-9)), vec3f(1.0), smoothstep(-0.08, 0.0, globals.sun.y));
 }
 
 // A probe keeps one colour channel in each texel, a picture of a room all three.

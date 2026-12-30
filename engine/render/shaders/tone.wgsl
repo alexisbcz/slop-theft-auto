@@ -14,13 +14,14 @@ struct Film {
   stops: f32,       // from black to white
   contrast: f32,
   color: f32,       // how much stronger colours become
+  hue: f32,         // how much of its hue bright light keeps
 }
 
 // A camera set by hand gets slide film: real blacks, and white paint in the sun close to white. A camera that measures
 // the light itself is used indoors, and keeps a softer film that holds both a lamp and a dark corner.
 fn loaded() -> Film {
-  if globals.mode.y <= 0.0 { return Film(0.66, 12.4, 2.60, 1.12); }
-  return Film(select(0.714, 0.42, globals.mode.x > 0.5), 16.5, 1.30, 1.38);
+  if globals.mode.y <= 0.0 { return Film(0.66, 12.4, 2.60, 1.12, 0.7); }
+  return Film(select(0.714, 0.42, globals.mode.x > 0.5), 16.5, 1.30, 1.38, 0.0);
 }
 
 // How a photograph turns light into a picture: AgX, by Troy Sobotka, in the short form by Benjamin Wrensch. Bright
@@ -41,7 +42,16 @@ fn film(light: vec3f, f: Film) -> vec3f {
   // More contrast and colour, as in a print.
   c = pow(max(c, vec3f(0.0)), vec3f(f.contrast));
   let gray = dot(c, vec3f(0.2126, 0.7152, 0.0722));
-  return clamp(back * (gray + (c - gray) * f.color), vec3f(0.0), vec3f(1.0));
+  c = clamp(back * (gray + (c - gray) * f.color), vec3f(0.0), vec3f(1.0));
+  // The curve works on each colour alone, which turns bright orange to yellow. Put the middle colour back where it lay
+  // between the weakest and the strongest.
+  let seen = pow(max(light, vec3f(0.0)), vec3f(0.4545));
+  let least = min(seen.r, min(seen.g, seen.b));
+  let most = max(seen.r, max(seen.g, seen.b));
+  let dark = min(c.r, min(c.g, c.b));
+  let bright = max(c.r, max(c.g, c.b));
+  let kept = dark + (bright - dark) * (seen - least) / max(most - least, 1e-6);
+  return mix(c, kept, f.hue * smoothstep(0.0, 0.02, (most - least) / max(most, 1e-6)));
 }
 
 @vertex
@@ -55,7 +65,7 @@ fn fs_tone(@builtin(position) at: vec4f) -> @location(0) vec4f {
   var share = 0.0;
   for (var level = 1; level <= GLOWS; level++) { share += lens_share(level); }
   let roll = loaded();
-  let white = white_balance(globals.mode.z);
+  let white = white_balance(abs(globals.mode.z));
   let glare = around(at.xy * 0.5, 0.5);
   let first = textureLoad(scene_ms, p, 0).rgb;
   var last = first;

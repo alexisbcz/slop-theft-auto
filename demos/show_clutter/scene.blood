@@ -1,0 +1,242 @@
+namespace show_clutter
+
+// x runs along the street, the wall stands on z = 0, the kerb face is at z = 3.
+
+const WEST: f32 = -60.0
+const EAST: f32 = 36.0
+
+/// Everything that stands in the street, made once.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+}
+
+priv fn section() -> streets.Profile { streets.Profile {} }
+
+/// Height of whatever is at a place: pavement, kerb or road.
+priv fn ground(x: f32, z: f32) -> f32 {
+    let p = section()
+    if z < p.pavement { p.pavement_height(x, z, []) } else { p.road_height(z) + streets.bumps(x * 0.6, z * 0.8, 11) * 0.003 }
+}
+
+pub fn Scene.put(mut s: Scene, mesh: stage.Mesh, r: f32, g: f32, b: f32) {
+    s.copies.push(stage.Placement { part: s.model.add(mesh, .Solid), position: math.Vec3.ZERO, tint: stage.Color { r, g, b } })
+}
+
+pub fn Scene.hang(mut s: Scene, pieces: [streets.Piece], at: math.Vec3, yaw: f32) {
+    for p in pieces {
+        if p.mesh.indices.is_empty() { continue }
+        s.copies.push(stage.Placement { part: s.model.add(p.mesh, p.layer), position: at, rotation: math.Quat.from_rotation_y(yaw), tint: p.tint })
+    }
+}
+
+/// Puts an object on the ground.
+pub fn Scene.stand(mut s: Scene, pieces: [streets.Piece], x: f32, z: f32, yaw: f32) { s.hang(pieces, building.v3(x, ground(x, z), z), yaw) }
+
+pub fn Scene.new() -> Scene {
+    let s = Scene { model: stage.Model.new(), copies: [] }
+    s.street()
+    s.litter_rows()
+    s.green_rows()
+    s.edges()
+    s.cycles()
+    s.goods()
+    s.wall_things()
+    s.birds()
+    s.dressed()
+    s.stand(streets.parked_scooter(3), -13.6, 1.3, 0.0)
+    s.stand(streets.parked_scooter(6), -11.4, 1.3, 0.7)
+    s.stand(streets.far_scooter(3), -13.6, 4.6, 0.0)
+    s
+}
+
+/// Road, kerb, pavement and wall.
+pub fn Scene.street(mut s: Scene) {
+    let p = section()
+    let land = streets.Land.new(building.v2(WEST, p.pavement), building.v2(EAST, 11.0), 0.25) { x, z => ground(x, std.f32.max(z, p.pavement + 0.0001)) }
+    let road = building.Maker.new(streets.ROAD)
+    land.draw(mut road) { x, z => std.f32.clamp(0.42 + streets.bumps(x * 0.3, z * 0.6, 21) * 0.2, 0.0, 1.0) }
+    s.put(road.mesh, 1.0, 1.0, 1.0)
+    let gutter = building.Maker.new(streets.WALK)
+    land.lay(mut gutter, building.rectangle(building.v2(WEST, p.pavement), building.v2(EAST, p.pavement + 0.4)), [], 0.0012) { x, z => 0.25 + streets.bumps(x * 0.5, z, 17) * 0.15 }
+    s.put(gutter.mesh, 0.92, 0.91, 0.88)
+    let walk = streets.Land.new(building.v2(WEST, -0.2), building.v2(EAST, p.pavement - p.kerb_width + 0.002), 0.25) { x, z => ground(x, z) }
+    let face = building.Maker.new(streets.WALK)
+    walk.draw(mut face) { x, z => 0.45 + streets.bumps(x * 0.4, z * 0.4, 15) * 0.15 }
+    s.put(face.mesh, 1.02, 1.0, 0.96)
+    let stone = building.Maker.new(streets.KERB)
+    streets.kerb(mut stone, streets.DIRT, p.kerb_width, EAST - WEST, { d => building.v3(WEST + d, p.kerb_top(), p.pavement) }, 5)
+    s.put(stone.mesh, 0.23, 0.22, 0.20)
+    let wall = building.Maker.new(building.STONE)
+    for row in 0..10u64 {
+        let y = row.to_f32() * 0.42 - 0.12
+        let x = WEST - if row % 2 == 0 { 0.0 } else { 0.55 }
+        while x < EAST {
+            wall.next_piece()
+            wall.block(building.v3(x + 0.0015, y + 0.0015, -0.5), building.v3(x + 1.0985, y + 0.4185, 0.0), 0.004)
+            x += 1.1
+        }
+    }
+    s.put(wall.mesh, 1.0, 1.0, 1.0)
+}
+
+priv fn kinds() -> Vec<streets.Rubbish> { [.Butt, .Cap, .Wrapper, .Ball, .Paper, .Receipt, .FlatCan, .Can, .Cup, .Pack, .Bag, .Glass] }
+
+/// Five of every kind of rubbish, side by side.
+pub fn Scene.litter_rows(mut s: Scene) {
+    let heap = streets.Heap.new()
+    let column: u64 = 0
+    for k in kinds() {
+        for i in 0..5u32 {
+            let (x, z) = (-42.4 + column.to_f32() * 0.24, 0.9 + i.to_f32() * 0.22)
+            heap.add(streets.rubbish(k, i + 1), building.Frame { origin: building.v3(x, ground(x, z), z), ..building.Frame {} })
+        }
+        column += 1
+    }
+    s.hang(heap.pieces(), math.Vec3.ZERO, 0.0)
+}
+
+/// Leaves in a row, then five of every plant.
+pub fn Scene.green_rows(mut s: Scene) {
+    let heap = streets.Heap.new()
+    for k in 0..3u32 {
+        let m = building.Maker.new(streets.DIRT)
+        for i in 0..36u32 {
+            if i % 3 != k { continue }
+            let (x, z) = (-36.6 + (i % 12).to_f32() * 0.13, 1.0 + (i / 12).to_f32() * 0.16)
+            streets.dead_leaf(mut m, building.Frame.at(building.v3(x, ground(x, z), z)), 0.095, i + 1)
+        }
+        let tints = [stage.Color { r: 0.235, g: 0.140, b: 0.055 }, stage.Color { r: 0.33, g: 0.215, b: 0.07 }, stage.Color { r: 0.12, g: 0.07, b: 0.034 }]
+        heap.put(m.mesh, tints[k.to_u64()], .Solid, building.Frame {})
+    }
+    let row: u64 = 0
+    for k in [streets.Weed.Moss, .Creeper, .Grass, .Rosette, .Tall] {
+        for i in 0..5u32 {
+            let (x, z) = (-34.6 + i.to_f32() * 0.32, 1.75 - row.to_f32() * 0.27)
+            heap.add(streets.weed(k, i + 1), building.Frame.at(building.v3(x, ground(x, z), z)))
+        }
+        row += 1
+    }
+    s.hang(heap.pieces(), math.Vec3.ZERO, 0.0)
+}
+
+/// The two edges of a street between `a` and `b`.
+priv fn edge_nooks(a: f32, b: f32) -> Vec<streets.Nook> {
+    [
+        streets.Nook.gutter(building.v2(a, 3.0), building.v2(b, 3.0), building.v2(0.0, 1.0)),
+        streets.Nook.wall_foot(building.v2(a, 0.0), building.v2(b, 0.0), building.v2(0.0, 1.0)),
+    ]
+}
+
+/// Six metres with what collects by itself.
+pub fn Scene.edges(mut s: Scene) {
+    let nooks = edge_nooks(-31.0, -25.0)
+    s.hang(streets.drift(nooks, 6.0, 3) { x, z => ground(x, z) }, math.Vec3.ZERO, 0.0)
+    s.hang(streets.weeds([nooks[1]], 4.0, 5) { x, z => ground(x, z) }, math.Vec3.ZERO, 0.0)
+    s.hang(streets.lay_rubbish(streets.scatter(nooks, 2.0, 4)) { x, z => ground(x, z) }, math.Vec3.ZERO, 0.0)
+}
+
+/// Two kinds free, near and far, then a full rack.
+pub fn Scene.cycles(mut s: Scene) {
+    s.stand(streets.bicycle(.Town, 4), -22.4, 1.2, 0.0)
+    s.stand(streets.bicycle(.Old, 2), -20.4, 1.2, 0.0)
+    s.stand(streets.far_bicycle(.Town, 4), -22.4, 2.2, 0.0)
+    s.stand(streets.far_bicycle(.Old, 2), -20.4, 2.2, 0.0)
+    for (x, seed) in [(-17.6f32, 1u32), (-16.6, 2)] {
+        s.stand(streets.cycle_rack(seed), x, 1.5, 1.5707964)
+        s.stand(streets.racked_bicycle(.Old, 1.0, true, seed + 7), x, 1.5, 1.5707964)
+        if seed == 1 { s.stand(streets.racked_bicycle(.Town, -1.0, true, seed + 4), x, 1.5, 1.5707964) }
+    }
+}
+
+/// Goods and rubbish of the shops, east of everything else.
+pub fn Scene.goods(mut s: Scene) {
+    s.stand(streets.carton(building.v3(0.42, 0.30, 0.32), .Shut, 1), 2.0, 1.0, 0.2)
+    s.stand(streets.carton(building.v3(0.52, 0.36, 0.38), .Open, 2), 2.65, 1.0, -0.15)
+    s.stand(streets.carton(building.v3(0.62, 0.85, 0.3), .Folded, 3), 2.3, 0.0, 0.0)
+    for i in 0..3u32 { s.stand(streets.bin_bag(0.52 + i.to_f32() * 0.05, i + 1), 3.4 + i.to_f32() * 0.6, 1.0, i.to_f32()) }
+    s.stand(streets.wheeled_bin(streets.LID_GREEN, 0.0, 1), 5.6, 0.7, 0.1)
+    s.stand(streets.wheeled_bin(streets.LID_YELLOW, 0.35, 2), 6.35, 0.75, -0.15)
+    s.stand(streets.stacked_crates(4, false, 2), 7.2, 0.6, 0.1)
+    s.stand(streets.stacked_crates(3, true, 3), 7.8, 0.6, -0.1)
+    s.stand(streets.delivery_trolley(3), 8.6, 0.6, 0.5)
+    s.stand(streets.far_delivery_trolley(3), 8.6, 2.0, 0.5)
+    s.stand(streets.far_wheeled_bin(streets.LID_YELLOW, 0.35, 2), 6.35, 5.0, -0.15)
+    s.stand(streets.far_stacked_crates(4, false, 2), 7.2, 5.0, 0.1)
+    s.stand(streets.far_stacked_crates(3, true, 3), 7.8, 5.0, -0.1)
+    s.hang(streets.far_downpipe(4.0, 2), building.v3(5.6, 0.0, 4.9), 0.0)
+    s.hang(streets.far_water_box(2), building.v3(8.4, 0.4, 4.9), 0.0)
+    s.stand(streets.terrace_set(0, true, 1), 10.6, 0.05, 0.0)
+    s.stand(streets.terrace_set(1, false, 2), 13.6, 0.05, 0.0)
+}
+
+/// On the wall between -10 and 0.
+pub fn Scene.wall_things(mut s: Scene) {
+    s.hang(streets.torn_poster(0.62, 0.15, 1), building.v3(-9.3, 1.55, 0.0), 0.0)
+    s.hang(streets.torn_poster(0.62, 0.45, 2), building.v3(-8.55, 1.5, 0.0), 0.0)
+    s.hang(streets.torn_poster(0.62, 0.72, 4), building.v3(-7.8, 1.6, 0.0), 0.0)
+    let paints = [stage.Color { r: 0.02, g: 0.02, b: 0.024 }, stage.Color { r: 0.03, g: 0.06, b: 0.24 }, stage.Color { r: 0.27, g: 0.03, b: 0.04 }, stage.Color { r: 0.38, g: 0.39, b: 0.39 }, stage.Color { r: 0.02, g: 0.02, b: 0.024 }]
+    for i in 0..5u32 {
+        s.hang(streets.paint_tag(i, 0.24 + streets.chance(i, 3) * 0.12, 0.022, paints[i.to_u64()], i), building.v3(-7.1 + (i % 3).to_f32() * 0.95, 1.95 - (i / 3).to_f32() * 0.65, 0.0), 0.0)
+    }
+    s.hang(streets.sticker_patch(9, 0.5, 0.35, 0.0, 3), building.v3(-4.75, 1.35, 0.0), 0.0)
+    s.hang(streets.gas_box(1), building.v3(-3.6, 0.42, 0.0), 0.0)
+    s.hang(streets.water_box(2), building.v3(-2.9, 0.38, 0.0), 0.0)
+    s.stand(streets.downpipe(4.0, 2), -2.2, 0.0, 0.0)
+    s.stand(streets.downpipe(4.0, 1), -4.2, 0.0, 0.0)
+    s.hang(streets.air_vent(0.32, 0.22, 1), building.v3(-1.5, 0.45, 0.0), 0.0)
+    s.hang(streets.wall_cable([building.v2(-4.0, 2.35), building.v2(-1.7, 2.32), building.v2(-1.68, 0.9), building.v2(-0.6, 0.88)], 0.011, 2), math.Vec3.ZERO, 0.0)
+}
+
+pub fn Scene.birds(mut s: Scene) {
+    s.stand(streets.pigeon(.Stand, 1), -1.6, 1.6, 0.0)
+    s.stand(streets.pigeon(.Peck, 2), -1.15, 1.6, 0.0)
+    s.stand(streets.pigeon(.Walk, 3), -0.75, 1.6, 0.0)
+    s.stand(streets.pigeon(.Rest, 4), -0.3, 1.6, 0.0)
+    s.stand(streets.pigeon(.Stand, 6), -1.6, 2.1, 2.4)
+    s.stand(streets.pigeon(.Peck, 7), -1.0, 2.1, 0.8)
+}
+
+/// Ten metres as in real life, from 20 to 30: rubbish day at one end, a café at the other, and what gathers between.
+pub fn Scene.dressed(mut s: Scene) {
+    let paint = stage.Color { r: 0.020, g: 0.020, b: 0.024 }
+    // Put out for collection.
+    s.stand(streets.wheeled_bin(streets.LID_YELLOW, 0.22, 4), 21.35, 0.62, 0.14)
+    s.stand(streets.wheeled_bin(streets.LID_GREEN, 0.0, 2), 22.05, 0.55, -0.10)
+    s.stand(streets.carton(building.v3(0.60, 0.95, 0.3), .Folded, 3), 22.85, 0.02, 0.0)
+    s.stand(streets.carton(building.v3(0.44, 0.30, 0.34), .Open, 6), 22.95, 0.75, 0.5)
+    s.stand(streets.bin_bag(0.56, 1), 20.68, 0.85, 1.0)
+    s.stand(streets.bin_bag(0.48, 3), 21.05, 1.28, 2.2)
+    s.stand(streets.carton(building.v3(0.36, 0.24, 0.28), .Shut, 8), 20.62, 1.38, -0.35)
+    s.stand(streets.stacked_crates(3, true, 5), 23.60, 0.24, 0.05)
+    // The wall.
+    s.stand(streets.downpipe(4.0, 1), 20.25, 0.0, 0.0)
+    s.stand(streets.downpipe(4.0, 2), 29.45, 0.0, 0.0)
+    s.hang(streets.torn_poster(0.60, 0.40, 2), building.v3(24.45, 1.55, 0.0), 0.0)
+    s.hang(streets.torn_poster(0.60, 0.66, 4), building.v3(25.10, 1.50, 0.0), 0.0)
+    s.hang(streets.paint_tag(0, 0.26, 0.022, paint, 3), building.v3(22.9, 1.75, 0.0), 0.0)
+    s.hang(streets.paint_tag(3, 0.17, 0.014, stage.Color { r: 0.03, g: 0.06, b: 0.22 }, 5), building.v3(25.55, 1.15, 0.0), 0.0)
+    s.hang(streets.gas_box(2), building.v3(28.95, 0.42, 0.0), 0.0)
+    s.hang(streets.water_box(3), building.v3(24.65, 0.36, 0.0), 0.0)
+    s.hang(streets.air_vent(0.32, 0.22, 2), building.v3(25.55, 0.30, 0.0), 0.0)
+    s.hang(streets.wall_cable([building.v2(20.4, 2.55), building.v2(26.0, 2.52), building.v2(26.02, 2.70), building.v2(29.3, 2.68)], 0.012, 4), math.Vec3.ZERO, 0.0)
+    s.stand(streets.terrace_set(0, true, 1), 27.35, 0.02, 0.0)
+    // Along the kerb.
+    s.stand(streets.ring_bin(.Over, false, 4), 23.05, 2.55, 0.3)
+    for i in 0..2u32 {
+        let x = 24.6 + i.to_f32() * 1.9
+        s.stand(streets.cycle_rack(i), x, 2.42, 0.0)
+        s.stand(streets.racked_bicycle(if i == 0 { .Town } else { .Old }, if i == 0 { 1.0 } else { -1.0 }, true, i + 3), x, 2.42, 0.0)
+    }
+    s.stand(streets.parked_scooter(6), 28.9, 2.25, 0.12)
+    for x in [20.4f32, 21.9] { s.stand(streets.ball_bollard(0.8, false, x.to_u32()), x, 2.68, 0.0) }
+    s.hang(streets.pigeon_flock(5, 0.55, 3) { x, z => ground(x + 25.7, z + 1.75) }, building.v3(25.7, 0.0, 1.75), 0.0)
+    // What gathers.
+    let nooks = edge_nooks(20.0, 30.0)
+    nooks.push(streets.Nook.bin(building.v2(23.05, 2.55), 0.25))
+    nooks.push(streets.Nook.seat(building.v2(26.3, 0.9), building.v2(28.5, 0.9), building.v2(0.0, 1.0)))
+    nooks.push(streets.Nook.open(building.v2(20.0, 0.3), building.v2(30.0, 0.3), building.v2(0.0, 1.0), 2.4))
+    s.hang(streets.drift(nooks[0..2], 9.0, 13) { x, z => ground(x, z) }, math.Vec3.ZERO, 0.0)
+    s.hang(streets.weeds([nooks[1]], 2.0, 7) { x, z => ground(x, z) }, math.Vec3.ZERO, 0.0)
+    s.hang(streets.lay_rubbish(streets.scatter(nooks, 1.3, 9)) { x, z => ground(x, z) }, math.Vec3.ZERO, 0.0)
+}

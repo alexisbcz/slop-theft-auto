@@ -1,8 +1,54 @@
 namespace stage
 
-/// Where a lamp sends its light: to all sides, or as a car's headlight does.
+/// Where a lamp sends its light.
 @derive(Copy, Eq)
-pub enum Beam { Ball, Dipped, Main }
+pub enum Beam {
+    /// The same to all sides.
+    Ball
+    /// A car's headlights.
+    Dipped
+    Main
+    /// The lens of a modern street lamp: most light goes out about 65 degrees from straight down, none above 80.
+    Street
+    /// An old lantern of clear glass under an iron roof, with a modern lamp in it: the same, softer, and a little upwards.
+    Lantern
+    /// A traffic light: strong straight ahead, weak to the sides.
+    Signal
+}
+
+/// Number of the shape in the shaders.
+fn Beam.number(b: Beam) -> u32 {
+    match b { .Ball => 0, .Dipped => 1, .Main => 2, .Street => 3, .Lantern => 4, .Signal => 5 }
+}
+
+/// Added to the number when plain shapes get the light too.
+const ON_SHAPES: u32 = 8
+
+/// Strength of a lamp that hangs straight, by the cosine of the angle from straight down. The same as `lamp_shape` in
+/// lamps.wgsl and `beam_share` in tools/light.
+pub fn Beam.share(b: Beam, down: f32) -> f32 {
+    match b {
+        .Street => {
+            let c = std.f32.max(down, 0.17)
+            0.354 * std.f32.pow(c, -1.4) * std.f32.smoothstep(0.1736, 0.5, c)
+        }
+        .Lantern => {
+            let c = std.f32.max(down, 0.2)
+            // The iron plate under the lamp keeps some light from the foot of the post.
+            let foot = 1.0 - 0.45 * std.f32.smoothstep(0.90, 0.985, c)
+            0.354 * std.f32.pow(c, -1.4) * std.f32.smoothstep(0.10, 0.5, down) * foot + 0.05 * (1.0 - std.f32.smoothstep(0.35, 0.9, -down))
+        }
+        _ => 1.0
+    }
+}
+
+/// `Lamp.color` for a lamp that sends out so many lumens in this shape. `color` has brightness 1. For lamps that hang
+/// straight; headlights and signals are given in candela.
+pub fn Beam.lumens(b: Beam, lm: f32, color: Color) -> Color {
+    let sum: f32 = 0.0
+    for i in 0..400u64 { sum += b.share((i.to_f32() + 0.5) / 200.0 - 1.0) }
+    candela(lm / (sum / 400.0 * 4.0 * std.f32.PI), color)
+}
 
 /// A lamp that shines in every direction, unless `beam` says otherwise. With [[Frame.light]] it is stopped by walls; without, keep its reach inside
 /// the room.
@@ -17,7 +63,8 @@ pub struct Lamp {
     pub size: f32 = 0.05
     /// Which lamps are switched together, 0 to 7. Only [[Frame.light]] uses it.
     pub group: u32 = 0
-    /// Shape of the light. Anything but `.Ball` points along `aim` and stays level from side to side.
+    /// Shape of the light. Headlights and signals point along `aim` and stay level from side to side. Street lamps hang
+    /// straight.
     pub beam: Beam = .Ball
     pub aim: math.Vec3 = math.Vec3.Z
     /// Whether plain shapes, and people among them, get its light too. Without it only models do.

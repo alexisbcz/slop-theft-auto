@@ -70,9 +70,19 @@ fn house_wings(k: HouseKind) -> Vec<HouseWing> {
     wings
 }
 
-/// The copies of a row: `day` and `night` hold the rooms behind the windows, of which a scene shows one.
-pub fn house_row(mut model: stage.Model, lots: [HouseLot]) -> HouseAround {
-    let a = HouseAround { copies: [], posts: [], day: [], night: [] }
+/// What a row is made of: `day` and `night` hold the rooms behind the windows, of which a scene shows one.
+pub struct HouseRow {
+    pub copies: Vec<stage.Placement>
+    pub day: Vec<stage.Placement>
+    pub night: Vec<stage.Placement>
+    /// Lamps in the shops that are open at night. Their light needs the shadow of the shop front, so give them to
+    /// `stage.Lighting`.
+    pub shops: Vec<stage.Lamp>
+}
+
+/// Builds the houses of these lots.
+pub fn house_row(mut model: stage.Model, lots: [HouseLot]) -> HouseRow {
+    let a = HouseRow { copies: [], day: [], night: [], shops: [] }
     let shelf = HouseShelf.new()
     for kind in [HouseKind.Plain, .Rich, .CornerLeft, .CornerRight] {
         for near in [false, true] {
@@ -136,20 +146,18 @@ fn house_distant(mut model: stage.Model, front: Facade, top: Roof) -> Vec<stage.
     out
 }
 
-fn HouseAround.distant(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseShelf, front: Facade, body: [stage.Placement], l: HouseLot) {
+fn HouseRow.distant(mut a: HouseRow, mut model: stage.Model, mut shelf: HouseShelf, front: Facade, body: [stage.Placement], l: HouseLot) {
     a.body(body, l)
     for o in opening_frames(front) {
         if o.storey_index == 0 { continue }
         let one = l.seed * 101 + (o.storey_index * 11 + o.bay).to_u32()
-        if window_chance(one, 73) >= 0.5 { continue }
         // The sheet of a lit window lies in front of its dark one.
-        let here = window_on(l.at, o.frame)
-        a.night.push(shelf.blind(mut model, Frame { origin: here.point(v3(0.0, 0.0, 0.46)), ..here }, o.width - 0.1, o.height - 0.1, one))
+        if flat_is_lit(one) { a.flat(mut model, mut shelf, window_on(l.at, o.frame), .None, o.width - 0.1, o.height - 0.1, one) }
     }
 }
 
 /// One house more on the frame of its lot. No two neighbours were cleaned in the same year.
-fn HouseAround.body(mut a: HouseAround, body: [stage.Placement], l: HouseLot) {
+fn HouseRow.body(mut a: HouseRow, body: [stage.Placement], l: HouseLot) {
     let turn = turn_to(l.at.z)
     let soot = 0.80 + window_chance(l.seed, 71) * 0.22
     let warm = window_chance(l.seed, 72) * 0.07
@@ -180,7 +188,7 @@ fn house_shell(mut model: stage.Model, front: Facade, top: Roof, detail: Detail)
     out
 }
 
-fn HouseAround.lot(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseShelf, front: Facade, top: Roof, body: [stage.Placement], l: HouseLot) {
+fn HouseRow.lot(mut a: HouseRow, mut model: stage.Model, mut shelf: HouseShelf, front: Facade, top: Roof, body: [stage.Placement], l: HouseLot) {
     let (at, seed) = (l.at, l.seed)
     a.body(body, l)
     let paint = if seed % 3 == 0 { pale_green() } else { old_white() }
@@ -200,29 +208,24 @@ fn HouseAround.lot(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseS
             let signs: [str; 4] = ["PAIN", "TISSUS", "CAFE", "MODES"]
             let paints = [door_blue(), door_green(), door_brown(), door_red()]
             shelf.put(mut model, "$kind_of shop $kind", here, paints[kind.to_u64()], one, mut a.copies) { shopfront(Shopfront { width: 2.5, sign: signs[kind.to_u64()].clone(), seed: kind }, street) }
-            let k = shelf.get(mut model, "$kind_of shop room $kind") { window_room(WindowRoom { width: 2.4, kind: .Shop, sill: -DOOR_STEP, height: 3.3, seed: kind + 40, ..WindowRoom {} }, street) }
+            let r = WindowRoom { width: 2.4, kind: .Shop, sill: -DOOR_STEP, height: 3.3, seed: kind + 40, ..WindowRoom {} }
+            let k = shelf.get(mut model, "$kind_of shop room $kind") { window_room(r, street) }
             let open = one % 3 == 0
-            a.room(shelf, k, here, one, open)
-            if open { a.night.push(shelf.blind(mut model, Frame { origin: here.point(v3(0.0, 0.0, 0.44 - STREET_WALL - WindowRoom {}.depth)), ..here }, 2.3, 3.0, one)) }
+            a.room(shelf, k, here, one, if open { shade_on(20.0, warm_white(3000.0)) } else { SHADE_DARK })
+            if open { a.shop(mut model, mut shelf, here, r, one) }
             continue
         }
-        let lit = window_chance(one, 73) < 0.5
+        let lit = flat_is_lit(one)
         let made = window_for(o.storey, o.width, o.height)
         shelf.put(mut model, "window $size ${o.storey.sill}", here, paint, one, mut a.copies) { window_joinery(made, .Far) }
         let flat = (seed * 7 + i.to_u32()) % 6
         let dress = shelf.get(mut model, "dress $size $flat") { window_dress(made, flat_dress(flat), false, flat, .Far) }
         for c in shelf.stocks[dress].copies(here, [], NO_TINT, one) { a.copies.push(c) }
         let kind = one % 6
-        let k = shelf.get(mut model, "room $i $size $kind") { window_room(WindowRoom { width: 2.5, seed: kind, ..room_for(o.storey, kind) }, .Far) }
-        a.room(shelf, k, here, one, lit)
-        if lit && window_chance(one, 75) < 0.45 {
-            a.night.push(shelf.blind(mut model, here, o.width - 0.1, o.height - 0.1, one))
-        } else if lit {
-            // The far wall in lamplight, with the furniture dark before it.
-            let room = room_for(o.storey, kind)
-            let far = Frame { origin: here.point(v3(0.0, 0.0, 0.44 - room.wall - room.depth)), ..here }
-            a.night.push(shelf.blind(mut model, far, 2.4, o.height + 0.2, one + 50))
-        }
+        let room = WindowRoom { width: 2.5, seed: kind, ..room_for(o.storey, kind) }
+        let k = shelf.get(mut model, "room $i $size $kind") { window_room(room, .Far) }
+        a.room(shelf, k, here, one, if lit { shade_on(flat_nits(one), flat_colour(one)) } else { SHADE_DARK })
+        if lit { a.flat(mut model, mut shelf, here, .Some(room), o.width - 0.1, o.height - 0.1, one) }
     }
     for o in top.opening_frames() {
         if o.court || o.hole != .Square { continue }

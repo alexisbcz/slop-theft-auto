@@ -1,0 +1,24 @@
+namespace building
+
+test "lit flats are as bright as real ones" {
+    let sum: f32 = 0.0
+    let lit: f32 = 0.0
+    let count: f32 = 0.0
+    for seed in 0..2000u32 {
+        count += 1.0
+        if !flat_is_lit(seed) { continue }
+        let nits = flat_nits(seed)
+        assert nits >= 1.0 && nits <= 30.0
+        sum += nits
+        lit += 1.0
+    }
+    assert lit / count > 0.30 && lit / count < 0.42
+    assert sum / lit > 4.5 && sum / lit < 7.5
+}
+
+test "a drawn curtain has the brightness it was asked for" {
+    let m = lit_blind(1.1, 1.9, false)
+    let sum: f32 = 0.0
+    for i in m.indices { sum += m.vertices[i.to_u64()].open }
+    assert (sum / m.indices.len().to_f32() - BLIND_MEAN).abs() < 0.03
+}

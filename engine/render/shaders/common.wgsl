@@ -27,7 +27,8 @@ struct Globals {
   far_sun_view_proj: mat4x4f,
   look: vec4f,      // exposure, open sky, far shadow texel in metres, number of lamps
   lamp_power: array<vec4f, 2>,  // for each group of lamps
-  mode: vec4f,      // whether light worked out beforehand is shown, how much the exposure adapts, white in kelvin
+  mode: vec4f,      // whether light worked out beforehand is shown, how much the exposure adapts, white in kelvin (below zero
+                    // when a list behind the lamps tells which of them reach a place), tick
   mirrors: array<Mirror, 2>,
 }
 
@@ -107,7 +108,8 @@ struct Lamp {
   size: f32,
   shadow: u32,      // 1 more than its place in the sight picture, or 0
   group: u32,
-  beam: u32,        // 0 to all sides, 1 a car's dipped beam, 2 its main beam; plus 4 if plain shapes get its light too
+  beam: u32,        // 0 to all sides, 1 a car's dipped beam, 2 its main beam, 3 a street lens, 4 an old lantern, 5 a traffic light;
+                    // plus 8 if plain shapes get its light too
   aim: u32,         // folded like a normal
 }
 
@@ -134,7 +136,8 @@ struct LightInfo {
   parts: u32,
   rooms_row: u32,   // first row of the room pictures
   lamps_row: u32,   // first row of the lamps in the sight picture
-  spare: vec2u,
+  lamp_side: u32,   // texels a side of the sight picture of a lamp, without its rim
+  spare: u32,
   sun: array<vec4f, 16>,
   box: array<ProbeBox, 64>,
   room: array<Room, 64>,
@@ -177,6 +180,13 @@ struct LightInfo {
 @group(0) @binding(33) var second_mirror_map: texture_2d<f32>;
 @group(0) @binding(30) var glow: texture_2d<f32>;
 @group(0) @binding(31) var scene_ms: texture_multisampled_2d<f32>;
+@group(0) @binding(37) var air_through_map: texture_2d<f32>;
+@group(0) @binding(38) var air_bounce_map: texture_2d<f32>;
+@group(0) @binding(39) var sky_map: texture_2d<f32>;
+@group(0) @binding(40) var day_map: texture_2d<f32>;
+@group(0) @binding(41) var grain_map: texture_2d<f32>;
+@group(0) @binding(42) var cloud_map: texture_2d<f32>;
+@group(0) @binding(43) var dome_map: texture_2d<f32>;
 
 const PERSON_BONES: u32 = 52u;
 

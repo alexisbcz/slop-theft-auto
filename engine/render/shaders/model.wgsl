@@ -113,8 +113,8 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
   // A lamp that is off is still white glass.
   let power = placements[in.copy].tint;
   // A glow without a tint is a bulb of 3000 K, the colour of the light it gives. A tint says exactly what comes out, for
-  // milky globes and windows.
-  let bulb = select(s.color * 3.0, vec3f(16.4, 7.9, 2.5), all(power.rgb > vec3f(0.99)));
+  // milky globes and windows. `open` is the share of it that a place gives, for walls that a lamp lights unevenly.
+  let bulb = select(s.color * 3.0, vec3f(16.4, 7.9, 2.5), all(power.rgb > vec3f(0.99))) * in.open;
   let glowing = select(vec3f(0.0), bulb, in.paint == GLOW);
   if in.paint == GLOW { s.color = vec3f(0.6); }
   if in.paint >= 32u { s = street_surface(in, s, dx, dy); }
@@ -150,7 +150,7 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
   var light = matt * around.sky * cornered(open, matt);
   let facing = dot(flat_normal, globals.sun.xyz);
   if facing > 0.0 && globals.sun.w > 0.0 {
-    let sun = sun_reaching(in.world, flat_normal) * sun_light();
+    let sun = sun_reaching(in.world, flat_normal) * cloud_shade(in.world) * sun_light();
     var shine = highlight(s.normal, v, globals.sun.xyz, rough, f0, SUN_LIMIT);
     if coated { shine = highlight(s.coat_normal, v, globals.sun.xyz, coat, vec3f(0.04), SUN_LIMIT); }
     light += (matt * max(dot(s.normal, globals.sun.xyz), 0.0) + shine) * sun;
@@ -158,8 +158,10 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
   let thin = in.paint == CLOTH;
   if thin && facing < 0.0 && globals.sun.w > 0.0 {
     // Sun on the other side of a curtain shines through it.
-    light += matt * s.color * -facing * 0.45 * sun_reaching(in.world, -flat_normal) * sun_light();
+    light += matt * s.color * -facing * 0.45 * sun_reaching(in.world, -flat_normal) * cloud_shade(in.world) * sun_light();
   }
+  // Leaves let light through: the sun and sky on their other side.
+  if in.paint == LEAF { light += leaf_through(in, s, max(-facing, 0.0) * sun_reaching(in.world, -flat_normal) * cloud_shade(in.world) * sun_light() + sky_around(-s.normal) * open * 0.7); }
   let bounce = reflect(-v, s.normal);
   let hidden = saturate(pow(nv + contact, exp2(-16.0 * rough - 1.0)) - 1.0 + contact);
   if coated {
@@ -169,9 +171,10 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
   }
   if s.sheen > 0.0 { light += around.sky * s.sheen * pow(1.0 - nv, 3.0) * 4.0 * mix(vec3f(1.0), s.color, 0.5) * open; }
 
-  let lamp_count = u32(globals.look.w);
-  for (var i = 0u; i < lamp_count; i++) {
-    let lamp = lamps[i];
+  let square = lamp_square(in.world);
+  for (var word = 0u; word < lamp_words(); word++) {
+  for (var near = lamps_near(square, word); near != 0u; near &= near - 1u) {
+    let lamp = lamps[word * 32u + firstTrailingBit(near)];
     let to = lamp.position - in.world;
     let far2 = dot(to, to);
     if far2 > lamp.reach * lamp.reach { continue; }
@@ -191,9 +194,8 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
     light += (matt * max(dot(s.normal, l), 0.0) + shine) * strength;
     if in.paint == FILM { light += film_return(s, l, v) * strength; }
   }
-  let fog = 1.0 - exp(-distance * globals.air.w);
-  let haze = select(air(-v), sky_around(vec3f(0.0, 0.3, 0.0)), globals.look.y > 0.5);
-  return mix(light + glowing, haze, fog) * exposure();
+  }
+  return hazed(light + glowing, -v, distance, daylit(around.near, flat_normal)) * exposure();
 }
 
 // Every view first writes only its depth. The costly part below then runs once for each pixel, not once for each of the
@@ -276,18 +278,24 @@ fn glass(in: Out, eye: vec3f) -> vec4f {
   // Panes sit deep in the wall, so look for the room or the street a little in front of them.
   let front = in.world + n * 0.35;
   let around = setting(front, n, n, 1.0);
-  let sun = highlight(n, v, globals.sun.xyz, 0.06, vec3f(0.043), SUN_LIMIT) * sun_light() * sun_reaching(in.world, n);
+  let sun = highlight(n, v, globals.sun.xyz, 0.06, vec3f(0.043), SUN_LIMIT) * sun_light() * sun_reaching(in.world, n) * cloud_shade(in.world);
   let seen = reflected(around, front, reflect(-v, n), 0.0, 1.0) * share + sun;
   // Bulbs flash in it: in every cut face of a crystal, and as points in a window at night.
   var flash = vec3f(0.0);
-  for (var i = 0u; i < u32(globals.look.w); i++) {
+  let square = lamp_square(in.world);
+  for (var word = 0u; word < lamp_words(); word++) {
+  for (var near = lamps_near(square, word); near != 0u; near &= near - 1u) {
+    let i = word * 32u + firstTrailingBit(near);
     let to = lamps[i].position - in.world;
     let far2 = dot(to, to);
     if far2 > lamps[i].reach * lamps[i].reach { continue; }
     let l = to / sqrt(far2);
     // Light also comes through and leaves on the near side.
-    let side = select(l, reflect(l, n), dot(l, n) < 0.0);
-    flash += highlight(n, v, side, 0.16, vec3f(0.06), lamp_limit(lamps[i], far2)) * lamps[i].color / max(far2, 0.02) * lamp_shape(lamps[i], -l);
+    let through = dot(l, n) < 0.0;
+    let side = select(l, reflect(l, n), through);
+    let open = lamp_reaches(lamps[i], in.world, select(n, -n, through)) * lamp_shape(lamps[i], -l);
+    flash += highlight(n, v, side, 0.16, vec3f(0.06), lamp_limit(lamps[i], far2)) * lamps[i].color * open / max(far2, 0.02);
+  }
   }
   // What the two faces send back does not pass, and the pane itself takes a little.
   return vec4f((seen + flash) * exposure(), 1.0 - 0.92 * (1.0 - share));

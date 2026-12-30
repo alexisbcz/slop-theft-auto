@@ -42,6 +42,25 @@ the camera moves by 11 to 12 steps; lamps and signals keep their strength and on
 A glowing part (`building.GLOW`) sends out three times its row's colour times its tint. `streets.glow` finds the tint for a
 colour and a brightness in candela per square metre: 6400 for a traffic light, 24 000 for the tube of a street lamp.
 
+## The open sky
+
+With `Mood.open_sky`, the direction of the sun decides every colour: the sky, the sun, distance haze, clouds, and the light
+that all of them throw on the scene. `air.wgsl` holds the numbers of the air, `atmosphere.wgsl` works out four small pictures
+from them, and `sky.wgsl` reads those. The method is Hillaire's of 2020. Three colours stand for the whole spectrum; the
+numbers were fitted so that they give the sky that 23 wavelengths give.
+
+The sun and sky strengths of a `Mood` stay what they were: the light that reaches the ground. `stage.daylight(sun)` gives
+the real strengths of a clear day for any height of the sun, from noon to night. For dusk, lower the sun: a high sun with a
+small strength gives a dim noon.
+
+Clouds move with the tick, so every host shows the same ones. They dim the sun where their shadow falls. A cloud needs some
+minutes to reach the sun, so short tours stay in full light. At night the lamps of a city light the clear air (0.03 lux on
+the ground), and clouds ten times as much. Below the horizon, where nothing is built, plain ground goes on into the haze.
+
+Light worked out beforehand knows two skies, one bright at the horizon and one bright straight up. `sky_low` and `sky_deep`
+are the amounts of each that come closest to the real sky and give the same light on open ground. No new run is needed when
+the sky changes.
+
 ## Limits
 
 - Light changes smoothly between probes, so shade smaller than about 0.4 m comes only from contact darkening.

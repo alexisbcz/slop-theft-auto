@@ -1,0 +1,377 @@
+namespace streets
+
+@derive(Copy, Eq)
+pub enum Season { Summer, Autumn, Winter }
+
+/// The outline of a leaf of length 1. `x` goes across, `y` from the stalk to the tip. Point 0 joins all triangles.
+priv struct Blade {
+    points: Vec<math.Vec2>
+    corners: Vec<u32>
+}
+
+priv fn fan(half: [math.Vec2], tip: math.Vec2, heart: math.Vec2) -> Blade {
+    // The left half mirrors the right one.
+    let points: Vec<math.Vec2> = [heart]
+    for p in half { points.push(p) }
+    points.push(tip)
+    for i in 0..half.len() { points.push(building.v2(-half[half.len() - 1 - i].x, half[half.len() - 1 - i].y)) }
+    let corners: Vec<u32> = []
+    let n = points.len().to_u32() - 1
+    for i in 1..n {
+        corners.push(0)
+        corners.push(i)
+        corners.push(i + 1)
+    }
+    Blade { points: move points, corners: move corners }
+}
+
+/// `detail` 0 has every tooth, for leaves within a few metres; 1 has the lobes; 2 is a kite, for whole crowns.
+priv fn blade(kind: TreeKind, detail: u64) -> Blade {
+    let fine = detail == 0
+    if detail == 2 {
+        let shoulder = match kind { .Plane => building.v2(0.72, 0.40), .Lime => building.v2(0.52, 0.38), .Pagoda => building.v2(0.36, 0.45) }
+        return fan([shoulder], building.v2(0.0, 1.0), building.v2(0.0, 0.0))
+    }
+    match kind {
+        .Plane => {
+            if !fine { return fan([building.v2(0.65, 0.16), building.v2(0.40, 0.36), building.v2(0.58, 0.66), building.v2(0.24, 0.60)], building.v2(0.0, 1.05), building.v2(0.0, 0.0)) }
+            // Five lobes with a few coarse teeth.
+            fan([
+                building.v2(0.05, 0.02), building.v2(0.40, -0.06), building.v2(0.43, 0.14), building.v2(0.64, 0.23), building.v2(0.52, 0.36),
+                building.v2(0.60, 0.63), building.v2(0.24, 0.52), building.v2(0.26, 0.72), building.v2(0.13, 0.80),
+            ], building.v2(0.0, 1.04), building.v2(0.0, 0.30))
+        }
+        .Lime => {
+            if !fine { return fan([building.v2(0.42, 0.10), building.v2(0.42, 0.58)], building.v2(0.0, 1.0), building.v2(0.0, 0.04)) }
+            fan([
+                building.v2(0.05, 0.06), building.v2(0.22, -0.05), building.v2(0.42, 0.10), building.v2(0.47, 0.36), building.v2(0.38, 0.62), building.v2(0.18, 0.84),
+            ], building.v2(0.0, 1.05), building.v2(0.0, 0.40))
+        }
+        // One leaflet; seven to a leaf.
+        .Pagoda => fan([building.v2(0.27, 0.42)], building.v2(0.0, 1.0), building.v2(0.0, 0.0))
+    }
+}
+
+/// Where a leaf starts, which way it points and which way its upper side looks.
+@derive(Copy)
+priv struct Hold {
+    at: math.Vec3
+    out: math.Vec3
+    up: math.Vec3
+    long: f32
+    /// How far sides and tip bend down, as a share of the length.
+    bend: f32
+}
+
+/// One leaf, of which only the side that `eye` sees is made. The lower side has `open` 0; `share` is 0.5 for a leaf that
+/// stands for several.
+priv fn leaf_blade(mut m: building.Maker, b: Blade, h: Hold, eye: math.Vec3, share: f32) {
+    let side = h.out.cross(h.up).normalize_or_zero()
+    let up = side.cross(h.out).normalize_or_zero()
+    let at: Vec<math.Vec3> = []
+    let normals: Vec<math.Vec3> = []
+    for p in b.points {
+        let drop = -h.bend * (p.x * p.x * 1.6 + p.y * p.y * 0.8)
+        // The slope of that bend, so that light runs smoothly over the leaf.
+        normals.push(up.add(side.scale(h.bend * 1.0 * p.x)).add(h.out.scale(h.bend * 0.5 * p.y)).normalize_or_zero())
+        at.push(h.at.add(side.scale(p.x * h.long)).add(h.out.scale(p.y * h.long)).add(up.scale(drop * h.long)))
+    }
+    m.next_piece()
+    for back in [false, true] {
+        let first = m.mesh.vertices.len().to_u32()
+        let empty = true
+        let i: u64 = 0
+        while i < b.corners.len() {
+            let (p, q, r) = (b.corners[i], b.corners[i + 1], b.corners[i + 2])
+            i += 3
+            let flat = at[q.to_u64()].sub(at[p.to_u64()]).cross(at[r.to_u64()].sub(at[p.to_u64()]))
+            if (flat.dot(eye) < 0.0) != back { continue }
+            empty = false
+            if back { m.triangle(first + p, first + r, first + q) } else { m.triangle(first + p, first + q, first + r) }
+        }
+        if empty { continue }
+        m.open = if back { (1.0 - share) * 0.5 } else { 0.5 + share * 0.5 }
+        for k in 0..at.len() { let _ = m.vertex(at[k], if back { normals[k].scale(-1.0) } else { normals[k] }, b.points[k]) }
+    }
+    m.open = 1.0
+}
+
+/// How many directions the parts of a crown are made for. Each copy uses the one made for where the eye is, so that no
+/// triangle is spent on the far side of a leaf.
+pub const DIRECTIONS: u32 = 32
+
+/// Directions spread evenly over a ball.
+pub fn direction(i: u32) -> math.Vec3 {
+    let y = 1.0 - (i.to_f32() + 0.5) / DIRECTIONS.to_f32() * 2.0
+    let (s, c) = std.f32.sin_cos(i.to_f32() * 2.39996)
+    let flat = std.f32.sqrt(1.0 - y * y)
+    building.v3(s * flat, y, c * flat)
+}
+
+pub fn nearest_direction(all: [math.Vec3], way: math.Vec3) -> u64 {
+    let best: u64 = 0
+    let most: f32 = -1.0e9
+    for i in 0..all.len() {
+        let d = all[i].dot(way)
+        if d > most {
+            most = d
+            best = i
+        }
+    }
+    best
+}
+
+/// Wood so thin that a strip that faces the eye does. It ends in a point.
+priv fn strip(mut m: building.Maker, path: [math.Vec3], thick: f32, thin: f32, eye: math.Vec3) {
+    m.next_piece()
+    m.open = 0.12
+    let first = m.mesh.vertices.len().to_u32()
+    let last = path.len() - 1
+    for i in 0..=last {
+        let way = path[std.num.min(i + 1, last)].sub(path[if i == 0 { 0 } else { i - 1 }]).normalize_or_zero()
+        let side = way.cross(eye).normalize_or_zero()
+        let front = side.cross(way).normalize_or_zero()
+        let front = if front.dot(eye) < 0.0 { front.scale(-1.0) } else { front }
+        let half = mix(thick, thin, i.to_f32() / last.to_f32()) * 0.5
+        if i == last {
+            let _ = m.vertex(path[i], front, building.v2(0.0, i.to_f32() * 0.1))
+            continue
+        }
+        // Rounded by its light only.
+        let _ = m.vertex(path[i].sub(side.scale(half)), front.sub(side.scale(0.8)).normalize_or_zero(), building.v2(-half, i.to_f32() * 0.1))
+        let _ = m.vertex(path[i].add(side.scale(half)), front.add(side.scale(0.8)).normalize_or_zero(), building.v2(half, i.to_f32() * 0.1))
+    }
+    for i in 0..last.to_u32() {
+        let a = first + i * 2
+        m.triangle(a, a + 1, a + 2)
+        if i + 1 < last.to_u32() { m.triangle(a + 1, a + 3, a + 2) }
+    }
+    m.open = 1.0
+}
+
+/// Thin wood with three sides. It ends in a point.
+priv fn stem(mut m: building.Maker, path: [math.Vec3], thick: f32, thin: f32) {
+    let points: Vec<math.Vec4> = []
+    for i in 0..path.len() { points.push(path[i].extend(mix(thick, thin, i.to_f32() / (path.len() - 1).to_f32()))) }
+    m.next_piece()
+    limb(mut m, points, WoodDetail { thinnest: 0.0, sides: (3, 3, 3), between: 1, lumps: false }, 0, false)
+}
+
+/// A twig that every season draws in its own way. It starts at the origin and grows along +z.
+pub struct Twig {
+    pub leaves: building.Maker
+    pub wood: building.Maker
+}
+
+/// How many different twigs there are. Turned about, nobody sees them come back.
+pub const TWIGS: u32 = 6
+
+priv fn bough(seed: u32, from: math.Vec3, way: math.Vec3, long: f32, sag: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = [from]
+    let go = way.normalize_or_zero()
+    for i in 1..4u32 {
+        go = go.add(wander(seed, i, 0.16)).add(building.v3(0.0, sag, 0.0)).normalize_or_zero()
+        out.push(out[out.len() - 1].add(go.scale(long / 3.0)))
+    }
+    out
+}
+
+priv fn on_path(path: [math.Vec3], t: f32) -> math.Vec3 {
+    let s = std.f32.clamp(t, 0.0, 0.999) * (path.len() - 1).to_f32()
+    let i = s.to_u64()
+    path[i].lerp(path[i + 1], s - i.to_f32())
+}
+
+/// How the leaves of a kind sit: how many on a twig, and the length of a usual one in metres.
+priv fn leafage(kind: TreeKind) -> (u32, f32) {
+    match kind { .Plane => (27, 0.225), .Lime => (40, 0.150), .Pagoda => (34, 0.265) }
+}
+
+/// One twig of about 0.7 m with its leaves, or bare with buds and seed balls, as `eye` sees it.
+pub fn twig(kind: TreeKind, season: Season, detail: u64, seed: u32, eye: math.Vec3) -> Twig {
+    let t = Twig { leaves: building.Maker.new(LEAF), wood: building.Maker.new(BARK) }
+    if season == .Winter {
+        bare_twig(mut t.wood, kind, detail, seed, eye)
+        return t
+    }
+    let arms = leafy_arms(math.Vec3.ZERO, building.v3(0.0, 0.05, 1.0), 0.78, seed)
+    for i in 0..arms.len() {
+        let (thick, thin): (f32, f32) = if i == 0 { (0.0060, 0.0024) } else { (0.0038, 0.0016) }
+        if detail == 0 { stem(mut t.wood, arms[i], thick * 0.5, thin * 0.5) } else if detail == 1 || i == 0 { strip(mut t.wood, [arms[i][0], arms[i][2], arms[i][3]], thick, thin, eye) }
+    }
+    if kind == .Plane { balls(mut t.wood, arms, season, seed + 80, detail, eye) }
+    let b = blade(kind, if kind == .Pagoda && detail == 1 { 2 } else { detail })
+    let (full, usual) = leafage(kind)
+    let count = if season == .Autumn { full * 11 / 16 } else { full }
+    for i in 0..count {
+        let h = held(arms, i, count, usual, season, seed)
+        if kind != .Pagoda || detail > 0 {
+            if detail == 0 { strip(mut t.wood, [h.0, h.1.at.add(h.1.out.scale(h.1.long * 0.1))], 0.0034, 0.0, eye) }
+            leaf_blade(mut t.leaves, b, h.1, eye, 1.0)
+            continue
+        }
+        // Leaflets in pairs along a stalk, one at its end.
+        let (out, long) = (h.1.out, h.1.long)
+        let side = out.cross(h.1.up).normalize_or_zero()
+        let flat = side.cross(out).normalize_or_zero()
+        for k in 0..7u64 {
+            let hang: f32 = if k == 6 { 0.0 } else if k % 2 == 0 { 1.0 } else { -1.0 }
+            let at = h.1.at.add(out.scale(long * (0.10 + 0.22 * (k / 2).to_f32()))).add(flat.scale(-0.05 * (k / 2).to_f32() * long))
+            let toward = if k == 6 { out } else { side.scale(hang).add(out.scale(0.45)).normalize_or_zero() }
+            leaf_blade(mut t.leaves, b, Hold { at, out: toward, up: flat.add(wander(seed + 13, i * 8 + k.to_u32(), 0.22)), long: long * 0.40, bend: h.1.bend }, eye, 1.0)
+        }
+    }
+    t
+}
+
+/// A shoot and the side shoots that leave it to the left and right, nearly level.
+priv fn leafy_arms(from: math.Vec3, way: math.Vec3, long: f32, seed: u32) -> Vec<Vec<math.Vec3>> {
+    let main = bough(seed, from, way, long, -0.03)
+    let go = way.normalize_or_zero()
+    let across = building.v3(go.z, 0.0, -go.x).normalize_or_zero()
+    let arms: Vec<Vec<math.Vec3>> = [main.clone()]
+    for i in 0..4u32 {
+        let hand: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let start = on_path(main, (i.to_f32() + 0.35 + chance(seed + 1, i) * 0.4) / 4.3)
+        let aside = across.scale(hand * (0.70 + chance(seed + 3, i) * 0.4)).add(go.scale(0.7)).add(building.v3(0.0, jitter(seed + 4, i, 0.35) + 0.05, 0.0))
+        arms.push(bough(seed + 2 + i, start, aside, long * (0.42 + chance(seed + 5, i) * 0.38), -0.04))
+    }
+    arms
+}
+
+/// Where leaf `i` leaves its shoot, and how it is held.
+priv fn held(arms: [Vec<math.Vec3>], i: u32, count: u32, usual: f32, season: Season, seed: u32) -> (math.Vec3, Hold) {
+    let n = arms.len().to_u32()
+    let arm = arms[(i % n).to_u64()]
+    let share = 0.16 + 0.84 * ((i / n).to_f32() + 0.2 + 0.7 * chance(seed + 6, i)) / (count.to_f32() / n.to_f32())
+    let from = on_path(arm, share)
+    let ahead = arm[3].sub(arm[0]).normalize_or_zero()
+    let hand: f32 = if i / n % 2 == 0 { 1.0 } else { -1.0 }
+    let aside = building.v3(ahead.z, 0.0, -ahead.x).scale(hand)
+    // Stalks bend until the blades lie side by side, facing up and a little out of the crown, like tiles on a roof.
+    let up = building.v3(jitter(seed + 9, i, 0.80), 1.0, jitter(seed + 10, i, 0.80) + 1.10).normalize_or_zero()
+    let out = ahead.scale(0.30 + chance(seed + 7, i) * 0.9).add(aside.scale(0.9))
+    let out = out.sub(up.scale(out.dot(up))).add(building.v3(0.0, jitter(seed + 8, i, 0.22) - 0.10, 0.0)).normalize_or_zero()
+    // Many usual leaves, a few large ones, and small ones towards the tip of a shoot.
+    let grown = std.f32.clamp(1.20 - 0.70 * std.f32.pow(chance(seed + 11, i), 2.0) - 0.15 * share, 0.5, 1.2)
+    let long = usual * grown
+    let bend = -0.06 + chance(seed + 12, i) * if season == .Autumn { 0.55 } else { 0.40 }
+    (from, Hold { at: from.add(out.scale(long * 0.20)).add(building.v3(0.0, long * 0.05, 0.0)), out, up, long, bend })
+}
+
+/// Shoots of three orders, as fine as they come.
+priv fn bare_twig(mut m: building.Maker, kind: TreeKind, detail: u64, seed: u32, eye: math.Vec3) {
+    let main = bough(seed, math.Vec3.ZERO, building.v3(0.0, 0.10, 1.0), 0.66, 0.06)
+    if detail == 0 { stem(mut m, main, 0.0050, 0.0022) } else { strip(mut m, main, 0.0100, 0.0050, eye) }
+    let arms: Vec<Vec<math.Vec3>> = [main.clone()]
+    for i in 0..8u32 {
+        let turn = i.to_f32() * 2.4 + chance(seed, 9) * 6.0
+        let (s, c) = std.f32.sin_cos(turn)
+        let aside = building.v3(s * 0.75, c * 0.55 + 0.25, 1.0)
+        let arm = bough(seed + 2 + i, on_path(main, (i.to_f32() + 0.5) / 8.4), aside, 0.34 + chance(seed + 5, i) * 0.30, 0.05)
+        if detail == 0 { stem(mut m, arm, 0.0030, 0.0014) } else { strip(mut m, [arm[0], arm[1], arm[3]], 0.0066, 0.0036, eye) }
+        for k in 0..5u32 {
+            let from = on_path(arm, (k.to_f32() + 0.6 + jitter(seed + 14, i * 8 + k, 0.3)) / 5.2)
+            let (s, c) = std.f32.sin_cos(k.to_f32() * 2.4 + turn)
+            let way = aside.normalize_or_zero().scale(1.1).add(building.v3(s * 0.6, c * 0.5 + 0.2, s * c * 0.4)).normalize_or_zero()
+            strip(mut m, [from, from.add(way.scale(0.12 + chance(seed + 15, i * 8 + k) * 0.18))], 0.0050, 0.0, eye)
+        }
+        arms.push(arm)
+    }
+    if kind == .Plane { balls(mut m, arms, .Winter, seed + 80, detail, eye) }
+}
+
+/// Seed balls of a plane hang on strings all winter, one to three on each.
+priv fn balls(mut m: building.Maker, arms: [Vec<math.Vec3>], season: Season, seed: u32, detail: u64, eye: math.Vec3) {
+    let strings: u32 = match season { .Winter => 2, .Autumn => 1, .Summer => if chance(seed, 0) < 0.3 { 1 } else { 0 } }
+    for i in 0..strings {
+        if chance(seed + 1, i) < 0.35 { continue }
+        let from = on_path(arms[(i % arms.len().to_u32()).to_u64()], 0.35 + chance(seed + 2, i) * 0.6)
+        let long = 0.07 + chance(seed + 3, i) * 0.06
+        let count = 1 + (chance(seed + 4, i) * 2.0).to_u32()
+        let end = from.add(building.v3(jitter(seed + 5, i, 0.02), -long * count.to_f32(), jitter(seed + 6, i, 0.02)))
+        strip(mut m, [from, end], 0.0026, 0.0020, eye)
+        for k in 1..=count { ball(mut m, from.lerp(end, k.to_f32() / count.to_f32()), 0.0145, detail, eye) }
+    }
+}
+
+priv fn ball(mut m: building.Maker, at: math.Vec3, r: f32, detail: u64, eye: math.Vec3) {
+    m.next_piece()
+    m.open = 0.08
+    if detail == 0 {
+        m.crease = 2.0
+        m.lathe(building.Frame.at(at), [building.v2(0.0, -r), building.v2(r * 0.87, -r * 0.5), building.v2(r * 0.87, r * 0.5), building.v2(0.0, r)], 5)
+        m.crease = 0.6
+    } else {
+        // A square disc with the light of a ball.
+        let side = eye.cross(building.v3(0.2, 1.0, 0.1)).normalize_or_zero()
+        let tall = side.cross(eye).normalize_or_zero()
+        let first = m.mesh.vertices.len().to_u32()
+        for (a, b) in [(-1.0f32, 0.0f32), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0)] {
+            let out = side.scale(a).add(tall.scale(b))
+            let _ = m.vertex(at.add(out.scale(r * 1.15)), out.add(eye.scale(0.7)).normalize_or_zero(), building.v2(a * r, b * r))
+        }
+        let flat = side.cross(tall)
+        for (a, b, c) in [(0u32, 1u32, 2u32), (0, 2, 3)] { if flat.dot(eye) > 0.0 { m.triangle(first + a, first + b, first + c) } else { m.triangle(first + a, first + c, first + b) } }
+    }
+    m.open = 1.0
+}
+
+/// How many twigs one tuft stands for, near and far.
+pub const TUFT: u64 = 4
+pub const BUNCH: u64 = 16
+
+/// Several twigs from afar, held like the real ones but with fewer and larger leaves. `level` 1 stands for `TUFT` of them,
+/// 2 for `BUNCH`.
+pub fn tuft(kind: TreeKind, season: Season, level: u64, seed: u32, eye: math.Vec3) -> Twig {
+    let t = Twig { leaves: building.Maker.new(LEAF), wood: building.Maker.new(BARK) }
+    let far = level > 1
+    let room: f32 = if far { 1.25 } else { 0.62 }
+    let bare = season == .Winter
+    // Leaves for each of its twigs, and how much larger than real ones they are.
+    let (each, larger): (u32, f32) = if far { (3, 3.3) } else { (17, 1.32) }
+    let (twigs, long): (u32, f32) = if far { (9, 1.1) } else { (4, 0.80) }
+    let (_, usual) = leafage(kind)
+    // One triangle for each, as large as a real leaf of that length.
+    let wide: f32 = match kind { .Plane => 0.68, .Lime => 0.53, .Pagoda => 0.32 }
+    let b = Blade { points: [building.v2(-wide, 0.12), building.v2(wide, 0.30), building.v2(0.05, 1.10)], corners: [0, 1, 2] }
+    for k in 0..twigs {
+        // Spread over a ball, all of them growing outwards.
+        let y = 1.0 - (k.to_f32() + 0.5) / twigs.to_f32() * 2.0
+        let (s, c) = std.f32.sin_cos(k.to_f32() * 2.39996 + chance(seed, 0) * 6.0)
+        let flat = std.f32.sqrt(1.0 - y * y)
+        let from = building.v3(s * flat, y * 0.9, c * flat).scale(room * (0.75 + 0.35 * chance(seed + 1, k))).add(building.v3(0.0, 0.0, -0.1))
+        let way = building.v3(s * flat * 0.7 + jitter(seed + 2, k, 0.3), y * 0.3 + 0.05, 1.0 + c * 0.3)
+        let own = seed + 100 + k * 40
+        if bare {
+            let count: u32 = if far { 3 } else { 14 }
+            for i in 0..count {
+                let to = way.normalize_or_zero().add(wander(own, i, 0.65)).add(building.v3(0.0, 0.2, 0.0)).normalize_or_zero()
+                let start = from.add(way.normalize_or_zero().scale(long * 0.7 * chance(own + 1, i)))
+                strip(mut t.wood, [start, start.add(to.scale(long * (0.45 + 0.4 * chance(own + 2, i))))], if far { 0.026 } else { 0.0105 }, 0.0, eye)
+            }
+            continue
+        }
+        let arms = leafy_arms(from, way, long, own)
+        let count = if season == .Autumn { std.num.max(each * 11 / 16, 1) } else { each }
+        for i in 0..count { leaf_blade(mut t.leaves, b, held(arms, i, count, usual * larger, season, own).1, eye, 0.5) }
+    }
+    t
+}
+
+/// Fallen leaves. `place` turns two numbers from 0 to 1 into a point on the ground.
+pub fn fallen(kind: TreeKind, count: u32, seed: u32, place: (f32, f32) -> math.Vec3) -> stage.Mesh {
+    let m = building.Maker.new(LEAF)
+    let b = blade(kind, 0)
+    for i in 0..count {
+        let at = place(chance(seed, i * 6), chance(seed, i * 6 + 1))
+        let (s, c) = std.f32.sin_cos(chance(seed, i * 6 + 2) * building.TURN)
+        let long = (0.70 + chance(seed, i * 6 + 3) * 0.55) * match kind { .Plane => 0.18, .Lime => 0.095, .Pagoda => 0.045 }
+        // Dry leaves curl: some lie on their edges, some on their back.
+        let bend = jitter(seed, i * 6 + 4, 0.34)
+        let lift = 0.004 + std.f32.max(bend, 0.0) * long * 0.75
+        let up = building.v3(jitter(seed + 1, i, 0.16), 1.0, jitter(seed + 2, i, 0.16)).normalize_or_zero()
+        leaf_blade(mut m, b, Hold { at: at.add(building.v3(0.0, lift, 0.0)), out: building.v3(s, 0.0, c), up, long, bend }, math.Vec3.Y, 1.0)
+    }
+    m.mesh
+}

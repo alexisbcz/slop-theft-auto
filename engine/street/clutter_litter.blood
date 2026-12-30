@@ -1,0 +1,417 @@
+namespace streets
+
+// Small rubbish. Every kind lies on y = 0 around the origin and stays under 60 triangles.
+
+@derive(Copy, Eq)
+pub enum Rubbish { Butt, Ball, Paper, Receipt, FlatCan, Can, Cap, Cup, Pack, Bag, Glass, Wrapper }
+
+priv const PAPER: stage.Color = stage.Color { r: 0.56, g: 0.545, b: 0.50 }
+priv const GREY_PAPER: stage.Color = stage.Color { r: 0.36, g: 0.34, b: 0.30 }
+priv const INK: stage.Color = stage.Color { r: 0.085, g: 0.080, b: 0.085 }
+priv const FILTER: stage.Color = stage.Color { r: 0.46, g: 0.225, b: 0.070 }
+priv const BARE_METAL: stage.Color = stage.Color { r: 0.42, g: 0.42, b: 0.41 }
+priv const RED_PRINT: stage.Color = stage.Color { r: 0.34, g: 0.040, b: 0.034 }
+priv const BLUE_PRINT: stage.Color = stage.Color { r: 0.050, g: 0.105, b: 0.23 }
+priv const GREEN_PRINT: stage.Color = stage.Color { r: 0.050, g: 0.16, b: 0.080 }
+priv const YELLOW_PRINT: stage.Color = stage.Color { r: 0.42, g: 0.28, b: 0.055 }
+
+/// How many different ones of each kind are worth making.
+pub const RUBBISH_VARIANTS: u32 = 5
+
+/// One thing somebody dropped.
+pub fn rubbish(kind: Rubbish, seed: u32) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    match kind {
+        .Butt => butt(mut out, seed)
+        .Ball => paper_ball(mut out, seed)
+        .Paper => paper_sheet(mut out, seed)
+        .Receipt => receipt(mut out, seed)
+        .FlatCan => flat_can(mut out, seed)
+        .Can => dented_can(mut out, seed)
+        .Cap => bottle_cap(mut out, seed)
+        .Cup => paper_cup(mut out, seed)
+        .Pack => crushed_pack(mut out, seed)
+        .Bag => thin_bag(mut out, seed)
+        .Glass => broken_glass(mut out, seed)
+        .Wrapper => wrapper(mut out, seed)
+    }
+    out
+}
+
+priv fn keep(mut out: Vec<Piece>, m: building.Maker, tint: stage.Color) { put_piece(mut out, m, tint, building.Frame {}) }
+
+/// The bright colour of printed things, one of four.
+priv fn print_color(seed: u32) -> stage.Color {
+    match (chance(seed, 501) * 4.0).to_u32() { 0 => RED_PRINT, 1 => BLUE_PRINT, 2 => GREEN_PRINT, _ => YELLOW_PRINT }
+}
+
+/// A trodden cigarette end: 21 mm of filter, a rest of white paper, black where it was put out.
+priv fn butt(mut out: Vec<Piece>, seed: u32) {
+    let rest = 0.004 + chance(seed, 1) * 0.015
+    let flat = 0.55 + chance(seed, 2) * 0.45
+    let bend = jitter(seed, 3, 0.35)
+    let filter = building.Maker.new(DIRT)
+    let white = building.Maker.new(DIRT)
+    let burnt = building.Maker.new(DIRT)
+    let grid: Vec<math.Vec3> = []
+    for s in [-0.0105f32, 0.0105, 0.0105 + rest] { for i in 0..6u64 { grid.push(ring_of_butt(s, i, flat, bend)) } }
+    drape(mut filter, grid[0..12], 6, true, false)
+    drape(mut white, grid[6..18], 6, true, false)
+    for i in 1..5u64 {
+        white.flat(grid[0], grid[i + 1], grid[i])
+        burnt.flat(grid[12], grid[12 + i], grid[12 + i + 1])
+    }
+    keep(mut out, filter, if chance(seed, 4) < 0.8 { FILTER } else { PAPER })
+    keep(mut out, white, PAPER)
+    keep(mut out, burnt, rgb(0.02, 0.019, 0.018))
+}
+
+priv fn ring_of_butt(s: f32, i: u64, flat: f32, bend: f32) -> math.Vec3 {
+    let (a, b) = std.f32.sin_cos(i.to_f32() / 6.0 * -building.TURN)
+    let r: f32 = 0.0040
+    let past = std.f32.max(0.0, s - 0.008)
+    building.v3(s, r * flat * (1.0 + a), r * (1.25 - flat * 0.25) * b + past * bend)
+}
+
+/// Paper pressed in the hand and thrown.
+priv fn paper_ball(mut out: Vec<Piece>, seed: u32) {
+    let size = 0.018 + chance(seed, 1) * 0.022
+    let m = building.Maker.new(DIRT)
+    let grid: Vec<math.Vec3> = []
+    let (around, down) = (7u64, 4u64)
+    for j in 0..down + 1 {
+        for i in 0..around {
+            let k = if j == 0 { 0u32 } else if j == down { 1 } else { (j * around + i).to_u32() + 2 }
+            let (sp, cp) = std.f32.sin_cos(j.to_f32() / down.to_f32() * std.f32.PI)
+            let (s, c) = std.f32.sin_cos((i.to_f32() + jitter(seed, k + 60, 0.35)) / around.to_f32() * building.TURN)
+            let r = size * (0.62 + 0.55 * chance(seed, k + 20))
+            grid.push(building.v3(s * sp * r * 1.2, std.f32.max(0.0, size * 0.62 - cp * r * 0.72), c * sp * r))
+        }
+    }
+    for j in 0..down {
+        for i in 0..around {
+            let n = (i + 1) % around
+            let (p, q, r, s) = (grid[j * around + i], grid[j * around + n], grid[(j + 1) * around + n], grid[(j + 1) * around + i])
+            if j > 0 { m.flat(p, q, r) }
+            if j + 1 < down { m.flat(p, r, s) }
+        }
+    }
+    keep(mut out, m, match (chance(seed, 5) * 5.0).to_u32() { 0 => GREY_PAPER, 1 => rgb(0.29, 0.185, 0.095), _ => PAPER })
+}
+
+/// A piece of a page, folded and trodden flat, with a few lines of print.
+priv fn paper_sheet(mut out: Vec<Piece>, seed: u32) {
+    let (w, l) = (0.05 + chance(seed, 1) * 0.055, 0.07 + chance(seed, 2) * 0.075)
+    let m = building.Maker.new(DIRT)
+    let ink = building.Maker.new(DIRT)
+    let fold = 0.12 + chance(seed, 3) * 0.55
+    let grid: Vec<math.Vec3> = []
+    for j in 0..4u64 { for i in 0..4u64 { grid.push(page(i.to_f32() / 1.5 - 1.0, 1.0 - j.to_f32() / 1.5, w, l, fold, seed)) } }
+    drape(mut m, grid, 4, false, true)
+    for j in 0..4u64 {
+        let v = 0.62 - j.to_f32() * 0.22
+        let end = if j == 3 { -0.1f32 } else { 0.55 }
+        let up = building.v3(0.0, 0.0011, 0.0)
+        ink.quad(page(-0.62, v - 0.045, w, l, fold, seed).add(up), page(-0.62, v + 0.045, w, l, fold, seed).add(up), page(end, v + 0.045, w, l, fold, seed).add(up), page(end, v - 0.045, w, l, fold, seed).add(up))
+    }
+    keep(mut out, m, match (chance(seed, 5) * 4.0).to_u32() { 0 => rgb(0.50, 0.40, 0.17), 1 => GREY_PAPER, _ => PAPER })
+    // Print only shows on the flat part, so a folded sheet keeps it hidden.
+    if fold < 0.35 { keep(mut out, facing_up(ink), INK) }
+}
+
+/// `u` and `v` run from -1 to 1. One corner is folded up, the rest is a little wavy.
+priv fn page(u: f32, v: f32, w: f32, l: f32, fold: f32, seed: u32) -> math.Vec3 {
+    let past = std.f32.max(0.0, u + v * 0.6 - 0.45)
+    let wave = 0.0035 * (1.0 + std.f32.sin(u * 3.1 + chance(seed, 6) * 6.0) * std.f32.cos(v * 2.7 + chance(seed, 7) * 6.0))
+    let c = 1.0 - past * fold * 0.9
+    building.v3(u * w * 0.5 * c, 0.0006 + wave + past * past * fold * 0.045, v * l * 0.5 * c)
+}
+
+/// Turns triangles that look down so that they look up.
+priv fn facing_up(m: building.Maker) -> building.Maker {
+    let out = building.Maker.new(m.material)
+    let i: u64 = 0
+    while i < m.mesh.indices.len() {
+        let (a, b, c) = (m.mesh.vertices[m.mesh.indices[i].to_u64()].position, m.mesh.vertices[m.mesh.indices[i + 1].to_u64()].position, m.mesh.vertices[m.mesh.indices[i + 2].to_u64()].position)
+        if b.sub(a).cross(c.sub(a)).y >= 0.0 { out.flat(a, b, c) } else { out.flat(a, c, b) }
+        i += 3
+    }
+    out
+}
+
+/// A till receipt: a long strip that still remembers the roll.
+priv fn receipt(mut out: Vec<Piece>, seed: u32) {
+    let (half, long) = (0.0285f32, 0.09 + chance(seed, 1) * 0.10)
+    let curl = 0.35 + chance(seed, 2) * 0.9
+    let m = building.Maker.new(DIRT)
+    let ink = building.Maker.new(DIRT)
+    let grid: Vec<math.Vec3> = []
+    let line: Vec<(f32, f32)> = []
+    let (x, y, turn) = (long * -0.5, 0.0008f32, 0.0f32)
+    for j in 0..9u64 {
+        line.push((x, y))
+        grid.push(building.v3(x, y, half))
+        grid.push(building.v3(x + jitter(seed, 9, 0.006), y + 0.0004, -half))
+        let t = j.to_f32() / 8.0
+        // Flat in the middle; both ends rise.
+        turn += if t > 0.6 { curl * 0.62 } else { 0.0 }
+        x += std.f32.cos(turn) * long / 8.0
+        y += std.f32.sin(turn) * long / 8.0
+    }
+    drape(mut m, grid, 2, false, true)
+    for j in 0..4u64 {
+        let (a, b) = (line[j], line[j + 1])
+        let x0 = a.0 + (b.0 - a.0) * 0.30
+        let wide = half * (0.35 + chance(seed, 30 + j.to_u32()) * 0.45)
+        ink.quad(building.v3(x0, a.1 + 0.0012, wide), building.v3(x0 + 0.0045, a.1 + 0.0012, wide), building.v3(x0 + 0.0045, a.1 + 0.0012, half * -0.75), building.v3(x0, a.1 + 0.0012, half * -0.75))
+    }
+    keep(mut out, m, PAPER)
+    keep(mut out, facing_up(ink), rgb(0.20, 0.20, 0.23))
+}
+
+/// A drinks can run over by cars: a thin crumpled plate with bright ends and one band of print.
+priv fn flat_can(mut out: Vec<Piece>, seed: u32) { can_body(mut out, seed, 0.22 + chance(seed, 1) * 0.16, 0.0125) }
+
+/// A can that was only kicked: still round, with one deep dent.
+priv fn dented_can(mut out: Vec<Piece>, seed: u32) { can_body(mut out, seed, 0.92, 0.004) }
+
+priv fn can_body(mut out: Vec<Piece>, seed: u32, round: f32, rough: f32) {
+    let paint = building.Maker.new(STEEL)
+    let bright = building.Maker.new(STEEL)
+    let mark = building.Maker.new(STEEL)
+    let grid: Vec<math.Vec3> = []
+    let around: u64 = 7
+    // Crushed cans fold somewhere near the middle, and one end swings round.
+    let bend = jitter(seed, 2, 0.45) * (1.0 - round)
+    let fold = jitter(seed, 4, 0.018)
+    let turn = chance(seed, 5) * 0.9
+    for (j, x, r) in [(0u32, -0.058f32, 0.0265f32), (1, -0.046, 0.0330), (2, fold, 0.0265 + chance(seed, 3) * 0.004), (3, 0.058, 0.0290)] {
+        for i in 0..around.to_u32() {
+            let (s, c) = std.f32.sin_cos((i.to_f32() + turn) / around.to_f32() * -building.TURN)
+            let k = j * 7 + i
+            // One deep dent in the side.
+            let push = if j == 2 && i < 3 { 0.55 + chance(seed, 7) * 0.4 } else { 1.0 }
+            let y = 0.033 * round + r * round * s * push + chance(seed, 40 + k) * rough
+            grid.push(building.v3(x + jitter(seed, 80 + k, rough * 0.6), std.f32.max(y, 0.0005), c * r * (1.45 - round * 0.45) * push + std.f32.max(0.0, x - fold) * bend))
+        }
+    }
+    for j in 0..3u64 {
+        for i in 0..around {
+            let n = (i + 1) % around
+            let (a, b, c, d) = (grid[j * around + i], grid[j * around + n], grid[(j + 1) * around + n], grid[(j + 1) * around + i])
+            if j == 0 { creased(mut bright, a, b, c, d) } else { creased(mut paint, a, b, c, d) }
+            // An invented mark: a pale stripe that runs along the can.
+            if j > 0 && i == 4 {
+                let up = c.sub(a).cross(d.sub(b)).normalize_or_zero().scale(0.0007)
+                mark.flat(a.lerp(b, 0.25).add(up), a.lerp(b, 0.75).add(up), d.lerp(c, 0.75).add(up))
+                mark.flat(a.lerp(b, 0.25).add(up), d.lerp(c, 0.75).add(up), d.lerp(c, 0.25).add(up))
+            }
+        }
+    }
+    for i in 1..around - 1 {
+        bright.flat(grid[0], grid[i + 1], grid[i])
+        bright.flat(grid[around * 3], grid[around * 3 + i], grid[around * 3 + i + 1])
+    }
+    let hue = print_color(seed)
+    let plain = chance(seed, 6) < 0.25
+    keep(mut out, paint, if plain { BARE_METAL } else { hue })
+    keep(mut out, bright, BARE_METAL)
+    keep(mut out, mark, if plain { hue } else { PAPER })
+}
+
+/// A crown cork, 26 mm, lying either way up.
+priv fn bottle_cap(mut out: Vec<Piece>, seed: u32) {
+    let m = building.Maker.new(STEEL)
+    let open = chance(seed, 1) < 0.35
+    let n: u64 = 10
+    for i in 0..n {
+        let (s0, c0) = std.f32.sin_cos(i.to_f32() / n.to_f32() * building.TURN)
+        let (s1, c1) = std.f32.sin_cos((i + 1).to_f32() / n.to_f32() * building.TURN)
+        let (r0, r1) = (0.0112f32, 0.0145f32)
+        let (a, b) = (building.v3(s0 * r0, 0.0062, c0 * r0), building.v3(s1 * r0, 0.0062, c1 * r0))
+        let (c, d) = (building.v3(s1 * r1, 0.0004, c1 * r1), building.v3(s0 * r1, 0.0004, c0 * r1))
+        if open {
+            // Upside down: a shallow dish.
+            let low = building.v3(0.0, 0.0008, 0.0)
+            let (p, q, r, s) = (building.v3(a.x, 0.0008, a.z), building.v3(b.x, 0.0008, b.z), building.v3(c.x, 0.0062, c.z), building.v3(d.x, 0.0062, d.z))
+            m.flat(low, p, q)
+            m.quad(q, p, s, r)
+            m.quad(p, q, r, s)
+        } else {
+            m.flat(building.v3(0.0, 0.0066, 0.0), a, b)
+            m.quad(d, c, b, a)
+        }
+    }
+    keep(mut out, m, if open { BARE_METAL } else { match (chance(seed, 2) * 3.0).to_u32() { 0 => RED_PRINT, 1 => YELLOW_PRINT, _ => BARE_METAL } })
+}
+
+/// A paper cup on its side, trodden on more often than not.
+priv fn paper_cup(mut out: Vec<Piece>, seed: u32) {
+    let round = if chance(seed, 1) < 0.6 { 0.30 + chance(seed, 2) * 0.25 } else { 1.0f32 }
+    let size = if chance(seed, 3) < 0.4 { 0.72f32 } else { 1.0f32 }
+    let m = building.Maker.new(DIRT)
+    let inner = building.Maker.new(DIRT)
+    let band = building.Maker.new(DIRT)
+    let around: u64 = 8
+    let grid: Vec<math.Vec3> = []
+    // The cup lies on its slanted side, so the axis dips towards the foot.
+    for (x, r) in [(-0.046f32, 0.027f32), (-0.012, 0.031), (0.018, 0.0345), (0.046, 0.038)] {
+        for i in 0..around {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / around.to_f32() * -building.TURN)
+            let dent = if i == 6 && x > 0.0 { 0.75f32 } else { 1.0 }
+            grid.push(building.v3(x, r * round * (1.0 + s * dent), r * (1.35 - round * 0.35) * c).scale(size))
+        }
+    }
+    drape(mut m, grid[0..around * 2], around, true, false)
+    drape(mut band, grid[around..around * 3], around, true, false)
+    let foot: Vec<math.Vec3> = []
+    for i in 0..around { foot.push(grid[i]) }
+    for i in 1..around - 1 { m.flat(foot[0], foot[i + 1], foot[i]) }
+    // The mouth: a pale inside that ends in shade.
+    let deep = grid[around].add(grid[around + 4]).scale(0.5).add(building.v3(0.018, 0.0, 0.0))
+    for i in 0..around {
+        let n = (i + 1) % around
+        inner.flat(grid[around * 2 + n], grid[around * 2 + i], deep)
+    }
+    keep(mut out, m, if chance(seed, 4) < 0.7 { PAPER } else { rgb(0.29, 0.185, 0.095) })
+    keep(mut out, inner, GREY_PAPER)
+    keep(mut out, band, if chance(seed, 4) < 0.7 { print_color(seed) } else { rgb(0.29, 0.185, 0.095) })
+}
+
+/// A cigarette pack, squashed, its lid hanging open.
+priv fn crushed_pack(mut out: Vec<Piece>, seed: u32) {
+    let white = building.Maker.new(DIRT)
+    let print = building.Maker.new(FILM)
+    let flat = 0.35 + chance(seed, 1) * 0.5
+    let (w, l, h) = (0.0275f32, 0.026f32, 0.022 * flat)
+    let p: Vec<math.Vec3> = []
+    for i in 0..8u32 {
+        let (x, y, z) = (if i & 1 == 0 { -w } else { w }, if i & 2 == 0 { 0.0f32 } else { h }, if i & 4 == 0 { -l } else { l + 0.012 })
+        p.push(building.v3(x + jitter(seed, 10 + i, 0.004) + y * jitter(seed, 2, 0.8), y * (0.75 + chance(seed, 20 + i) * 0.4) + 0.0004, z + jitter(seed, 30 + i, 0.003)))
+    }
+    // Sides, ends, then the printed top.
+    white.quad(p[1], p[3], p[7], p[5])
+    white.quad(p[0], p[4], p[6], p[2])
+    white.quad(p[0], p[2], p[3], p[1])
+    white.quad(p[4], p[5], p[7], p[6])
+    print.quad(p[2], p[6], p[7], p[3])
+    let lift = building.v3(0.0, 0.0007, 0.0)
+    let mark = building.Maker.new(FILM)
+    mark.quad(p[2].lerp(p[6], 0.15).lerp(p[3], 0.10).add(lift), p[2].lerp(p[6], 0.52).lerp(p[3], 0.06).add(lift), p[3].lerp(p[7], 0.52).lerp(p[2], 0.06).add(lift), p[3].lerp(p[7], 0.15).lerp(p[2], 0.06).add(lift))
+    let ink = building.Maker.new(FILM)
+    ink.quad(p[2].lerp(p[6], 0.62).lerp(p[3], 0.18).add(lift), p[2].lerp(p[6], 0.80).lerp(p[3], 0.14).add(lift), p[3].lerp(p[7], 0.80).lerp(p[2], 0.2).add(lift), p[3].lerp(p[7], 0.62).lerp(p[2], 0.2).add(lift))
+    // The lid lies back behind the pack.
+    let (a, b) = (p[0].add(building.v3(0.002, 0.001, 0.0)), p[1].add(building.v3(-0.002, 0.001, 0.0)))
+    let back = building.v3(jitter(seed, 3, 0.008), 0.002, -0.024)
+    let rise = building.v3(0.0, h * 0.7 + 0.002, 0.0)
+    let (c, d) = (b.add(back), a.add(back))
+    white.quad(a, b, c, d)
+    leafy(mut white, d, c, c.add(rise))
+    leafy(mut white, d, c.add(rise), d.add(rise))
+    leafy(mut white, b, c, c.add(rise))
+    leafy(mut white, a, d.add(rise), d)
+    keep(mut out, white, PAPER)
+    keep(mut out, print, print_color(seed))
+    keep(mut out, mark, INK)
+    keep(mut out, ink, PAPER)
+}
+
+/// A thin carrier bag, empty and blown together, two handles showing.
+priv fn thin_bag(mut out: Vec<Piece>, seed: u32) {
+    let m = building.Maker.new(FILM)
+    let (w, l) = (0.062 + chance(seed, 1) * 0.045, 0.085 + chance(seed, 2) * 0.055)
+    let grid: Vec<math.Vec3> = []
+    for j in 0..6u64 {
+        for i in 0..6u64 {
+            let (u, v) = (i.to_f32() / 2.5 - 1.0, 1.0 - j.to_f32() / 2.5)
+            let k = (j * 6 + i).to_u32()
+            let edge = std.f32.max(u.abs(), v.abs())
+            // Rounded corners, and long folds that all run about the same way.
+            let ragged = 1.0 + jitter(seed, 100 + k, 0.20) - (u * v).abs() * 0.30
+            let fold = if (i + (chance(seed, 300 + j.to_u32()) * 2.0).to_u64()) % 2 == 0 { 1.0f32 } else { 0.25 }
+            let y = if edge > 0.99 { 0.0008 } else { 0.006 + (1.0 - edge * edge * 0.7) * (0.024 + chance(seed, 200 + k) * 0.040) * fold }
+            grid.push(building.v3(u * w * ragged, y, v * l * ragged))
+        }
+    }
+    for j in 0..5u64 {
+        for i in 0..5u64 {
+            let (a, b, c, d) = (grid[j * 6 + i], grid[j * 6 + i + 1], grid[(j + 1) * 6 + i + 1], grid[(j + 1) * 6 + i])
+            if (i + j) % 2 == 0 { creased(mut m, a, b, c, d) } else { creased(mut m, b, c, d, a) }
+        }
+    }
+    for side in [-1.0f32, 1.0f32] {
+        // Each handle is a loop of two strips lying on the ground.
+        let (a, b, c) = (building.v3(side * w * 0.72, 0.0015, l * 0.9), building.v3(side * w * 0.48, 0.007, l * 1.45), building.v3(side * w * 0.2, 0.0015, l * 0.92))
+        let wide = building.v3(side * -0.012, 0.0008, -0.009)
+        for (p, q) in [(a, b), (b, c)] { m.quad(p, q, q.add(wide), p.add(wide)) }
+    }
+    keep(mut out, whole_up(m), match (chance(seed, 4) * 6.0).to_u32() { 0 => rgb(0.10, 0.26, 0.42), 1 => rgb(0.028, 0.028, 0.032), 2 => rgb(0.24, 0.40, 0.28), _ => rgb(0.55, 0.555, 0.54) })
+}
+
+/// Reverses the few triangles of a sheet on the ground that look down.
+priv fn whole_up(m: building.Maker) -> building.Maker {
+    let out = building.Maker.new(m.material)
+    for v in m.mesh.vertices {
+        let n = if v.normal.y < 0.0 { v.normal.neg() } else { v.normal }
+        out.mesh.vertices.push(stage.ModelVertex { normal: n, ..v })
+    }
+    let i: u64 = 0
+    while i < m.mesh.indices.len() {
+        let (a, b, c) = (m.mesh.indices[i], m.mesh.indices[i + 1], m.mesh.indices[i + 2])
+        let (p, q, r) = (m.mesh.vertices[a.to_u64()].position, m.mesh.vertices[b.to_u64()].position, m.mesh.vertices[c.to_u64()].position)
+        if q.sub(p).cross(r.sub(p)).y >= 0.0 { out.triangle(a, b, c) } else { out.triangle(a, c, b) }
+        i += 3
+    }
+    out
+}
+
+/// A bottle that burst: one curved piece and splinters around it.
+priv fn broken_glass(mut out: Vec<Piece>, seed: u32) {
+    let m = building.Maker.new(ENAMEL)
+    for i in 0..14u32 {
+        let k = seed * 41 + i
+        let r = chance(k, 1) * chance(k, 2) * 0.26
+        let (s, c) = std.f32.sin_cos(chance(k, 3) * building.TURN)
+        let size = 0.004 + chance(k, 4) * chance(k, 5) * 0.026
+        let at = building.v3(s * r, 0.0012, c * r)
+        let turn = chance(k, 6) * building.TURN
+        let p: Vec<math.Vec3> = []
+        for n in 0..3u32 {
+            let (ps, pc) = std.f32.sin_cos(turn - n.to_f32() * 2.0 + jitter(k, 10 + n, 0.5))
+            p.push(at.add(building.v3(pc * size, chance(k, 20 + n) * size * 0.35, ps * size)))
+        }
+        leafy(mut m, p[0], p[1], p[2])
+    }
+    let wall: Vec<math.Vec3> = []
+    for j in 0..2u64 {
+        for i in 0..5u64 {
+            let (s, c) = std.f32.sin_cos((i.to_f32() - 2.0) * 0.42)
+            let end = if j == 0 { -0.03 - chance(seed, 60 + i.to_u32()) * 0.02 } else { 0.02 + chance(seed, 70 + i.to_u32()) * 0.03 }
+            wall.push(building.v3(s * 0.034, 0.0355 - c * 0.034, -end))
+        }
+    }
+    drape(mut m, wall, 5, false, true)
+    keep(mut out, m, if chance(seed, 4) < 0.6 { rgb(0.020, 0.085, 0.030) } else { rgb(0.30, 0.35, 0.33) })
+}
+
+/// The wrapper of something sweet: bright foil outside, silver inside.
+priv fn wrapper(mut out: Vec<Piece>, seed: u32) {
+    let m = building.Maker.new(FILM)
+    let shine = building.Maker.new(STEEL)
+    let (w, l) = (0.016 + chance(seed, 1) * 0.018, 0.035 + chance(seed, 2) * 0.03)
+    let grid: Vec<math.Vec3> = []
+    for j in 0..5u64 {
+        let v = 1.0 - j.to_f32() * 0.5
+        let pinch = if j == 1 || j == 3 { 0.6f32 } else { 1.0 }
+        for i in 0..3u64 {
+            let u = i.to_f32() - 1.0
+            let k = (j * 3 + i).to_u32()
+            grid.push(building.v3(u * w * pinch, 0.0008 + chance(seed, 20 + k) * 0.011, v * l + jitter(seed, 50 + k, 0.004)))
+        }
+    }
+    let split = if chance(seed, 3) < 0.5 { 3u64 } else { 5 }
+    drape(mut m, grid[0..split * 3], 3, false, true)
+    if split < 5 { drape(mut shine, grid[(split - 1) * 3..15], 3, false, true) }
+    keep(mut out, m, print_color(seed + 7))
+    keep(mut out, shine, BARE_METAL)
+}

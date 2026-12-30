@@ -18,7 +18,11 @@ const BOUNCES: u64 = 9
 pub const SIGHT: u64 = 8
 /// The distances of one probe, and then how much of the rain it gets, 0 to 1.
 pub const SIGHT_ROW: u64 = SIGHT * SIGHT * 2 + 1
-pub const LAMP_SIGHT: u64 = 126
+/// Side of the picture of distances around each lamp. Outdoors walls are further away, and thin posts throw shadows.
+pub const LAMP_SIGHT_ROOM: u64 = 126
+pub const LAMP_SIGHT_STREET: u64 = 254
+
+pub fn World.lamp_side(w: World) -> u64 { if w.rooms.is_empty() { LAMP_SIGHT_STREET } else { LAMP_SIGHT_ROOM } }
 
 pub struct Bake {
     pub parts: u64
@@ -112,8 +116,8 @@ priv fn World.lit(w: World, at: math.Vec3, normal: math.Vec3, color: math.Vec3, 
         let far = std.f32.sqrt(far2)
         let d = to.scale(1.0 / far)
         let facing = normal.dot(d)
-        if facing <= 0.0 || !w.lamp_seen(off, i, LAMP_SIGHT) { continue }
-        add_light(mut parts, 2 + w.suns.len() + l.group, color.mul(l.color).scale(facing * lamp_fade(far2, l.reach)))
+        if facing <= 0.0 || !w.lamp_seen(off, i, w.lamp_side()) { continue }
+        add_light(mut parts, 2 + w.suns.len() + l.group, color.mul(l.color).scale(facing * lamp_fade(far2, l.reach) * beam_share(l.beam, d.y)))
     }
 }
 
@@ -122,6 +126,19 @@ priv fn lamp_fade(far2: f32, reach: f32) -> f32 {
     let q = far2 / (reach * reach)
     let fade = 1.0 - q * q
     fade * fade / std.f32.max(far2, 0.01)
+}
+
+/// Strength of a lamp that hangs straight, by the cosine of the angle from straight down. The same as `hanging_shape` in
+/// lamps.wgsl. Headlights and signals move or change, so they are never worked out beforehand.
+priv fn beam_share(beam: u32, down: f32) -> f32 {
+    if beam == 3 {
+        let c = std.f32.max(down, 0.17)
+        return 0.354 * std.f32.pow(c, -1.4) * std.f32.smoothstep(0.1736, 0.5, c)
+    }
+    if beam != 4 { return 1.0 }
+    let c = std.f32.max(down, 0.2)
+    let foot = 1.0 - 0.45 * std.f32.smoothstep(0.90, 0.985, c)
+    0.354 * std.f32.pow(c, -1.4) * std.f32.smoothstep(0.10, 0.5, down) * foot + 0.05 * (1.0 - std.f32.smoothstep(0.35, 0.9, -down))
 }
 
 /// Follows a ray by way of up to three mirrors.

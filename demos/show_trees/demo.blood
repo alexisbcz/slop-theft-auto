@@ -1,0 +1,109 @@
+namespace show_trees
+
+/// A place to stand, a point to look at, and where the sun is.
+@derive(Copy)
+priv struct View {
+    eye: math.Vec3
+    target: math.Vec3
+    sun: math.Vec3
+    fov: f32
+}
+
+/// The tour changes view this often, in ticks.
+const STAY: u64 = 240
+
+priv fn look(eye: math.Vec3, target: math.Vec3, sun: math.Vec3, fov: f32) -> View { View { eye, target, sun, fov } }
+
+priv fn views() -> Vec<View> {
+    let side = building.v3(0.62, 0.62, 0.48)
+    let low = building.v3(-0.55, 0.42, 0.45)
+    let behind = building.v3(0.30, 0.62, -0.62)
+    [
+        // The row on the quay, with the post.
+        look(building.v3(-10.0, 1.65, 3.2), building.v3(8.0, 4.6, -0.6), side, 55.0),
+        // One tree for each season, from the river side.
+        look(building.v3(SUMMER + 5.0, 2.2, 24.5), building.v3(SUMMER, 7.6, 0.0), side, 48.0),
+        look(building.v3(AUTUMN + 5.0, 2.2, 24.5), building.v3(AUTUMN, 7.6, 0.0), side, 48.0),
+        look(building.v3(WINTER + 5.0, 2.2, 24.5), building.v3(WINTER, 7.6, 0.0), side, 48.0),
+        // Bark.
+        look(building.v3(SUMMER + 0.9, 1.6, 1.35), building.v3(SUMMER, 1.45, 0.0), side, 38.0),
+        look(building.v3(SUMMER + 1.7, 1.5, 2.3), building.v3(SUMMER, 0.35, 0.0), side, 46.0),
+        // Up into the crown, against the sun.
+        look(building.v3(SUMMER - 1.6, 1.6, 2.4), building.v3(SUMMER + 1.0, 8.0, -2.2), behind, 55.0),
+        look(building.v3(AUTUMN - 1.6, 1.6, 2.4), building.v3(AUTUMN + 1.0, 8.0, -2.2), behind, 55.0),
+        look(building.v3(WINTER - 1.4, 1.6, 2.4), building.v3(WINTER + 0.6, 8.0, -1.2), side, 55.0),
+        // Leaves on the ground, and the grille.
+        look(building.v3(AUTUMN + 2.6, 1.5, 3.2), building.v3(AUTUMN, 0.1, 0.2), low, 50.0),
+        // Other kinds.
+        look(building.v3(LIME + 4.0, 2.2, 18.0), building.v3(LIME, 6.0, 0.0), side, 48.0),
+        look(building.v3(PAGODA + 4.0, 2.2, 18.0), building.v3(PAGODA, 6.2, 0.0), side, 48.0),
+        // Middle and far detail.
+        look(building.v3(9.0, 3.0, 36.0), building.v3(17.0, 6.0, 0.0), side, 48.0),
+        look(building.v3(-20.0, 4.0, 82.0), building.v3(10.0, 6.0, 0.0), side, 36.0),
+        // Under the row in the afternoon.
+        look(building.v3(36.0, 1.65, -1.8), building.v3(10.0, 3.4, 1.0), low, 55.0),
+        // Bark of the others.
+        look(building.v3(LIME + 0.8, 1.6, 1.3), building.v3(LIME, 1.45, 0.0), side, 38.0),
+    ]
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    yaw: f32
+    pitch: f32
+    eye: math.Vec3
+    sun: math.Vec3
+    fov: f32
+    /// The tour stops for good as soon as someone takes over.
+    touring: bool
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo {
+    let d = Demo { ticks: 0, scene: Scene.new(), yaw: 0.0, pitch: 0.0, eye: math.Vec3.ZERO, sun: math.Vec3.Y, fov: 50.0, touring: true }
+    d.stand(0)
+    d
+}
+
+priv fn Demo.stand(mut d: Demo, place: u64) {
+    let all = views()
+    let v = all[place % all.len()]
+    let to = v.target.sub(v.eye).normalize_or_zero()
+    d.eye = v.eye
+    d.sun = v.sun
+    d.fov = v.fov
+    d.yaw = std.f32.atan2(to.z, to.x)
+    d.pitch = std.f32.asin(to.y)
+}
+
+/// Walk with the keys, look with the mouse.
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    let (look_x, look_y) = (input.look_x * 0.03 + input.mouse_x * 0.004, input.look_y * 0.02 + input.mouse_y * 0.003)
+    if look_x != 0.0 || look_y != 0.0 || input.move_x != 0.0 || input.move_y != 0.0 { d.touring = false }
+    if d.touring && d.ticks % STAY == 0 { d.stand(d.ticks / STAY) }
+    d.yaw += look_x
+    d.pitch = std.num.clamp(d.pitch - look_y, -1.4, 1.4)
+    let (s, c) = std.f32.sin_cos(d.yaw)
+    let step = building.v3(c * input.move_y - s * input.move_x, 0.0, s * input.move_y + c * input.move_x)
+    d.eye = d.eye.add(step.scale(0.05))
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let (sy, cy) = std.f32.sin_cos(d.yaw)
+    let (sp, cp) = std.f32.sin_cos(d.pitch)
+    f.camera = stage.Camera { eye: d.eye, target: d.eye.add(building.v3(cy * cp, sp, sy * cp).scale(9.0)), fov: d.fov }
+    f.mood = stage.Mood {
+        sun: d.sun,
+        sun_strength: 2.1,
+        sky_strength: 0.40,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 30.0,
+        far_shadow_area: 110.0,
+        exposure: 0.45,
+        ..stage.Mood.studio()
+    }
+    f.place(d.scene.model, d.scene.copies)
+    f.place(d.scene.model, d.scene.trees(d.eye))
+}
