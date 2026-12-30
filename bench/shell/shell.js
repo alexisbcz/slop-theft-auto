@@ -1,7 +1,7 @@
 // The window around every workbench app: menus, sidebars, dock, status line, command palette and messages.
 import { h, memory } from "./dom.js";
 
-const APPS = { demos: "Demos", models: "Models" };
+const APPS = { demos: "Demos", models: "Models", people: "People" };
 const MAC = /Mac/.test(navigator.platform);
 const clamp = (x, low, high) => Math.min(Math.max(x, low), high);
 

@@ -1,0 +1,530 @@
+namespace people_lab
+
+// The page sends numbers, all of them f32, one after the other. bench/people/lab.js has the same list.
+
+const SET_ALL: u32 = 101
+const SET_PLAN: u32 = 102
+const ADD: u32 = 103
+const REMOVE: u32 = 104
+const MOVE_TO: u32 = 105
+const PLAYER: u32 = 106
+const CAMERA: u32 = 107
+const DRIVE: u32 = 108
+const ACT: u32 = 109
+const SHOW: u32 = 112
+const RECORDING: u32 = 113
+const POSE: u32 = 114
+const REACH: u32 = 115
+const COPY_POSE: u32 = 116
+const PAINT: u32 = 118
+const FRAME: u32 = 119
+
+const ASK_STATE: u32 = 1
+const ASK_STUDIO_BONES: u32 = 90
+const ASK_POSE: u32 = 91
+/// Plus the number of a person.
+const ASK_BONES: u32 = 100
+const ASK_FIT: u32 = 1000
+
+const WORLD: u32 = 0
+const MOVEMENT: u32 = 1
+const POSING: u32 = 2
+
+pub struct Demo {
+    pub ticks: u64
+    motion: people.Motion
+    scene: u32
+    place: people.Place
+    /// Things that belong to the scene come first in the world, body parts after them.
+    furniture: u64
+    looks: Vec<Look>
+    minds: Vec<Mind>
+    paints: Vec<(stage.Color, stage.Color)>
+    player: Option<u64>
+    driving: bool
+    show: u32
+    studio: Studio
+    camera: stage.Camera
+    /// The camera behind the player.
+    turn: f32
+    tilt: f32
+    focus: people.Spring3
+    distance: f32
+    before: stage.Input
+    walking: bool
+    crouching: bool
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let motion = people.Motion.load(start.motion)
+    let studio = Studio.new(motion)
+    Demo {
+        ticks: 0,
+        motion: move motion,
+        scene: EMPTY,
+        place: people.Place.new(move ground_of(EMPTY)),
+        furniture: 0,
+        looks: [],
+        minds: [],
+        paints: [],
+        player: .None,
+        driving: false,
+        show: WORLD,
+        studio: move studio,
+        camera: stage.Camera { eye: v(0.0, 3.2, 8.0), target: v(0.0, 0.8, 0.0), fov: 40.0 },
+        turn: 0.0,
+        tilt: -0.16,
+        focus: people.Spring3 {},
+        distance: 4.0,
+        before: stage.Input {},
+        walking: false,
+        crouching: false,
+    }
+}
+
+/// Starts a scene without anybody in it.
+pub fn Demo.build(mut d: Demo, scene: u32) {
+    d.scene = scene
+    d.place = people.Place.new(move ground_of(scene))
+    d.looks = furnish(scene, mut d.place)
+    d.furniture = d.place.world.things.len()
+}
+
+/// One step of 1/60 s. Everything that changes over time changes here.
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    if d.show != WORLD { return }
+    let wishes: Vec<people.Wish> = []
+    for k in 0..d.place.walkers.len() {
+        let mind = think(mut d.minds[k], d.place, k)
+        wishes.push(if d.driving && d.player == .Some(k) { d.play(input, k, mind) } else { mind })
+    }
+    d.place.tick(d.motion, wishes)
+    for k in 0..d.place.walkers.len() {
+        if d.minds[k].chair is .Some(c) {
+            let chair = c
+            let sits = d.place.walkers[k].fall.is_none() && chair.tick(mut d.place.walkers[k], d.motion, d.place.ground)
+            d.minds[k].chair = if sits { .Some(chair) } else { .None }
+        }
+    }
+    if d.driving { d.follow() }
+    d.before = input
+}
+
+pub fn Demo.pressed(d: Demo, input: stage.Input, button: u32) -> bool { input.held(button) && !d.before.held(button) }
+
+/// The wish of the person at the keyboard. Buttons on the page still count.
+pub fn Demo.play(mut d: Demo, input: stage.Input, k: u64, asked: people.Wish) -> people.Wish {
+    if d.pressed(input, stage.BUTTON_WALK) { d.walking = !d.walking }
+    if d.pressed(input, stage.BUTTON_CROUCH) { d.crouching = !d.crouching }
+    if d.pressed(input, stage.BUTTON_JUMP) { d.crouching = false }
+    d.turn = people.wrap(d.turn + input.mouse_x * 0.0032 - input.look_x * 0.045)
+    d.tilt = std.num.clamp(d.tilt - input.mouse_y * 0.0026 + input.look_y * 0.03, -1.2, 0.6)
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let full = d.place.walkers[k].carry.is_some()
+    let wish = people.Wish {
+        go: v(s, 0.0, c).scale(input.move_y).add(v(-c, 0.0, s).scale(input.move_x)),
+        look: d.turn,
+        jump: asked.jump || d.pressed(input, stage.BUTTON_JUMP) || (d.place.walkers[k].rise != 0.0 && input.held(stage.BUTTON_JUMP)),
+        sprint: input.held(stage.BUTTON_SPRINT),
+        walk: d.walking,
+        crouch: d.crouching || d.minds[k].crouched,
+        take: asked.take || d.pressed(input, stage.BUTTON_ACTION),
+        toss: asked.toss || (full && d.pressed(input, stage.BUTTON_PRIMARY)),
+        drop: asked.drop || (full && d.pressed(input, stage.BUTTON_SECONDARY)),
+        shove: asked.shove || (!full && d.pressed(input, stage.BUTTON_SECONDARY)),
+        aim: d.gaze().add(v(0.0, 0.12, 0.0)),
+    }
+    d.minds[k].wish = wish
+    d.minds[k].goal = .None
+    d.minds[k].state = .Idle
+    wish
+}
+
+pub fn Demo.gaze(d: Demo) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let (up, flat) = std.f32.sin_cos(d.tilt)
+    v(s * flat, up, c * flat)
+}
+
+/// Keeps the camera behind the player, closer when a wall is in the way.
+pub fn Demo.follow(mut d: Demo) {
+    let .Some(k) = d.player else { return }
+    let down = d.place.walkers[k].fall.is_some() || d.place.walkers[k].seat.is_some()
+    d.focus.follow(d.place.walkers[k].at.add(v(0.0, if down { 0.9 } else { 1.5 - d.place.walkers[k].crouch.at * 0.45 }, 0.0)), 0.07)
+    let room = d.place.ground.sight(d.focus.at, d.gaze().neg(), 4.25) - 0.25
+    d.distance = std.num.max(std.num.min(d.distance + std.num.clamp(room - d.distance, -0.03, 0.05), room), 0.6)
+}
+
+/// Describes the picture for the current moment. It cannot change the demo.
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    f.camera = d.camera
+    f.mood.fog = 0.012
+    f.mood.shadow_area = 24.0
+    if d.show == MOVEMENT && d.motion.ready() { return d.studio.draw_movement(d.motion, mut f) }
+    if d.show == POSING && d.motion.ready() { return d.studio.draw_pose(d.motion, mut f) }
+    if d.driving {
+        let eye = d.focus.at.sub(d.gaze().scale(d.distance))
+        eye.y = std.num.max(eye.y, 0.12)
+        f.camera = stage.Camera { eye, target: d.focus.at, fov: 50.0 }
+    }
+    draw_ground(d.scene, d.place.ground, mut f)
+    draw_things(d.looks, d.place.world, mut f)
+    for k in 0..d.place.walkers.len() {
+        if d.minds[k].chair is .Some(c) {
+            let seat = c.seat()
+            let turn = math.Quat.from_rotation_y(c.yaw)
+            f.add(stage.Shape.box(seat.sub(v(0.0, 0.03, 0.0)), v(0.4, 0.06, 0.36), 0.02, stage.Color.hex(0xb98a54)).turned(turn))
+            for (x, z) in [(-0.15f32, -0.13f32), (0.15, -0.13), (-0.15, 0.13), (0.15, 0.13)] {
+                let leg = seat.add(turn.mul_vec3(v(x, -0.05, z)))
+                f.add(stage.Shape.capsule(leg, v(leg.x, d.place.walkers[k].at.y + 0.02, leg.z), 0.018, stage.Color.hex(INK)))
+            }
+        }
+        if d.place.walkers[k].gait.body.turns.len() == 0 { continue }
+        let (paint, joints) = d.paints[k]
+        f.add_person(d.place.walkers[k].gait.body.person(d.motion, paint, joints))
+    }
+}
+
+/// The meshes that placements refer to. Asked for once, when the lab starts.
+pub fn lab_model() -> stage.Model { stage.Model.new() }
+
+const PERSON_NUMBERS: u64 = 15
+
+/// One person as the page writes it: place, heading, two colours, plan, then the points of a patrol.
+priv fn plan_from(b: [u8], at: u64) -> Plan {
+    let points: Vec<math.Vec3> = []
+    for i in 0..std.num.min(count(b, at + 14), 64) { points.push(v(num(b, at + PERSON_NUMBERS + i * 2), 0.0, num(b, at + PERSON_NUMBERS + i * 2 + 1))) }
+    Plan {
+        rule: RULES[std.num.min(count(b, at + 6), 7)],
+        target: if num(b, at + 7) < 0.0 { .None } else { .Some(count(b, at + 7)) },
+        near: num(b, at + 8),
+        far: num(b, at + 9),
+        pace: count(b, at + 10).to_u32(),
+        reaction: num(b, at + 11),
+        seed: count(b, at + 12).to_u32(),
+        climbs: num(b, at + 13) > 0.5,
+        points: move points,
+    }
+}
+
+priv fn Demo.add_person(mut d: Demo, b: [u8], at: u64) {
+    let spot = v(num(b, at), num(b, at + 1), num(b, at + 2))
+    d.place.add_walker(spot, num(b, at + 3))
+    d.paints.push((hex(b, at + 4), hex(b, at + 5)))
+    d.minds.push(Mind.new(move plan_from(b, at), spot))
+    let k = d.place.walkers.len() - 1
+    d.place.walkers[k].animate(d.motion, d.place.ground)
+}
+
+/// Leaves one person out. Everyone and everything else stays exactly as it is.
+pub fn Demo.remove(mut d: Demo, gone: u64) {
+    let old = d.place.clone()
+    let minds: Vec<Mind> = []
+    let paints: Vec<(stage.Color, stage.Color)> = []
+    d.build(d.scene)
+    for i in 0..d.furniture {
+        let t = old.world.things[i]
+        t.holder = if t.holder == gone.to_u32() + 1 { 0 } else if t.holder > gone.to_u32() + 1 { t.holder - 1 } else { t.holder }
+        d.place.world.things[i] = t
+    }
+    for i in 0..old.walkers.len() {
+        if i == gone { continue }
+        minds.push(d.minds[i].clone())
+        paints.push(d.paints[i])
+        d.place.add_walker(old.walkers[i].at, old.walkers[i].yaw)
+        let k = d.place.walkers.len() - 1
+        d.place.walkers[k] = old.walkers[i].clone()
+        let (from, to) = (old.parts[i], d.place.parts[k])
+        for n in 0..PARTS {
+            // The number of the person is part of the thing.
+            let group = d.place.world.things[to + n].group
+            d.place.world.things[to + n] = old.world.things[from + n]
+            d.place.world.things[to + n].group = group
+        }
+        let (tie_from, tie_to) = (old.world.first_tie(from), d.place.world.first_tie(to))
+        for n in 0..PARTS - 1 {
+            let j = old.world.joints[tie_from + n]
+            d.place.world.joints[tie_to + n].in_a = j.in_a
+            d.place.world.joints[tie_to + n].in_b = j.in_b
+            d.place.world.joints[tie_to + n].goal = j.goal
+        }
+    }
+    d.minds = move minds
+    d.paints = move paints
+}
+
+/// Boxes that a falling body is made of.
+const PARTS: u64 = 16
+
+/// What the page sends with `view.tell(kind, bytes)`. Kinds start at 100.
+pub fn Demo.lab_tell(mut d: Demo, kind: u32, bytes: [u8]) {
+    let people_here = d.place.walkers.len()
+    let k = count(bytes, 0)
+    match kind {
+        SET_ALL => {
+            d.build(count(bytes, 0).to_u32())
+            d.minds.clear()
+            d.paints.clear()
+            d.driving = false
+            d.player = person_or_none(bytes, 1)
+            let at: u64 = 3
+            for _ in 0..std.num.min(count(bytes, 2), 64) {
+                d.add_person(bytes, at)
+                at += PERSON_NUMBERS + count(bytes, at + 14) * 2
+            }
+        }
+        SET_PLAN => {
+            if k >= people_here { return }
+            d.paints[k] = (hex(bytes, 5), hex(bytes, 6))
+            // A new plan starts from here, with a fresh mind that still has its chair.
+            let mind = Mind.new(move plan_from(bytes, 1), d.place.walkers[k].at)
+            mind.chair = d.minds[k].chair
+            mind.crouched = d.minds[k].crouched
+            d.minds[k] = move mind
+        }
+        ADD => { if people_here < 64 { d.add_person(bytes, 0) } }
+        REMOVE => { if k < people_here { d.remove(k) } }
+        MOVE_TO => {
+            if k >= people_here { return }
+            let at = v(num(bytes, 1), num(bytes, 2), num(bytes, 3))
+            at.y = d.place.ground.height(at.x, at.z, at.y + 0.6)
+            d.place.let_go(k)
+            for n in 0..PARTS { d.place.world.things[d.place.parts[k] + n].gone = true }
+            d.place.walkers[k] = people.Walker.new(at, num(bytes, 4))
+            d.minds[k].home = at
+            d.minds[k].chair = .None
+            d.place.walkers[k].animate(d.motion, d.place.ground)
+        }
+        PLAYER => { d.player = person_or_none(bytes, 0) }
+        CAMERA => {
+            d.camera = stage.Camera { eye: v(num(bytes, 0), num(bytes, 1), num(bytes, 2)), target: v(num(bytes, 3), num(bytes, 4), num(bytes, 5)), fov: num(bytes, 6) }
+        }
+        DRIVE => {
+            d.driving = num(bytes, 0) > 0.5 && d.player.is_some()
+            d.walking = false
+            d.crouching = false
+            if d.player is .Some(who) && who < people_here {
+                d.turn = d.place.walkers[who].yaw
+                d.tilt = -0.16
+                d.distance = 4.0
+                d.focus = people.Spring3 { at: d.place.walkers[who].at.add(v(0.0, 1.5, 0.0)) }
+            }
+        }
+        ACT => { if k < people_here { d.act(k, count(bytes, 1), num(bytes, 2), num(bytes, 3)) } }
+        SHOW => { d.show = k.to_u32() }
+        RECORDING => {
+            if !d.motion.ready() { return }
+            d.studio.kind = k.to_u32()
+            d.studio.first = count(bytes, 1)
+            d.studio.count = std.num.max(count(bytes, 2), 2)
+            d.studio.height = num(bytes, 3)
+            d.studio.over = num(bytes, 4) > 0.5
+            d.studio.off = count(bytes, 5)
+            d.studio.land = count(bytes, 6)
+            d.studio.leap = count(bytes, 7).to_u32()
+            d.studio.flight = num(bytes, 8) > 0.5
+            d.studio.follow_path(d.motion)
+        }
+        FRAME => {
+            d.studio.frame = num(bytes, 0)
+            d.studio.ghosts = count(bytes, 1)
+        }
+        POSE => {
+            if bytes.len() < (3 + stage.PERSON_BONES * 4) * 4 { return }
+            d.studio.pose.hips = v(num(bytes, 0), num(bytes, 1), num(bytes, 2))
+            d.studio.pose.turns = []
+            for j in 0..stage.PERSON_BONES {
+                let at = 3 + j * 4
+                d.studio.pose.turns.push(math.Quat { x: num(bytes, at), y: num(bytes, at + 1), z: num(bytes, at + 2), w: num(bytes, at + 3) }.normalize_or_identity())
+            }
+        }
+        REACH => { if d.motion.ready() && k + 3 < stage.PERSON_BONES { d.studio.reach(d.motion, k, v(num(bytes, 1), num(bytes, 2), num(bytes, 3))) } }
+        COPY_POSE => { if k < people_here { d.studio.take_over(d.motion, d.place.walkers[k]) } }
+        PAINT => {
+            d.studio.paint = hex(bytes, 0)
+            d.studio.joints = hex(bytes, 1)
+        }
+        _ => {}
+    }
+}
+
+/// Buttons on the page. `a` and `b` are the direction, in radians from straight ahead, and the strength of a knock.
+priv fn Demo.act(mut d: Demo, k: u64, what: u64, a: f32, b: f32) {
+    if d.minds[k].chair is .Some(c) {
+        // Whoever sits has to get up first. A knock throws them off.
+        let chair = c
+        if what != 8 && what != 9 {
+            chair.leaving = true
+            d.minds[k].chair = .Some(chair)
+            return
+        }
+        if what == 9 { return }
+        d.place.walkers[k].stand_up()
+        d.minds[k].chair = .None
+    }
+    match what {
+        1 => { d.minds[k].once.jump = true }
+        2 => { d.minds[k].climbing = 2.5 }
+        3 => { d.minds[k].crouched = !d.minds[k].crouched }
+        4 => { d.minds[k].once.take = true }
+        5 => { d.minds[k].once.toss = true }
+        6 => { d.minds[k].once.drop = true }
+        7 => { d.minds[k].once.shove = true }
+        8 => {
+            let (s, c) = std.f32.sin_cos(d.place.walkers[k].yaw + a)
+            let spot = d.place.walkers[k].at.add(v(0.0, 1.25, 0.0))
+            d.place.jolt(d.motion, k, v(s * b, 0.0, c * b), 1.0, spot)
+        }
+        9 => {
+            let w = d.place.walkers[k]
+            if w.doing == .Standing || w.doing == .Walking {
+                d.place.let_go(k)
+                d.minds[k].chair = .Some(Chair.under(d.place.walkers[k]))
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What the page gets from `view.ask("lab_ask", what)`.
+pub fn Demo.lab_ask(d: Demo, what: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if what == ASK_STATE {
+        put(mut out, d.place.walkers.len().to_f32())
+        for k in 0..d.place.walkers.len() { d.tell_state(k, mut out) }
+    } else if what == ASK_STUDIO_BONES {
+        if !d.motion.ready() { return out }
+        if d.show == POSING { put_body(mut out, d.studio.posed(d.motion)) }
+        else if d.studio.path.len() > 1 { put_body(mut out, d.studio.body_at(d.motion, d.studio.frame)) }
+    } else if what == ASK_POSE {
+        put3(mut out, d.studio.pose.hips)
+        for q in d.studio.pose.turns { put_turn(mut out, q) }
+    } else if what >= ASK_FIT {
+        let k = (what - ASK_FIT).to_u64()
+        if k < d.place.walkers.len() { d.tell_fit(k, mut out) }
+    } else if what >= ASK_BONES {
+        let k = (what - ASK_BONES).to_u64()
+        if k < d.place.walkers.len() { put_body(mut out, d.place.walkers[k].gait.body) }
+    }
+    out
+}
+
+/// 42 numbers, named in bench/people/lab.js.
+priv fn Demo.tell_state(d: Demo, k: u64, mut out: std.bytes.Bytes) {
+    let w = d.place.walkers[k]
+    let mind = d.minds[k]
+    put3(mut out, w.at)
+    put(mut out, w.yaw)
+    put3(mut out, w.velocity)
+    put(mut out, doing_number(w.doing))
+    put(mut out, w.landed)
+    put(mut out, w.impact)
+    put(mut out, if w.carry is .Some(c) { c.thing.to_f32() + 1.0 } else { 0.0 })
+    put(mut out, state_number(mind.state))
+    put3(mut out, mind.goal ?? math.Vec3.ZERO)
+    put(mut out, if mind.goal.is_some() { 1.0 } else { 0.0 })
+    put3(mut out, mind.wish.go)
+    put(mut out, w.look)
+    // Which list the shown recording is in, and the frame, counted from the start of the file.
+    let (list, frame) = if w.fall.is_some() { (4.0f32, 0.0f32) } else if w.seat.is_some() { (5.0f32, 0.0f32) }
+        else if w.rising is .Some(r) { (3.0f32, d.motion.leaps[r.hop.leap].first.to_f32() + r.hop.frame) }
+        else if w.onto is .Some(o) { (1.0f32, (if o.move_at is .Some(m) { m.first.to_f32() } else { 0.0 }) + o.frame) }
+        else if w.hop is .Some(h) { (2.0f32, d.motion.leaps[h.leap].first.to_f32() + h.frame) }
+        else { (0.0f32, w.gait.roam.frame) }
+    put(mut out, list)
+    put(mut out, frame)
+    put(mut out, w.crouch.at)
+    let edge = w.edge_ahead(d.place.ground)
+    put(mut out, if edge is .Some(e) { e.edge.y - w.at.y } else { -1.0 })
+    put3(mut out, if edge is .Some(e) { e.edge } else { math.Vec3.ZERO })
+    let near = d.place.takeable(k)
+    put(mut out, near.to_f32())
+    put(mut out, w.rise)
+    put(mut out, w.air_seconds)
+    for side in 0..2u64 { put(mut out, if w.gait.feet[side].down { 1.0 } else { 0.0 }) }
+    for side in 0..2u64 { put3(mut out, w.gait.feet[side].spot) }
+    put(mut out, w.shaken)
+    put(mut out, if near > 0 { d.place.world.things[near - 1].at.x } else { 0.0 })
+    put(mut out, if near > 0 { d.place.world.things[near - 1].top() } else { 0.0 })
+    put(mut out, if near > 0 { d.place.world.things[near - 1].at.z } else { 0.0 })
+}
+
+/// How badly the frame that plays fits what is asked, and the frame that would fit best with its cost. This is the same
+/// comparison that the engine makes ten times a second.
+priv fn Demo.tell_fit(d: Demo, k: u64, mut out: std.bytes.Bytes) {
+    let w = d.place.walkers[k]
+    if !d.motion.ready() || w.gait.roam.frame < d.motion.roam_first.to_f32() { return }
+    let now = w.gait.roam.frame.to_u64()
+    let query = d.motion.recall(now)
+    d.motion.look_ahead(mut query, w.ahead_of(w.gait.roam.at, w.gait.roam.yaw))
+    let (best, cost) = d.motion.search(query, now, true)
+    put(mut out, d.motion.miss(query, now))
+    put(mut out, best.to_f32())
+    put(mut out, cost)
+}
+
+priv fn doing_number(d: people.Doing) -> f32 {
+    match d {
+        .Standing => 0.0
+        .Walking => 1.0
+        .Jogging => 2.0
+        .Sprinting => 3.0
+        .Crouching => 4.0
+        .Jumping => 5.0
+        .Falling => 6.0
+        .Climbing => 7.0
+        .Landing => 8.0
+        .Fallen => 9.0
+        .Rising => 10.0
+        .Sitting => 11.0
+    }
+}
+
+priv fn state_number(s: State) -> f32 {
+    match s {
+        .Idle => 0.0
+        .Waiting => 1.0
+        .Going => 2.0
+        .Looking => 3.0
+        .Following => 4.0
+        .BackingOff => 5.0
+        .Fleeing => 6.0
+        .GoingRound => 7.0
+        .Watching => 8.0
+        .Asked => 9.0
+    }
+}
+
+/// Place and turn of every bone.
+priv fn put_body(mut out: std.bytes.Bytes, b: people.Body) {
+    for j in 0..b.turns.len() {
+        put3(mut out, b.places[j])
+        put_turn(mut out, b.turns[j])
+    }
+}
+
+priv fn put(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
+
+priv fn put3(mut out: std.bytes.Bytes, p: math.Vec3) {
+    put(mut out, p.x)
+    put(mut out, p.y)
+    put(mut out, p.z)
+}
+
+priv fn put_turn(mut out: std.bytes.Bytes, q: math.Quat) {
+    for x in [q.x, q.y, q.z, q.w] { put(mut out, x) }
+}
+
+/// The number at place `i`, or 0 past the end, so that a short message never stops the lab.
+priv fn num(b: [u8], i: u64) -> f32 {
+    let at = i * 4
+    if at + 4 > b.len() { return 0.0 }
+    std.f32.from_bits(b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24))
+}
+
+priv fn count(b: [u8], i: u64) -> u64 { std.num.clamp(num(b, i), 0.0, 16777215.0).to_u64() }
+
+priv fn person_or_none(b: [u8], i: u64) -> Option<u64> { if num(b, i) < 0.0 { .None } else { .Some(count(b, i)) } }
+
+priv fn hex(b: [u8], i: u64) -> stage.Color { stage.Color.hex(count(b, i).to_u32()) }

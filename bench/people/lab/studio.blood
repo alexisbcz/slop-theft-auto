@@ -1,0 +1,136 @@
+namespace people_lab
+
+// One mannequin by itself: a recording played frame by frame, or a pose made by hand.
+
+const GRAVITY: f32 = 9.81
+
+/// Which list of people.motion a recording comes from.
+pub const ROAMING: u32 = 0
+pub const MOVE: u32 = 1
+pub const LEAP: u32 = 2
+
+@derive(Copy)
+pub struct Spot {
+    at: math.Vec3
+    yaw: f32
+}
+
+pub struct Studio {
+    kind: u32 = ROAMING
+    first: u64 = 0
+    count: u64 = 2
+    frame: f32 = 0.0
+    /// Frames between two ghosts, 0 for none.
+    ghosts: u64 = 0
+    /// Of a [[MOVE]].
+    height: f32 = 0.0
+    over: bool = false
+    /// Of a [[LEAP]]: the moments of leaving and meeting the ground, and which kind it is.
+    off: u64 = 0
+    land: u64 = 0
+    leap: u32 = 0
+    /// Leaps are stored without their flight. This adds the one that gravity gives.
+    flight: bool = true
+    path: Vec<Spot> = []
+    pub paint: stage.Color
+    pub joints: stage.Color
+    pub pose: people.Pose
+}
+
+pub fn Studio.new(m: people.Motion) -> Studio {
+    let pose = if m.ready() { m.frame(m.roaming[0].first, 2, 0.0) } else {
+        people.Pose { hips: math.Vec3.ZERO, turns: [], root: math.Vec3.ZERO, turn: 0.0, touch: 0 }
+    }
+    Studio { paint: stage.Color.hex(0xd9dad8), joints: stage.Color.hex(0x2d2f36), pose: move pose }
+}
+
+/// Follows the recorded steps once, so that any frame can be shown at its place.
+pub fn Studio.follow_path(mut s: Studio, m: people.Motion) {
+    s.path.clear()
+    let now = Spot { at: math.Vec3.ZERO, yaw: 0.0 }
+    for i in 0..s.count {
+        if s.kind == ROAMING {
+            s.path.push(now)
+            // Steps are kept from one frame to the next.
+            let p = m.frame(s.first + i - (if i > 0 && i + 1 == s.count { 1 } else { 0 }), 2, 0.0)
+            now.at = now.at.add(math.Quat.from_rotation_y(now.yaw).mul_vec3(p.root))
+            now.yaw += p.turn
+        } else {
+            let p = m.frame(s.first, s.count, i.to_f32())
+            let at = p.root
+            if s.kind == LEAP && s.flight && s.leap < 5 && s.land > s.off {
+                let t = std.num.clamp((i.to_f32() - s.off.to_f32()) / people.RATE, 0.0, (s.land - s.off).to_f32() / people.RATE)
+                let all = (s.land - s.off).to_f32() / people.RATE
+                // Leaps go up and come down; the others only fall.
+                at.y += if s.leap < 2 { GRAVITY * 0.5 * t * (all - t) } else { GRAVITY * 0.5 * (all * all - t * t) }
+            }
+            s.path.push(Spot { at, yaw: p.turn })
+        }
+    }
+}
+
+pub fn Studio.body_at(s: Studio, m: people.Motion, frame: f32) -> people.Body {
+    let kept = std.num.clamp(frame, 0.0, (s.count - 1).to_f32())
+    let i = std.num.min(kept.to_u64(), s.count - 2)
+    let (a, b, u) = (s.path[i], s.path[i + 1], kept - i.to_f32())
+    let pose = m.frame(s.first, s.count, kept)
+    m.stand(pose, a.at.lerp(b.at, u), math.Quat.from_rotation_y(a.yaw + people.wrap(b.yaw - a.yaw) * u), 0.0, 0.0)
+}
+
+pub fn Studio.draw_movement(s: Studio, m: people.Motion, mut f: stage.Frame) {
+    draw_floor(mut f)
+    if s.path.len() < 2 { return }
+    if s.kind == MOVE {
+        let deep: f32 = if s.over { 0.25 } else { 2.0 }
+        f.add(stage.Shape.box(v(0.0, s.height * 0.5, deep * 0.5), v(2.4, s.height, deep), 0.015, stage.Color.hex(BLOCK)))
+        f.add(stage.Shape.line(v(-1.2, s.height + 0.004, 0.0), v(1.2, s.height + 0.004, 0.0), 0.02, stage.Color.hex(YELLOW)))
+    }
+    let line = stage.Color.hex(0xe0a52e)
+    let step = std.num.max(s.count / 300, 2)
+    let i: u64 = step
+    while i < s.count {
+        let (a, b) = (s.path[i - step].at, s.path[i].at)
+        if a.distance(b) > 0.002 { f.add(stage.Shape.line(a.add(v(0.0, 0.012, 0.0)), b.add(v(0.0, 0.012, 0.0)), 0.014, line)) }
+        i += step
+    }
+    if s.ghosts > 0 {
+        // The nearest ones in time: a long walk would fill the room.
+        let now = s.frame.to_u64()
+        let k: u64 = 0
+        while k < s.count {
+            let away = if k > now { k - now } else { now - k }
+            if away >= s.ghosts / 3 + 1 && away <= s.ghosts * 5 {
+                let pale = if k < now { stage.Color.hex(0x54627a) } else { stage.Color.hex(0x7a6a4c) }
+                f.add_person(s.body_at(m, k.to_f32()).person(m, pale, stage.Color.hex(0x3a3b40)))
+            }
+            k += s.ghosts
+        }
+    }
+    f.add_person(s.body_at(m, s.frame).person(m, s.paint, s.joints))
+}
+
+pub fn Studio.posed(s: Studio, m: people.Motion) -> people.Body { m.stand(s.pose, math.Vec3.ZERO, math.Quat.IDENTITY, 0.0, 0.0) }
+
+pub fn Studio.draw_pose(s: Studio, m: people.Motion, mut f: stage.Frame) {
+    draw_floor(mut f)
+    f.add_person(s.posed(m).person(m, s.paint, s.joints))
+}
+
+/// Takes over a body from the world, told from the point on the floor below its hips.
+pub fn Studio.take_over(mut s: Studio, m: people.Motion, w: people.Walker) {
+    if w.gait.body.turns.len() == 0 { return }
+    let undo = math.Quat.from_rotation_y(-w.yaw)
+    s.pose.turns = w.gait.body.locals(m)
+    s.pose.turns[0] = undo.mul(s.pose.turns[0])
+    s.pose.hips = v(0.0, w.gait.body.places[0].y - w.at.y, 0.0)
+}
+
+/// Bends the limb that starts at bone `upper` so that its end gets to `goal`, and keeps that as the pose.
+pub fn Studio.reach(mut s: Studio, m: people.Motion, upper: u64, goal: math.Vec3) {
+    let body = s.posed(m)
+    let hand = body.turns[upper + 2]
+    body.reach(m, upper, goal)
+    // A hand or a foot keeps facing the way it did.
+    body.turns[upper + 2] = hand
+    s.pose.turns = body.locals(m)
+}

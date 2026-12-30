@@ -1,0 +1,9 @@
+/// `people_lab`: people who move and look as the workbench says.
+Package {
+    name: "people_lab"
+    src: "."
+    entry: "people_lab.root"
+    deps: [Dep { name: "stage", caps: [] }, Dep { name: "people", caps: [] }, Dep { name: "physics", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*", "lab_*"] }
+}

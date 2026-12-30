@@ -1,0 +1,68 @@
+namespace people_lab
+
+priv fn two(rule: Rule, near: f32, far: f32, apart: f32) -> Demo {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    d.build(EMPTY)
+    for i in 0..2u64 {
+        let at = v(0.0, 0.0, i.to_f32() * apart)
+        d.place.add_walker(at, 0.0)
+        d.paints.push((stage.Color.hex(0), stage.Color.hex(0)))
+        let plan = if i == 0 { Plan {} } else { Plan { rule, target: .Some(0), near, far, pace: RUN } }
+        d.minds.push(Mind.new(move plan, at))
+    }
+    d
+}
+
+priv fn Demo.gap(d: Demo) -> f32 { d.place.walkers[0].at.distance(d.place.walkers[1].at) }
+
+priv fn Demo.run(mut d: Demo, ticks: u64) { for _ in 0..ticks { d.tick(stage.Input {}) } }
+
+test "a follower comes near and stops" {
+    let d = two(.Follow, 1.5, 5.0, 8.0)
+    d.run(420)
+    assert d.gap() > 1.0 && d.gap() < 2.2
+    assert d.place.walkers[1].speed() < 0.1
+}
+
+test "someone who flees gets away and no further" {
+    let d = two(.Flee, 3.0, 6.0, 1.5)
+    d.run(420)
+    assert d.gap() > 5.5 && d.gap() < 8.5
+}
+
+test "keeping a distance works from both sides" {
+    for start in [1.0f32, 9.0] {
+        let d = two(.KeepAway, 3.0, 5.0, start)
+        d.run(480)
+        assert d.gap() > 2.9 && d.gap() < 5.1
+    }
+}
+
+test "the same seed wanders the same way, another one does not" {
+    let ends: Vec<math.Vec3> = []
+    for seed in [7u32, 7, 8] {
+        let d = two(.Wander, 1.0, 5.0, 2.0)
+        d.minds[1] = Mind.new(move Plan { rule: .Wander, far: 5.0, seed }, d.place.walkers[1].at)
+        d.run(300)
+        ends.push(d.place.walkers[1].at)
+    }
+    assert ends[0] == ends[1]
+    assert ends[0] != ends[2]
+}
+
+test "removing someone leaves the others where they were" {
+    let d = two(.Stand, 1.0, 2.0, 3.0)
+    d.run(30)
+    let at = d.place.walkers[1].at
+    d.remove(0)
+    assert d.place.walkers.len() == 1 && d.minds.len() == 1
+    assert d.place.walkers[0].at == at
+    d.run(30)
+}
+
+test "a message that is too short does nothing bad" {
+    let d = two(.Stand, 1.0, 2.0, 3.0)
+    for kind in 100..125u32 { d.lab_tell(kind, []) }
+    d.run(2)
+    assert d.minds.len() == d.place.walkers.len()
+}

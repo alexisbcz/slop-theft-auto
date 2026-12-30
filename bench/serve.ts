@@ -6,7 +6,7 @@ import { buildLight } from "../tools/stage/light.ts";
 import * as paths from "../tools/stage/paths.ts";
 import { modified, Problem } from "../tools/stage/shell.ts";
 
-export const APPS = ["demos", "models"];
+export const APPS = ["demos", "models", "people"];
 
 const types: Record<string, string> = {
   html: "text/html; charset=utf-8", js: "text/javascript", css: "text/css", json: "application/json", svg: "image/svg+xml",

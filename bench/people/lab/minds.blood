@@ -1,0 +1,321 @@
+namespace people_lab
+
+// What people want when nobody plays them. A rule looks at the world and gives a wish, the same thing a player's keys give,
+// so an NPC can do nothing that a player could not. All chance comes from the seed of the person.
+
+const TICK: f32 = 1.0 / 60.0
+
+@derive(Copy, Eq)
+pub enum Rule {
+    Stand
+    LookAt
+    Wander
+    Patrol
+    Follow
+    KeepAway
+    Flee
+    Crowd
+}
+
+const RULES: [Rule; 8] = [.Stand, .LookAt, .Wander, .Patrol, .Follow, .KeepAway, .Flee, .Crowd]
+
+pub const WALK: u32 = 0
+pub const RUN: u32 = 1
+pub const SPRINT: u32 = 2
+pub const CROUCH: u32 = 3
+
+/// What the page sets for a person.
+pub struct Plan {
+    pub rule: Rule = .Stand
+    /// Number of the person it is about, or nobody.
+    pub target: Option<u64> = .None
+    /// Metres. What they mean depends on the rule.
+    pub near: f32 = 2.0
+    pub far: f32 = 5.0
+    pub pace: u32 = WALK
+    /// Seconds between two looks at the target. In between, the person acts on what they saw last.
+    pub reaction: f32 = 0.25
+    pub seed: u32 = 1
+    /// Jumps onto or over what is in the way.
+    pub climbs: bool = false
+    pub points: Vec<math.Vec3> = []
+}
+
+/// What someone is busy with, for the label over their head. The page has the words, in this order.
+@derive(Copy, Eq)
+pub enum State {
+    Idle
+    Waiting
+    Going
+    Looking
+    Following
+    BackingOff
+    Fleeing
+    GoingRound
+    Watching
+    Asked
+}
+
+/// What a person remembers from one tick to the next.
+pub struct Mind {
+    pub plan: Plan
+    pub state: State = .Idle
+    pub goal: Option<math.Vec3> = .None
+    /// The last wish, for the page to show.
+    pub wish: people.Wish = people.Wish {}
+    home: math.Vec3
+    luck: u64
+    /// Where the target was when last looked at, and seconds until the next look.
+    seen: Option<math.Vec3> = .None
+    until: f32 = 0.0
+    wait: f32 = 0.0
+    point: u64 = 0
+    busy: bool = false
+    /// Seconds without getting anywhere, and seconds left of walking around what is in the way.
+    stuck: f32 = 0.0
+    round: f32 = 0.0
+    side: f32 = 1.0
+    /// Things asked for with a button, for the next tick.
+    once: people.Wish = people.Wish {}
+    crouched: bool = false
+    /// Seconds left of walking ahead to climb something.
+    climbing: f32 = 0.0
+    chair: Option<Chair> = .None
+}
+
+pub fn Mind.new(move plan: Plan, home: math.Vec3) -> Mind { Mind { luck: plan.seed.to_u64() % 2147483646 + 1, plan, home } }
+
+/// The next number of a fixed row, in 0..1.
+pub fn Mind.chance(mut m: Mind) -> f32 {
+    m.luck = m.luck * 48271 % 2147483647
+    m.luck.to_f32() / 2147483647.0
+}
+
+/// One tick of thinking for person `k`.
+pub fn think(mut mind: Mind, p: people.Place, k: u64) -> people.Wish {
+    let me = p.walkers[k].at
+    let yaw = p.walkers[k].yaw
+    let wish = people.Wish { look: yaw, crouch: mind.crouched || mind.plan.pace == CROUCH, walk: mind.plan.pace == WALK, sprint: mind.plan.pace == SPRINT }
+    let (near, far) = (mind.plan.near, std.num.max(mind.plan.far, mind.plan.near))
+
+    mind.until -= TICK
+    if mind.plan.target is .Some(t) && t < p.walkers.len() && t != k {
+        if mind.until <= 0.0 || mind.seen.is_none() {
+            mind.seen = .Some(p.walkers[t].at)
+            mind.until = mind.plan.reaction
+        }
+    } else {
+        mind.seen = .None
+    }
+
+    let state: State = .Idle
+    let goal: Option<math.Vec3> = .None
+    match mind.plan.rule {
+        .Stand => {}
+        .LookAt => { if mind.seen.is_some() { state = .Looking } }
+        .Wander => {
+            if mind.wait > 0.0 {
+                mind.wait -= TICK
+                state = .Waiting
+            } else {
+                if mind.goal.is_none() {
+                    let angle = mind.chance() * std.f32.TAU
+                    let (s, c) = std.f32.sin_cos(angle)
+                    // The root spreads the places evenly over the circle.
+                    let away = std.f32.sqrt(mind.chance()) * far
+                    mind.goal = .Some(mind.home.add(v(s * away, 0.0, c * away)))
+                }
+                goal = mind.goal
+                state = .Going
+                if goal is .Some(g) && (flat(g.sub(me)).length() < 0.4 || mind.stuck > 1.0) {
+                    goal = .None
+                    mind.stuck = 0.0
+                    mind.wait = 0.5 + mind.chance() * 3.0
+                }
+            }
+        }
+        .Patrol => {
+            if mind.plan.points.len() > 0 {
+                mind.point = mind.point % mind.plan.points.len()
+                if mind.wait > 0.0 {
+                    mind.wait -= TICK
+                    state = .Waiting
+                } else {
+                    let g = mind.plan.points[mind.point]
+                    goal = .Some(g)
+                    state = .Going
+                    if flat(g.sub(me)).length() < 0.4 {
+                        goal = .None
+                        mind.point = (mind.point + 1) % mind.plan.points.len()
+                        mind.wait = if mind.plan.points.len() == 1 { 1.0 } else { 0.6 }
+                    }
+                }
+            }
+        }
+        .Follow => {
+            if mind.seen is .Some(at) {
+                let to = flat(at.sub(me))
+                let gap = to.length()
+                // Starts late and stops early, so that nobody trips from foot to foot at the exact distance.
+                mind.busy = if mind.busy { gap > near + 0.1 + p.walkers[k].speed() * 0.16 } else { gap > near + 0.7 }
+                state = if mind.busy { .Following } else { .Watching }
+                // Stops a little early, for the last steps. To the near side of them, which also slows down in time.
+                if mind.busy { goal = .Some(at.sub(some_way(to, yaw).scale(near))) }
+            }
+        }
+        .KeepAway => {
+            if mind.seen is .Some(at) {
+                let away = flat(me.sub(at))
+                let gap = away.length()
+                let ideal = (near + far) * 0.5
+                mind.busy = if mind.busy { (gap - ideal).abs() > 0.3 } else { gap < near || gap > far }
+                state = .Watching
+                if mind.busy {
+                    goal = .Some(at.add(some_way(away, yaw).scale(ideal)))
+                    state = if gap < ideal { .BackingOff } else { .Following }
+                }
+            }
+        }
+        .Flee => {
+            if mind.seen is .Some(at) {
+                let away = flat(me.sub(at))
+                let gap = away.length()
+                mind.busy = if mind.busy { gap < far } else { gap < near }
+                state = .Watching
+                if mind.busy {
+                    goal = .Some(me.add(some_way(away, yaw).scale(3.0)))
+                    state = .Fleeing
+                }
+            }
+        }
+        .Crowd => {
+            if mind.seen is .Some(at) {
+                // Everyone has a side of their own, a golden angle apart.
+                let (s, c) = std.f32.sin_cos(k.to_f32() * 2.3999632 + mind.plan.seed.to_f32())
+                let g = at.add(v(s * near, 0.0, c * near))
+                let gap = flat(g.sub(me)).length()
+                mind.busy = if mind.busy { gap > 0.3 } else { gap > 0.8 }
+                state = if mind.busy { .Going } else { .Watching }
+                if mind.busy { goal = .Some(g) }
+            }
+        }
+    }
+
+    if state == .Looking || state == .Watching || state == .BackingOff {
+        if mind.seen is .Some(at) {
+            let to = at.sub(me)
+            wish.look = std.f32.atan2(to.x, to.z)
+            // The head turns first; the feet follow when the neck is not enough.
+            if goal.is_none() && people.wrap(wish.look - yaw).abs() > 0.9 || state == .BackingOff { wish.face = .Some(wish.look) }
+        }
+    }
+
+    if goal is .Some(g) {
+        let to = flat(g.sub(me))
+        let way = to.normalize_or_zero()
+        // Room for others, or a crowd would push each other about.
+        for j in 0..p.walkers.len() {
+            if j == k { continue }
+            let from = flat(me.sub(p.walkers[j].at))
+            let gap = from.length()
+            if gap < 0.9 && gap > 0.01 { way = way.add(from.scale((0.9 - gap) / gap)) }
+        }
+        if mind.round > 0.0 {
+            mind.round -= TICK
+            state = .GoingRound
+            way = math.Quat.from_rotation_y(mind.side * 1.35).mul_vec3(way)
+        } else if mind.stuck > 0.8 && mind.plan.rule != .Wander {
+            mind.stuck = 0.0
+            mind.round = 0.9
+            mind.side = if mind.chance() < 0.5 { -1.0 } else { 1.0 }
+        }
+        wish.go = way.normalize_or_zero().scale(std.num.clamp(to.length() * 1.3, 0.35, 1.0))
+        if wish.face.is_none() { wish.look = std.f32.atan2(way.x, way.z) }
+        mind.stuck = if p.walkers[k].speed() < 0.25 { mind.stuck + TICK } else { 0.0 }
+        if mind.plan.climbs && p.walkers[k].edge_ahead(p.ground) is .Some(e) && e.edge.y - me.y <= people.REACH { wish.jump = true }
+    } else {
+        mind.stuck = 0.0
+        mind.round = 0.0
+    }
+    mind.goal = goal
+
+    if mind.climbing > 0.0 {
+        mind.climbing -= TICK
+        let edge = p.walkers[k].edge_ahead(p.ground)
+        wish.go = p.walkers[k].ahead()
+        // A quiet way up: a run would carry on past the edge.
+        wish.walk = true
+        wish.jump = edge.is_some()
+        if edge.is_some() || p.walkers[k].climbs_to().is_some() { mind.climbing = 0.0 }
+        state = .Asked
+    }
+    let o = mind.once
+    wish.jump = wish.jump || o.jump
+    wish.take = o.take
+    wish.toss = o.toss
+    wish.drop = o.drop
+    wish.shove = o.shove
+    let (s, c) = std.f32.sin_cos(yaw)
+    wish.aim = v(s, 0.22, c)
+    mind.once = people.Wish {}
+    mind.state = state
+    mind.wish = wish
+    wish
+}
+
+priv fn flat(p: math.Vec3) -> math.Vec3 { v(p.x, 0.0, p.z) }
+
+/// The direction of `to`, or straight ahead when two people stand in one place.
+priv fn some_way(to: math.Vec3, yaw: f32) -> math.Vec3 {
+    if to.length() > 0.01 { return to.normalize_or_zero() }
+    let (s, c) = std.f32.sin_cos(yaw)
+    v(s, 0.0, c)
+}
+
+/// A stool that comes with sitting down: it stands right behind the feet.
+@derive(Copy)
+pub struct Chair {
+    /// Where the feet are, and which way they point.
+    at: math.Vec3
+    yaw: f32
+    hips: math.Vec3
+    feet: [math.Vec3; 2]
+    /// 0 stands, 1 sits.
+    share: f32 = 0.0
+    leaving: bool = false
+}
+
+pub const SEAT_HIGH: f32 = 0.46
+const SEAT_BACK: f32 = 0.42
+
+pub fn Chair.under(w: people.Walker) -> Chair {
+    Chair { at: w.at, yaw: w.yaw, hips: w.hips(), feet: [w.ankle(0), w.ankle(1)] }
+}
+
+/// The middle of the seat.
+pub fn Chair.seat(c: Chair) -> math.Vec3 { c.at.add(math.Quat.from_rotation_y(c.yaw).mul_vec3(v(0.0, SEAT_HIGH, -SEAT_BACK))) }
+
+/// Moves on by a tick. False when the person stands again.
+pub fn Chair.tick(mut c: Chair, mut w: people.Walker, m: people.Motion, g: people.Ground) -> bool {
+    c.share = std.num.clamp(c.share + (if c.leaving { -TICK } else { TICK }) / 0.9, 0.0, 1.0)
+    if c.leaving && c.share <= 0.0 {
+        w.stand_up()
+        return false
+    }
+    let u = std.f32.smoothstep(0.0, 1.0, c.share)
+    let turn = math.Quat.from_rotation_y(c.yaw)
+    let side = turn.mul_vec3(math.Vec3.X)
+    let ahead = turn.mul_vec3(math.Vec3.Z)
+    let hips = c.hips.lerp(c.seat().add(v(0.0, 0.1, 0.0)), u)
+    let hands = [people.Grasp {}; 2]
+    if u > 0.45 && !c.leaving {
+        for i in 0..2u64 {
+            let out = side.scale(if i == 0 { 0.13 } else { -0.13 })
+            hands[i] = people.Grasp.touching(c.seat().add(ahead.scale(0.31)).add(out).add(v(0.0, 0.16, 0.0)), math.Vec3.Y.neg(), ahead, 0.25)
+        }
+    }
+    // Bowed forward on the way, upright at both ends.
+    let bow = 4.0 * u * (1.0 - u) * 0.65
+    w.sit(m, g, people.Sit { hips, turn, back: 0.12 * u, lean: side.scale(bow), feet: c.feet, hands, floor: c.at })
+    true
+}
