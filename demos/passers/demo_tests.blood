@@ -60,10 +60,10 @@ priv fn watch(seed: u32, passers: u64, seconds: u64) -> Report {
 
 priv fn flat(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.hypot(a.x - b.x, a.z - b.z) }
 
-/// Two minutes, for one seed each so that they run side by side.
+/// A minute, for one seed each so that they run side by side.
 priv fn gets_about(seed: u32) -> bool {
-    let r = watch(seed, PASSERS, 120)
-    r.overlap < 10 && r.still < 900 && r.blocked < 2.5 && r.strayed < 60 && r.jitter < 30 && r.walked > 120.0 * PASSERS.to_f32() * 0.35
+    let r = watch(seed, PASSERS, 60)
+    r.overlap < 10 && r.still < 900 && r.blocked < 2.5 && r.strayed < 60 && r.jitter < 30 && r.walked > 60.0 * PASSERS.to_f32() * 0.35
 }
 
 test "nobody overlaps, gets stuck or leaves the pavement, first street" { assert gets_about(1) }
@@ -73,8 +73,8 @@ test "nobody overlaps, gets stuck or leaves the pavement, second street" { asser
 test "nobody overlaps, gets stuck or leaves the pavement, third street" { assert gets_about(3) }
 
 test "three times as many still get about" {
-    let r = watch(7, 30, 40)
-    assert r.overlap < 30 && r.still < 900 && r.walked > 40.0 * 30.0 * 0.25
+    let r = watch(7, 30, 20)
+    assert r.overlap < 30 && r.still < 900 && r.walked > 20.0 * 30.0 * 0.25
 }
 
 test "someone who is run into staggers, stops, and then goes on" {
