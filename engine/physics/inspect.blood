@@ -1,0 +1,68 @@
+namespace physics
+
+// Reads what goes on inside a [[World]], for tools. Nothing here changes anything.
+
+/// A place where two sides touch, after the last tick.
+@derive(Copy)
+pub struct Press {
+    /// Numbers of the two things. For `a`, -1 is the floor, -2 a limb, and -3 and below are people.
+    pub a: i32
+    pub b: i32
+    pub at: math.Vec3
+    /// From `a` to `b`.
+    pub way: math.Vec3
+    /// Newtons that push `b` along `way`, and that hold it back sideways.
+    pub force: f32
+    pub grip: math.Vec3
+}
+
+/// Contacts are worked out for things that are awake. Whatever sleeps has none.
+pub fn World.presses(w: World) -> Vec<Press> {
+    let out: Vec<Press> = []
+    for c in w.contacts {
+        // Found because it was near, but it never touched.
+        if c.most <= 0.0 || c.b >= w.things.len() { continue }
+        let a: i32 = if c.a < FLOOR { c.a.to_i32() } else if c.a >= PERSON { -3 - (c.a - PERSON).to_i32() } else if c.a == FLOOR { -1 } else { -2 }
+        out.push(Press {
+            a, b: c.b.to_i32(), at: w.things[c.b].at.add(c.arm_b), way: c.way, force: c.push / STEP,
+            grip: c.side.scale(c.push_side).add(c.across.scale(c.push_across)).scale(1.0 / STEP),
+        })
+    }
+    out
+}
+
+/// Joules of one thing: going somewhere, turning, and being above the floor.
+pub fn Thing.energy(t: Thing) -> (f32, f32, f32) {
+    if t.mass <= 0.0 || t.gone { return (0.0, 0.0, 0.0) }
+    let s = t.turn.conjugate().mul_vec3(t.spin)
+    let turning: f32 = 0.0
+    for (speed, ease) in [(s.x, t.loose.x), (s.y, t.loose.y), (s.z, t.loose.z)] { if ease > 0.0 { turning += speed * speed / ease * 0.5 } }
+    (t.velocity.dot(t.velocity) * t.mass * 0.5, turning, t.mass * GRAVITY * t.at.y)
+}
+
+/// The two ends of a joint in the world. They are the same point unless it is overstretched.
+pub fn World.ends(w: World, j: Joint) -> (math.Vec3, math.Vec3) {
+    let (a, b) = (w.things[j.a], w.things[j.b])
+    (a.at.add(a.turn.mul_vec3(j.in_a)), b.at.add(b.turn.mul_vec3(j.in_b)))
+}
+
+/// Newtons that a joint holds its two things together with.
+pub fn Joint.load(j: Joint) -> f32 { j.hold.length() / STEP }
+
+/// Pulls one point of a thing towards a goal, as a hand would. Call it once before each tick.
+pub fn World.drag(mut w: World, i: u64, arm: math.Vec3, goal: math.Vec3) {
+    let t = w.things[i]
+    if t.mass <= 0.0 || t.gone { return }
+    t.wake()
+    let from = t.turn.mul_vec3(arm)
+    let want = goal.sub(t.at.add(from)).scale(14.0)
+    let fast = want.length()
+    if fast > 14.0 { want = want.scale(14.0 / fast) }
+    let missing = want.sub(t.speed_at(from))
+    let n = missing.normalize_or_zero()
+    let twist = from.cross(n)
+    t.push(missing.scale(0.7 / (1.0 / t.mass + t.give(twist).dot(twist)) ), from)
+    // A hand also calms the swinging.
+    t.spin = t.spin.scale(0.94)
+    w.things[i] = t
+}
