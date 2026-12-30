@@ -1,8 +1,11 @@
-# Slop Theft Auto
-
-<p align="center">
-  <img alt="A street of stone buildings at dusk, with lit windows and shops" src="docs/images/banner.jpg">
-</p>
+<h1 align="center">
+  <picture>
+    <source media="(max-width: 500px) and (prefers-color-scheme: dark)" srcset="docs/images/hero-dark-small.png">
+    <source media="(max-width: 500px)" srcset="docs/images/hero-light-small.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+    <img alt="Slop Theft Auto, work in progress. Pixel art of a mannequin walking up a street of stone buildings and small shops, with a low sun behind it" src="docs/images/hero-light.png">
+  </picture>
+</h1>
 
 <p align="center">
   <b>A slopful™ GTA-like game, built from scratch.</b><br>
@@ -10,16 +13,16 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-555"></a>
-  <a href="#quickstart"><img alt="Runs on macOS and the web" src="https://img.shields.io/badge/platform-macOS_%26_web-555"></a>
-  <a href="https://github.com/anomalyco/blood"><img alt="Written in Blood" src="https://img.shields.io/badge/written_in-Blood-8B0000"></a>
+  <a href="LICENSE"><img alt="MIT license" src="docs/images/badge-mit.svg" height="30"></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.28"><img alt="Written in Blood 0.0.28" src="docs/images/badge-blood.svg" height="30"></a>
+  <a href="#quickstart"><img alt="macOS 15 or newer" src="docs/images/badge-macos.svg" height="30"></a>
+  <a href="https://developer.apple.com/metal/"><img alt="Metal on Mac" src="docs/images/badge-metal.svg" height="30"></a>
+  <a href="https://www.w3.org/TR/webgpu/"><img alt="WebGPU in the browser" src="docs/images/badge-webgpu.svg" height="30"></a>
 </p>
 
 <p align="center">
-  <a href="https://x.com/alexisbouchez"><img alt="Follow on X" src="https://img.shields.io/badge/Follow_on_X-000000?logo=x&logoColor=white"></a>
-  <!-- Discord: put the invite in place of INVITE, then remove these comment marks.
-  <a href="https://discord.gg/INVITE"><img alt="Join the Discord server" src="https://img.shields.io/badge/Join_the_Discord-5865F2?logo=discord&logoColor=white"></a>
-  -->
+  <a href="https://x.com/alexisbouchez"><img alt="Follow on X" src="docs/images/badge-x.svg" height="30"></a>
+  <a href="https://discord.gg/Ca7rSWa3t9"><img alt="Join the Discord server" src="docs/images/badge-discord.svg" height="30"></a>
 </p>
 
 <p align="center">
@@ -70,12 +73,14 @@ Then run `make doctor` to check everything again.
 
 ## What's inside
 
-| | |
-| --- | --- |
-| ![The street front by day](docs/images/street.jpg) | ![A carved fireplace under a gilt mirror](docs/images/mirror.jpg) |
-| ![A salon with tall windows and red curtains](docs/images/salon.jpg) | ![A staircase with a red carpet, seen from above](docs/images/staircase.jpg) |
+![A street of stone buildings at dusk, with lit windows and shops](docs/images/dusk.jpg)
 
-<sub>All drawn by the engine, with no retouching.</sub>
+| | |
+| :---: | :---: |
+| ![The street front by day](docs/images/street.jpg)<br><sub>The street front, by day</sub> | ![A carved fireplace under a gilt mirror](docs/images/mirror.jpg)<br><sub>A fireplace and a working mirror</sub> |
+| ![A salon with tall windows and red curtains](docs/images/salon.jpg)<br><sub>The salon, lit through its windows</sub> | ![A staircase with a red carpet, seen from above](docs/images/staircase.jpg)<br><sub>The main stairs, from above</sub> |
+
+<sub>All drawn by the engine, with no retouching. The banner at the top is pixel art made from other renders.</sub>
 
 - **Buildings made by code.** Stone, windows, ironwork, roofs, stairs and rooms are Blood functions, not downloaded models.
 - **Rooms with real light.** Daylight and lamps bounce from wall to floor, at any hour.
@@ -137,23 +142,59 @@ It's early, and it's moving fast.
 
 ## FAQ
 
-**Are you using an existing game engine, like Unity, Unreal or Godot?**<br>
+<details>
+<summary><b>Are you using an existing game engine, like Unity, Unreal or Godot?</b></summary>
+
+<br>
+
 No. The engine is our own and lives in this repo, in [`engine/`](engine): drawing, physics, movement, buildings and indoor light.
 
-**So what is it built on?**<br>
+</details>
+
+<details>
+<summary><b>So what is it built on?</b></summary>
+
+<br>
+
 [Blood](https://github.com/anomalyco/blood) for nearly everything, with shaders in WGSL. Two thin programs show the result: one for Mac, on Metal, and one for the browser, on WebGPU. [How the engine works](docs/architecture.md) has the details.
 
-**Can I play it?**<br>
+</details>
+
+<details>
+<summary><b>Can I play it?</b></summary>
+
+<br>
+
 You can play the demos. `make run DEMO=heights` lets you walk, climb, push and carry things. There is no full game yet.
 
-**Does it run on Windows or Linux?**<br>
+</details>
+
+<details>
+<summary><b>Does it run on Windows or Linux?</b></summary>
+
+<br>
+
 Not as a program of its own. The web version needs a browser with WebGPU, but for now you need a Mac to build it.
 
-**Where do the models and animations come from?**<br>
+</details>
+
+<details>
+<summary><b>Where do the models and animations come from?</b></summary>
+
+<br>
+
 Buildings are made by code. The mannequin, the recorded movements and most textures come from free projects, listed under [License](#license).
 
-**Is this connected to Rockstar Games or Grand Theft Auto?**<br>
+</details>
+
+<details>
+<summary><b>Is this connected to Rockstar Games or Grand Theft Auto?</b></summary>
+
+<br>
+
 No. It's an independent project, with no code or assets from their games.
+
+</details>
 
 ## Docs
 
