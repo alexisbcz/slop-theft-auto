@@ -1,0 +1,58 @@
+namespace models_lab
+
+/// Makes the models of some groups with the values they start from, in small lots so that no test takes long.
+fn all_made(groups: [str]) {
+    for (id, group, _) in MODELS {
+        let wanted = false
+        for g in groups { if g == group { wanted = true } }
+        if wanted { one_made(id) }
+    }
+}
+
+fn one_made(id: str) {
+    let t = Table.new(false, [], [])
+    assert make(mut t, id)
+    assert t.copies.len() > 0
+    assert t.names.len() == t.model.parts.len()
+    for c in t.copies { assert c.part.index.to_u64() < t.model.parts.len() }
+}
+
+test "windows, doors and ironwork are made" { all_made(["Windows", "Doors and shops", "Ironwork"]) }
+
+test "stonework and roofs are made" { all_made(["Stonework", "Roofs"]) }
+
+test "stairs and the lift are made" { all_made(["Stairs and lift"]) }
+
+test "fireplaces, lamps and shapes are made" { all_made(["Fireplaces and mirrors", "Lamps", "Kit shapes"]) }
+
+test "textiles and rooms are made" { all_made(["Textiles and rooms"]) }
+
+test "things of the street are made" { all_made(["Street signs and lights", "Street furniture", "Street ground"]) }
+
+test "the car is made" { one_made("car") }
+
+test "a number plate is made" { one_made("car_plate") }
+
+test "every group and model in the list is known" {
+    let text = catalogue()
+    for (id, _, _) in MODELS { assert text.contains("\"$id\"") }
+}
+
+test "a value from the page changes the model" {
+    let narrow = Table.new(false, [0.6], [])
+    let wide = Table.new(false, [2.0], [])
+    assert make(mut narrow, "stone_sill") && make(mut wide, "stone_sill")
+    assert wide.model.parts[0].half.x > narrow.model.parts[0].half.x + 0.5
+}
+
+test "what is told to be shown is what was made" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    let t = Table.new(false, [], [])
+    assert make(mut t, "chandelier")
+    let bytes = t.encode()
+    d.lab_tell(TELL_SHOW, bytes.view_of())
+    assert d.shown.parts.len() == t.model.parts.len()
+    assert d.copies.len() == t.copies.len()
+    assert d.lamps.len() == t.lamps.len()
+    assert d.shown.parts[0].index_count == t.model.parts[0].index_count
+}

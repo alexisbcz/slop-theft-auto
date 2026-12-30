@@ -1,0 +1,218 @@
+namespace models_lab
+
+/// One thing that can be changed about a model. The page draws a control for it.
+@derive(std.Json)
+pub struct Param {
+    /// The name of the field it sets, or a word of our own for things that are not a field.
+    pub key: str
+    /// number, count, choice, toggle or text.
+    pub kind: str
+    pub low: f32
+    pub high: f32
+    pub step: f32
+    pub first: f32
+    pub options: Vec<str>
+    pub word: str
+    /// "key=value" of another parameter without which this one does nothing. Empty when it always counts.
+    pub when: str
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub id: str
+    pub group: str
+    pub name: str
+    /// More than one part: the triangle budget of a part does not count for it.
+    pub whole: bool
+    pub params: Vec<Param>
+}
+
+/// What the page is told about a model that was made, besides its corners and places.
+@derive(std.Json)
+pub struct Made { pub names: Vec<str>, pub code: str }
+
+@derive(std.Json)
+pub struct Paint { pub id: u32, pub name: str }
+
+@derive(std.Json)
+pub struct Catalogue { pub models: Vec<Entry>, pub materials: Vec<Paint> }
+
+/// What a maker works with. It asks for its parameters, which writes down what they are, and leaves its meshes here.
+pub struct Table {
+    /// Only the parameters are wanted.
+    listing: bool
+    values: Vec<f32>
+    words: Vec<str>
+    pub params: Vec<Param>
+    /// The call that makes it. `{key}` stands for a parameter, and `*` for all of them up to `detail` as fields of a struct.
+    pub code: str
+    pub whole: bool
+    when: str
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+    /// One for each part of the model.
+    pub names: Vec<str>
+    pub lamps: Vec<stage.Lamp>
+    pub mirrors: Vec<stage.MirrorPlane>
+}
+
+pub fn Table.new(listing: bool, move values: Vec<f32>, move words: Vec<str>) -> Table {
+    Table { listing, values, words, params: [], code: "", whole: false, when: "", model: stage.Model.new(), copies: [], names: [], lamps: [], mirrors: [] }
+}
+
+fn Table.param(mut t: Table, key: str, kind: str, low: f32, high: f32, step: f32, first: f32, options: [str], word: str) -> u64 {
+    t.params.push(Param { key: key.clone(), kind: kind.clone(), low, high, step, first, options: [o.clone() for o in options], word: word.clone(), when: t.when.clone() })
+    t.params.len() - 1
+}
+
+fn Table.value(t: Table, i: u64) -> f32 {
+    let p = t.params[i].clone()
+    if t.listing || i >= t.values.len() { p.first } else { std.f32.clamp(t.values[i], p.low, p.high) }
+}
+
+/// The parameters asked for from here on only count under this condition, like "kind=small". "" ends it.
+pub fn Table.only(mut t: Table, when: str) { t.when = when.clone() }
+
+pub fn Table.number(mut t: Table, key: str, low: f32, high: f32, step: f32, first: f32) -> f32 {
+    let i = t.param(key, "number", low, high, step, first, [], "")
+    t.value(i)
+}
+
+pub fn Table.count(mut t: Table, key: str, low: u64, high: u64, first: u64) -> u64 {
+    let i = t.param(key, "count", low.to_f32(), high.to_f32(), 1.0, first.to_f32(), [], "")
+    std.f32.round(t.value(i)).to_u64()
+}
+
+pub fn Table.seed(mut t: Table) -> u32 { t.count("seed", 0, 99, 1).to_u32() }
+
+pub fn Table.toggle(mut t: Table, key: str, first: bool) -> bool {
+    let i = t.param(key, "toggle", 0.0, 1.0, 1.0, if first { 1.0 } else { 0.0 }, [], "")
+    t.value(i) > 0.5
+}
+
+/// The options are written as in the enum they belong to. Gives the number of the chosen one.
+pub fn Table.choice(mut t: Table, key: str, options: [str], first: u64) -> u64 {
+    let i = t.param(key, "choice", 0.0, (options.len() - 1).to_f32(), 1.0, first.to_f32(), options, "")
+    std.f32.round(t.value(i)).to_u64()
+}
+
+/// `values` counts texts by themselves, in the order they are asked for; numbers leave a hole there.
+pub fn Table.text(mut t: Table, key: str, first: str) -> str {
+    let i = t.param(key, "text", 0.0, 0.0, 0.0, 0.0, [], first)
+    let nth: u64 = 0
+    for k in 0..i { if t.params[k].kind == "text" { nth += 1 } }
+    if t.listing || nth >= t.words.len() { first.clone() } else { t.words[nth].clone() }
+}
+
+pub fn Table.detail(mut t: Table) -> building.Detail { if t.choice("detail", ["Near", "Far"], 0) == 0 { .Near } else { .Far } }
+
+/// Call it once all parameters are asked for. True when the maker must stop there.
+pub fn Table.listed(mut t: Table, code: str) -> bool {
+    t.code = code.clone()
+    t.listing
+}
+
+pub const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+/// Names every part that has none yet.
+pub fn Table.name(mut t: Table, name: str) { while t.names.len() < t.model.parts.len() { t.names.push(name.clone()) } }
+
+pub fn Table.put(mut t: Table, name: str, mesh: stage.Mesh, layer: stage.Layer, tint: stage.Color) { t.put_at(name, mesh, layer, tint, math.Vec3.ZERO, 0.0) }
+
+pub fn Table.solid(mut t: Table, name: str, mesh: stage.Mesh) { t.put(name, mesh, .Solid, WHITE) }
+
+pub fn Table.put_at(mut t: Table, name: str, mesh: stage.Mesh, layer: stage.Layer, tint: stage.Color, at: math.Vec3, yaw: f32) {
+    if mesh.indices.is_empty() { return }
+    let part = t.model.add(mesh, layer)
+    t.name(name)
+    t.copies.push(stage.Placement { part, position: at, rotation: math.Quat.from_rotation_y(yaw), tint, seed: t.copies.len().to_u32() })
+}
+
+pub fn Table.joinery(mut t: Table, name: str, move j: building.Joinery, angles: [f32], paint: stage.Color, seed: u32) {
+    let stock = (move j).stock(mut t.model)
+    t.name(name)
+    for c in stock.copies(building.Frame {}, angles, paint, seed) { t.copies.push(c) }
+}
+
+pub fn Table.kit(mut t: Table, name: str, kit: building.StairKit, at: math.Vec3, yaw: f32) {
+    let ids = kit.load(mut t.model)
+    t.name(name)
+    kit.put(ids, mut t.copies, at, math.Quat.from_rotation_y(yaw))
+}
+
+pub fn Table.pieces(mut t: Table, name: str, pieces: [streets.Piece]) { for p in pieces { t.put(name, p.mesh, p.layer, p.tint) } }
+
+pub fn Table.fitting(mut t: Table, f: building.Fitting) {
+    t.solid("body", f.mesh)
+    t.put("crystal", f.crystal, .Glass, WHITE)
+    for l in f.lamps_at(math.Vec3.ZERO, math.Quat.IDENTITY) { t.lamps.push(l) }
+}
+
+fn push(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
+
+fn push3(mut out: std.bytes.Bytes, a: math.Vec3) {
+    push(mut out, a.x)
+    push(mut out, a.y)
+    push(mut out, a.z)
+}
+
+/// Everything about the model but its corners: how many parts, copies, lamps and mirrors, then each in 32-bit words.
+/// `Shown.read` reads the same, after the page has moved, tinted or left out what it wants.
+pub fn Table.encode(t: Table) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for n in [t.model.parts.len(), t.copies.len(), t.lamps.len(), t.mirrors.len()] { out.push_u32_le(n.to_u32()) }
+    for p in t.model.parts {
+        out.push_u32_le(p.first_index)
+        out.push_u32_le(p.index_count)
+        out.push_u32_le(match p.layer { .Solid => 0, .Glass => 1, .Mirror => 2 })
+        push3(mut out, p.center)
+        push(mut out, p.radius)
+        push3(mut out, p.half)
+    }
+    for c in t.copies {
+        out.push_u32_le(c.part.index)
+        push3(mut out, c.position)
+        for x in [c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w, c.tint.r, c.tint.g, c.tint.b] { push(mut out, x) }
+        out.push_u32_le(c.seed)
+    }
+    for l in t.lamps {
+        push3(mut out, l.position)
+        for x in [l.reach, l.color.r, l.color.g, l.color.b, l.size] { push(mut out, x) }
+    }
+    for m in t.mirrors {
+        push3(mut out, m.point)
+        push3(mut out, m.normal)
+    }
+    out
+}
+
+/// Reads numbers one after the other. Past the end it gives zeros.
+pub struct Words { bytes: Vec<u8>, at: u64 }
+
+pub fn Words.new(bytes: [u8]) -> Words { Words { bytes: bytes.to_vec(), at: 0 } }
+
+pub fn Words.whole(mut w: Words) -> u32 {
+    if w.at + 4 > w.bytes.len() { return 0 }
+    let i = w.at
+    w.at += 4
+    w.bytes[i].to_u32() | (w.bytes[i + 1].to_u32() << 8) | (w.bytes[i + 2].to_u32() << 16) | (w.bytes[i + 3].to_u32() << 24)
+}
+
+pub fn Words.number(mut w: Words) -> f32 { std.f32.from_bits(w.whole()) }
+
+pub fn Words.place(mut w: Words) -> math.Vec3 {
+    let x = w.number()
+    let y = w.number()
+    v(x, y, w.number())
+}
+
+/// A length, then that many letters, filled up to a multiple of four.
+pub fn Words.text(mut w: Words) -> str {
+    let long = w.whole().to_u64()
+    if w.at + long > w.bytes.len() { return "" }
+    let letters: Vec<u8> = [w.bytes[i] for i in w.at..w.at + long]
+    w.at += (long + 3) / 4 * 4
+    std.text.from_utf8_lossy(letters.view_of())
+}

@@ -1,0 +1,107 @@
+namespace models_lab
+
+// The shapes that everything else is made of.
+
+const STUFF: [str; 15] = ["STONE", "PLASTER", "ZINC", "SLATE", "OAK", "WALNUT", "WHITE_MARBLE", "DARK_MARBLE", "PAINT", "IRON", "BRASS", "TERRACOTTA", "BRICK", "GRANITE", "GILDING"]
+
+fn Table.stuff(mut t: Table, first: u64) -> u32 {
+    let i = t.choice("material", STUFF, first)
+    [building.STONE, building.PLASTER, building.ZINC, building.SLATE, building.OAK, building.WALNUT, building.WHITE_MARBLE, building.DARK_MARBLE, building.PAINT, building.IRON, building.BRASS, building.TERRACOTTA, building.BRICK, building.GRANITE, building.GILDING][i]
+}
+
+fn make_shape(mut t: Table, id: str) -> bool {
+    if id == "block" {
+        let material = t.stuff(0)
+        let width = t.number("width", 0.05, 3.0, 0.01, 0.9)
+        let height = t.number("height", 0.05, 3.0, 0.01, 0.35)
+        let depth = t.number("depth", 0.05, 3.0, 0.01, 0.4)
+        let bevel = t.number("bevel", 0.0, 0.05, 0.001, 0.006)
+        if t.listed("m.block(low, high, {bevel})") { return true }
+        let m = building.Maker.new(material)
+        m.block(v(-width * 0.5, 0.0, -depth * 0.5), v(width * 0.5, height, depth * 0.5), bevel)
+        t.solid("block", m.mesh)
+        return true
+    }
+    if id == "lathe" {
+        let material = t.stuff(0)
+        let height = t.number("height", 0.2, 1.4, 0.01, 0.8)
+        let belly = t.number("belly", 0.03, 0.2, 0.002, 0.085)
+        let neck = t.number("neck", 0.01, 0.1, 0.002, 0.035)
+        let sides = t.count("sides", 3, 64, 24)
+        let crease = t.number("crease", 0.0, 1.6, 0.05, 0.6)
+        if t.listed("m.lathe(building.Frame {}, outline, {sides})") { return true }
+        let m = building.Maker.new(material)
+        m.crease = crease
+        let outline: Vec<math.Vec2> = [building.v2(belly, 0.0), building.v2(belly, height * 0.08), building.v2(neck * 1.4, height * 0.11)]
+        for i in 0..=16u64 {
+            let s = i.to_f32() / 16.0
+            let swell = std.f32.sin(std.f32.pow(s, 0.65) * std.f32.PI)
+            outline.push(building.v2(neck + (belly - neck) * swell, height * (0.12 + 0.76 * s)))
+        }
+        for p in [building.v2(neck * 1.4, height * 0.89), building.v2(belly, height * 0.92), building.v2(belly, height), building.v2(0.0, height)] { outline.push(p) }
+        m.lathe(building.Frame {}, outline, sides)
+        t.solid("baluster", m.mesh)
+        return true
+    }
+    if id == "moulding" {
+        let material = t.stuff(1)
+        let length = t.number("length", 0.3, 4.0, 0.05, 1.2)
+        let height = t.number("height", 0.3, 4.0, 0.05, 0.9)
+        let size = t.number("size", 0.02, 0.3, 0.005, 0.1)
+        let steps = t.count("steps", 1, 16, 6)
+        if t.listed("m.sweep(building.Sweep { section, path, path_closed: true, up: math.Vec3.Z })") { return true }
+        let m = building.Maker.new(material)
+        let section: Vec<math.Vec2> = [building.v2(0.0, 0.0), building.v2(size, 0.0), building.v2(size, size * 0.2)]
+        for p in building.bezier(building.v2(size * 0.9, size * 0.25), building.v2(size * 0.4, size * 0.25), building.v2(size * 0.6, size * 0.6), building.v2(size * 0.15, size * 0.6), steps) { section.push(p) }
+        section.push(building.v2(0.0, size * 0.6))
+        let w = length * 0.5
+        m.sweep(building.Sweep { section, path: [v(-w, 0.0, 0.0), v(-w, height, 0.0), v(w, height, 0.0), v(w, 0.0, 0.0)], path_closed: true, up: math.Vec3.Z })
+        t.solid("frame", m.mesh)
+        return true
+    }
+    if id == "tube" {
+        let material = t.stuff(10)
+        let radius = t.number("radius", 0.003, 0.1, 0.001, 0.02)
+        let sides = t.count("sides", 3, 32, 12)
+        let turns = t.number("turns", 0.25, 5.0, 0.05, 2.0)
+        let across = t.number("across", 0.1, 1.5, 0.01, 0.5)
+        let height = t.number("height", 0.1, 2.0, 0.01, 0.6)
+        if t.listed("m.tube(path, {radius}, {sides}, math.Vec3.Y)") { return true }
+        let m = building.Maker.new(material)
+        let count = std.f32.ceil(turns * 24.0).to_u64()
+        let path: Vec<math.Vec3> = []
+        for i in 0..=count {
+            let s = i.to_f32() / count.to_f32()
+            let (sin, cos) = std.f32.sin_cos(s * turns * 6.2831855)
+            path.push(v(cos * across * 0.5, radius + height * s, sin * across * 0.5))
+        }
+        m.tube(path, radius, sides, math.Vec3.Y)
+        t.solid("tube", m.mesh)
+        return true
+    }
+    if id == "plate" {
+        let material = t.stuff(2)
+        let width = t.number("width", 0.2, 2.0, 0.01, 0.8)
+        let height = t.number("height", 0.2, 2.0, 0.01, 0.8)
+        let hole = t.number("hole", 0.02, 0.45, 0.01, 0.25)
+        let depth = t.number("depth", 0.002, 0.2, 0.001, 0.02)
+        let steps = t.count("steps", 3, 64, 32)
+        if t.listed("m.plate_with_holes(outline, holes, building.Frame {}, {depth})") { return true }
+        let m = building.Maker.new(material)
+        let r = hole * std.f32.min(width, height)
+        m.plate_with_holes(building.rectangle(building.v2(-width * 0.5, 0.0), building.v2(width * 0.5, height)), [building.circle(building.v2(0.0, height * 0.5), r, steps)], building.Frame {}, depth)
+        t.solid("plate", m.mesh)
+        return true
+    }
+    if id == "material_ball" {
+        let names: Vec<str> = [m.1.clone() for m in MATERIALS]
+        let id = t.choice("material", names, 0)
+        let radius = t.number("radius", 0.05, 1.0, 0.01, 0.3)
+        if t.listed("m.lathe(building.Frame {}, outline, 64)") { return true }
+        let m = building.Maker.new(id.to_u32())
+        m.lathe(building.Frame {}, building.arc(building.v2(0.0, radius), radius, -1.5707964, 1.5707964, 32), 64)
+        t.put("ball", m.mesh, if id.to_u32() == building.GLASS { .Glass } else { .Solid }, WHITE)
+        return true
+    }
+    false
+}

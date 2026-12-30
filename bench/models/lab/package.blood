@@ -1,0 +1,13 @@
+/// `models_lab`: every model we make, one at a time, changed from the workbench.
+Package {
+    name: "models_lab"
+    src: "."
+    entry: "models_lab.root"
+    deps: [
+        Dep { name: "building", caps: [] }, Dep { name: "streets", caps: [] }, Dep { name: "car_signs", caps: [] },
+        Dep { name: "car_shape", caps: [] }, Dep { name: "people", caps: [] }, Dep { name: "stage", caps: [] },
+        Dep { name: "math", source: .Blood },
+    ]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*", "lab_*"] }
+}

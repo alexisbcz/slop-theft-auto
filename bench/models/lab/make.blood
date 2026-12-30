@@ -1,0 +1,61 @@
+namespace models_lab
+
+/// Every model: its short name, its group, and what the list calls it. The makers are in the make_*.blood files.
+const MODELS: [(str, str, str); 87] = [
+    ("window", "Windows", "Window"), ("oval_window", "Windows", "Oval window"), ("stone_sill", "Windows", "Stone sill"),
+    ("window_dress", "Windows", "Curtains and blinds"), ("window_room", "Windows", "Room behind a window"),
+    ("folding_shutters", "Windows", "Folding shutters"), ("louvred_shutters", "Windows", "Louvred shutters"),
+    ("carriage_door", "Doors and shops", "Carriage door"), ("house_door", "Doors and shops", "House door"), ("service_door", "Doors and shops", "Service door"),
+    ("flat_door", "Doors and shops", "Flat door"), ("glass_door", "Doors and shops", "Glass door"), ("door_leaf", "Doors and shops", "Room door leaf"),
+    ("shopfront", "Doors and shops", "Shopfront"), ("awning", "Doors and shops", "Awning"),
+    ("facade", "Stonework", "House front"), ("balcony_console", "Stonework", "Balcony console"), ("modillion", "Stonework", "Modillion"),
+    ("keystone", "Stonework", "Keystone"), ("pilaster_capital", "Stonework", "Pilaster capital"),
+    ("railing", "Ironwork", "Balcony railing"), ("window_guard", "Ironwork", "Window guard"), ("iron_pattern", "Ironwork", "Pattern"),
+    ("attic_guard", "Ironwork", "Attic guard"), ("fanlight_grille", "Ironwork", "Fanlight grille"), ("cellar_panel", "Ironwork", "Cellar panel"),
+    ("gate_panel", "Ironwork", "Gate panel"), ("lift_panel", "Ironwork", "Lift panel"), ("cellar_grille", "Ironwork", "Cellar grille"),
+    ("roof", "Roofs", "Roof"), ("downpipe", "Roofs", "Downpipe"), ("downpipe_foot", "Roofs", "Downpipe foot"), ("canopy", "Roofs", "Glass canopy"),
+    ("stair", "Stairs and lift", "Staircase"), ("stair_rod", "Stairs and lift", "Stair rod"), ("lift", "Stairs and lift", "Lift"),
+    ("hall", "Stairs and lift", "Entrance hall"), ("passage", "Stairs and lift", "Carriage passage"), ("letter_boxes", "Stairs and lift", "Letter boxes"),
+    ("hall_floor", "Stairs and lift", "Marble floor"), ("wheel_guard", "Stairs and lift", "Wheel guard"),
+    ("fireplace", "Fireplaces and mirrors", "Fireplace"), ("mirror", "Fireplaces and mirrors", "Mirror"), ("mantel_clock", "Fireplaces and mirrors", "Mantel clock"),
+    ("chandelier", "Lamps", "Chandelier"), ("wall_light", "Lamps", "Wall light"), ("table_lamp", "Lamps", "Table lamp"), ("lantern", "Lamps", "Lantern"),
+    ("candlestick", "Lamps", "Candlestick"), ("hall_lantern", "Lamps", "Hall lantern"), ("wall_globe", "Lamps", "Wall globe"),
+    ("woven_rug", "Textiles and rooms", "Woven rug"), ("runner", "Textiles and rooms", "Runner"), ("doormat", "Textiles and rooms", "Doormat"),
+    ("curtain", "Textiles and rooms", "Curtain"), ("curtain_pole", "Textiles and rooms", "Curtain pole"), ("ceiling_rose", "Textiles and rooms", "Ceiling rose"),
+    ("radiator", "Textiles and rooms", "Radiator"), ("shutter_leaf", "Textiles and rooms", "Inner shutter leaf"), ("flat", "Textiles and rooms", "Whole flat"),
+    ("house", "Whole houses", "Carriage house"),
+    ("road_sign", "Street signs and lights", "Road sign"), ("name_plate", "Street signs and lights", "Street name plate"), ("house_number", "Street signs and lights", "House number"),
+    ("signals", "Street signs and lights", "Light signal"),
+    ("street_lamp", "Street furniture", "Street lamp"), ("bench", "Street furniture", "Double bench"), ("bin", "Street furniture", "Litter bin"),
+    ("bollard", "Street furniture", "Bollard"), ("barrier", "Street furniture", "Barrier or rack"), ("tree_fence", "Street furniture", "Tree fence"),
+    ("column", "Street furniture", "Column or fountain"), ("transit", "Street furniture", "Bus stop or metro"), ("book_box", "Street furniture", "Book box"),
+    ("parking_meter", "Street furniture", "Parking meter"),
+    ("kerb", "Street ground", "Kerb"), ("separator", "Street ground", "Lane separator"), ("cover", "Street ground", "Cover or grate"), ("tactile", "Street ground", "Tactile strip"),
+    ("car", "Cars", "Car"), ("car_plate", "Cars", "Number plate"),
+    ("block", "Kit shapes", "Block"), ("lathe", "Kit shapes", "Turned baluster"), ("moulding", "Kit shapes", "Moulding"), ("tube", "Kit shapes", "Tube"),
+    ("plate", "Kit shapes", "Plate with a hole"), ("material_ball", "Kit shapes", "Material ball"),
+]
+
+const MATERIALS: [(u32, str); 42] = [
+    (0, "STONE"), (1, "WORN_STONE"), (2, "PLASTER"), (3, "RENDER"), (4, "ZINC"), (5, "SLATE"), (6, "OAK"), (7, "WALNUT"), (8, "WHITE_MARBLE"),
+    (9, "DARK_MARBLE"), (10, "CARPET"), (11, "CLOTH"), (12, "PAINT"), (13, "IRON"), (14, "BRASS"), (15, "TERRACOTTA"), (16, "BRICK"), (17, "ASPHALT"),
+    (18, "GRANITE"), (19, "FLOOR_STONE"), (20, "GILDING"), (21, "GLASS"), (22, "GLOW"), (23, "LEAD"), (24, "RUG_FRENCH"), (25, "RUG_FRENCH_END"),
+    (26, "RUG_PERSIAN"), (27, "RUG_PERSIAN_END"), (28, "RUNNER_PLAIN"), (29, "RUNNER_SCROLL"), (30, "DAMASK"), (31, "COIR"),
+    (32, "ROAD"), (33, "WALK"), (34, "KERB"), (35, "ROAD_PAINT"), (36, "FILM"), (37, "STEEL"), (38, "LENS"), (39, "DIRT"), (40, "SETT"), (41, "ENAMEL"),
+]
+
+/// Asks for the parameters of a model and, unless only those are wanted, makes it. False when nobody knows the name.
+pub fn make(mut t: Table, id: str) -> bool {
+    make_front(mut t, id) || make_inside(mut t, id) || make_street(mut t, id) || make_shape(mut t, id)
+}
+
+pub fn catalogue() -> str {
+    let models: Vec<Entry> = []
+    for (id, group, name) in MODELS {
+        let t = Table.new(true, [], [])
+        let known = make(mut t, id)
+        assert known
+        models.push(Entry { id: id.clone(), group: group.clone(), name: name.clone(), whole: t.whole, params: t.params.clone() })
+    }
+    std.json.encode(Catalogue { models, materials: [Paint { id: m.0, name: m.1.clone() } for m in MATERIALS] })
+}

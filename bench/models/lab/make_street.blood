@@ -1,0 +1,261 @@
+namespace models_lab
+
+// Streets and cars.
+
+fn make_street(mut t: Table, id: str) -> bool {
+    if id == "road_sign" {
+        let kinds = ["NoEntry", "NoParking", "NoStopping", "ZoneThirty", "TwoWayCycling", "PedestrianArea", "GiveWay", "Stop", "Crossing", "Direction", "Roadworks"]
+        let kind = [streets.RoadSign.NoEntry, .NoParking, .NoStopping, .ZoneThirty, .TwoWayCycling, .PedestrianArea, .GiveWay, .Stop, .Crossing, .Direction, .Roadworks][t.choice("kind", kinds, 0)]
+        let mast = t.toggle("on_mast", false)
+        t.only("on_mast=true")
+        let radius = t.number("radius", 0.03, 0.12, 0.001, 0.06)
+        let lowest = t.number("lowest", 1.0, 3.5, 0.05, 2.2)
+        t.only("")
+        let seed = t.seed()
+        if t.listed(if mast { "streets.road_sign_on_mast({kind}, {radius}, {lowest}, {seed})" } else { "streets.road_sign({kind}, {seed})" }) { return true }
+        t.pieces("sign", if mast { streets.road_sign_on_mast(kind, radius, lowest, seed) } else { streets.road_sign(kind, seed) })
+        return true
+    }
+    if id == "name_plate" {
+        let first = t.text("first_line", "QUAI")
+        let second = t.text("second_line", "AUX OSIERS")
+        let note = t.text("note", "")
+        let district = t.count("district", 0, 20, 5).to_u32()
+        let older = t.toggle("older", false)
+        let age = t.number("age", 0.0, 1.0, 0.01, 0.2)
+        let seed = t.seed()
+        if t.listed("streets.NamePlate { lines: [{first_line}, {second_line}], note: {note}, district: {district}, older: {older}, age: {age}, seed: {seed} }.build()") { return true }
+        let lines: Vec<str> = [l.clone() for l in [first, second] if !l.is_empty()]
+        t.pieces("plate", streets.NamePlate { lines, note, district, older, age, seed }.build())
+        return true
+    }
+    if id == "house_number" {
+        let words = t.text("text", "17")
+        let style = [streets.NumberStyle.Old, .Shop][t.choice("style", ["Old", "Shop"], 0)]
+        let age = t.number("age", 0.0, 1.0, 0.01, 0.35)
+        let seed = t.seed()
+        if t.listed("streets.number_plate({text}, {style}, {age}, {seed})") { return true }
+        t.pieces("plate", streets.number_plate(words, style, age, seed))
+        return true
+    }
+    if id == "signals" {
+        let post = t.choice("post", ["Main", "People", "Cycle"], 0)
+        let light = [streets.Light.Red, .Amber, .Green, .Dark][t.choice("light", ["Red", "Amber", "Green", "Dark"], 2)]
+        t.only("post=Main")
+        let people = [streets.Light.Red, .Green, .Dark][t.choice("people", ["Red", "Green", "Dark"], 0)]
+        let hung = t.toggle("hung", true)
+        let low = t.toggle("low", true)
+        let call_box = t.toggle("call_box", true)
+        t.only("")
+        let seed = t.seed()
+        t.whole = true
+        if t.listed(match post {
+            0 => "signals.main_post(mut out, streets.Stand { at, facing, seed: {seed} }, {light}, .Some({people}), streets.Fit { hung: {hung}, low: {low}, call_box: {call_box} })"
+            1 => "signals.people_post(mut out, streets.Stand { at, facing, seed: {seed} }, {light}, true)"
+            _ => "signals.cycle_post(mut out, streets.Stand { at, facing, seed: {seed} }, {light})"
+        }) { return true }
+        let s = streets.Signals.new(mut t.model)
+        t.name("signal")
+        let out = streets.Shown.new()
+        let stand = streets.Stand { at: math.Vec3.ZERO, facing: math.Vec3.Z, seed }
+        match post {
+            0 => s.main_post(mut out, stand, light, .Some(people), streets.Fit { hung, low, call_box })
+            1 => s.people_post(mut out, stand, light, true)
+            _ => s.cycle_post(mut out, stand, light)
+        }
+        for c in out.copies { t.copies.push(c) }
+        for l in out.lamps { t.lamps.push(l) }
+        return true
+    }
+    if id == "street_lamp" {
+        let kind = t.choice("kind", ["old_street_lamp", "wall_lantern", "steel_mast"], 0)
+        let seed = t.seed()
+        if t.listed("streets.{kind}({seed})") { return true }
+        t.pieces("lamp", match kind { 0 => streets.old_street_lamp(seed), 1 => streets.wall_lantern(seed), _ => streets.steel_mast(seed) })
+        return true
+    }
+    if id == "bench" {
+        let seed = t.seed()
+        if t.listed("streets.double_bench({seed})") { return true }
+        t.pieces("bench", streets.double_bench(seed))
+        return true
+    }
+    if id == "bin" {
+        let kind = t.choice("kind", ["ring_bin", "wire_bin", "box_bin"], 0)
+        let fill = [streets.BagFill.Empty, .Half, .Full, .Over][t.choice("fill", ["Empty", "Half", "Full", "Over"], 1)]
+        t.only("kind=ring_bin")
+        let lid = t.toggle("lid", true)
+        t.only("")
+        let seed = t.seed()
+        if t.listed(if kind == 0 { "streets.ring_bin({fill}, {lid}, {seed})" } else { "streets.{kind}({fill}, {seed})" }) { return true }
+        t.pieces("bin", match kind { 0 => streets.ring_bin(fill, lid, seed), 1 => streets.wire_bin(fill, seed), _ => streets.box_bin(fill, seed) })
+        return true
+    }
+    if id == "bollard" {
+        let kind = t.choice("kind", ["ball_bollard", "island_post", "flexible_post"], 0)
+        t.only("kind=ball_bollard")
+        let height = t.number("height", 0.4, 1.6, 0.01, 1.2)
+        let white_top = t.toggle("white_top", true)
+        t.only("")
+        let seed = t.seed()
+        if t.listed(if kind == 0 { "streets.ball_bollard({height}, {white_top}, {seed})" } else { "streets.{kind}({seed})" }) { return true }
+        t.pieces("post", match kind { 0 => streets.ball_bollard(height, white_top, seed), 1 => streets.island_post(seed), _ => streets.flexible_post(seed) })
+        return true
+    }
+    if id == "barrier" {
+        let kind = t.choice("kind", ["cross_barrier", "cycle_rack"], 0)
+        t.only("kind=cross_barrier")
+        let mesh = t.toggle("mesh", false)
+        t.only("")
+        let seed = t.seed()
+        if t.listed(if kind == 0 { "streets.cross_barrier({mesh}, {seed})" } else { "streets.cycle_rack({seed})" }) { return true }
+        t.pieces("frame", if kind == 0 { streets.cross_barrier(mesh, seed) } else { streets.cycle_rack(seed) })
+        return true
+    }
+    if id == "tree_fence" {
+        let side = t.number("side", 0.6, 2.4, 0.05, 1.2)
+        let seed = t.seed()
+        if t.listed("streets.tree_fence({side}, {seed})") { return true }
+        t.pieces("fence", streets.tree_fence(side, seed))
+        return true
+    }
+    if id == "column" {
+        let kind = t.choice("kind", ["advertising_column", "drinking_fountain"], 0)
+        let seed = t.seed()
+        if t.listed("streets.{kind}({seed})") { return true }
+        t.pieces("column", if kind == 0 { streets.advertising_column(seed) } else { streets.drinking_fountain(seed) })
+        return true
+    }
+    if id == "transit" {
+        let kind = t.choice("kind", ["bus_stop", "metro_entrance"], 0)
+        let seed = t.seed()
+        t.whole = true
+        if t.listed("streets.{kind}({seed})") { return true }
+        t.pieces("frame", if kind == 0 { streets.bus_stop(seed) } else { streets.metro_entrance(seed) })
+        return true
+    }
+    if id == "book_box" || id == "parking_meter" {
+        let seed = t.seed()
+        if t.listed("streets.$id({seed})") { return true }
+        t.pieces("body", if id == "book_box" { streets.book_box(seed) } else { streets.parking_meter(seed) })
+        return true
+    }
+    make_ground(mut t, id) || make_car(mut t, id)
+}
+
+fn make_ground(mut t: Table, id: str) -> bool {
+    if id == "kerb" {
+        let length = t.number("length", 1.0, 12.0, 0.1, 4.0)
+        let width = t.number("width", 0.1, 0.5, 0.01, 0.3)
+        let height = t.number("height", 0.02, 0.3, 0.005, 0.15)
+        let bend = t.number("bend", 0.0, 1.5, 0.01, 0.0)
+        let seed = t.seed()
+        if t.listed("streets.kerb(mut m, streets.DIRT, {width}, {length}, at, {seed})") { return true }
+        let m = building.Maker.new(streets.KERB)
+        streets.kerb(mut m, streets.DIRT, width, length, { d =>
+            if bend < 0.02 { return v(length * 0.5 - d, height, 0.0) }
+            // The same length, laid on an arc.
+            let r = length / bend
+            let a = d / r - bend * 0.5
+            v(-std.f32.sin(a) * r, height, std.f32.cos(a) * r - r)
+        }, seed)
+        t.put("kerb", m.mesh, .Solid, stage.Color { r: 0.23, g: 0.22, b: 0.20 })
+        return true
+    }
+    if id == "separator" {
+        let length = t.number("length", 1.0, 12.0, 0.1, 4.0)
+        let width = t.number("width", 0.2, 0.8, 0.01, 0.4)
+        let from = t.toggle("round_start", true)
+        let to = t.toggle("round_end", true)
+        let seed = t.seed()
+        if t.listed("streets.separator(mut m, streets.DIRT, 0.0, {length}, 0.0, {width}, ({round_start}, {round_end}), ground, {seed})") { return true }
+        let m = building.Maker.new(streets.KERB)
+        streets.separator(mut m, streets.DIRT, -length * 0.5, length * 0.5, 0.0, width, (from, to), { _x => 0.0f32 }, seed)
+        t.put("blocks", m.mesh, .Solid, stage.Color { r: 0.23, g: 0.22, b: 0.20 })
+        return true
+    }
+    if id == "cover" {
+        let kind = t.choice("kind", ["sewer", "small", "grate"], 0)
+        t.only("kind=small")
+        let half_x = t.number("half_x", 0.1, 0.5, 0.01, 0.2)
+        let half_y = t.number("half_y", 0.1, 0.5, 0.01, 0.2)
+        t.only("")
+        let turn = t.number("turn", -1.6, 1.6, 0.01, 0.0)
+        if t.listed(match kind { 0 => "cover.sewer(land, at, {turn})", 1 => "cover.small(land, at, building.v2({half_x}, {half_y}), {turn})", _ => "cover.grate(land, from, kerb)" }) { return true }
+        let land = streets.Land.new(building.v2(-1.5, -1.5), building.v2(1.5, 1.5), 0.25) { x, z => 0.004 + streets.bumps(x, z, 12) * 0.002 }
+        let c = streets.Cover.new()
+        let at = building.v2(0.0, 0.0)
+        match kind {
+            0 => c.sewer(land, at, turn)
+            1 => c.small(land, at, building.v2(half_x, half_y), turn)
+            _ => c.grate(land, -0.4, 0.0)
+        }
+        let walk = building.Maker.new(streets.WALK)
+        land.draw(mut walk) { _x, _z => 0.45 }
+        t.solid("ground", walk.mesh)
+        t.put("cut", c.cut.mesh, .Solid, stage.Color { r: 0.95, g: 0.97, b: 1.0 })
+        t.put("iron", c.iron.mesh, .Solid, stage.Color { r: 0.105, g: 0.11, b: 0.12 })
+        t.put("dirt", c.dark.mesh, .Solid, stage.Color { r: 0.022, g: 0.021, b: 0.020 })
+        return true
+    }
+    if id == "tactile" {
+        let length = t.number("length", 0.4, 6.0, 0.1, 2.4)
+        if t.listed("streets.tactile_strip(mut m, {length}, at)") { return true }
+        let m = building.Maker.new(streets.ENAMEL)
+        streets.tactile_strip(mut m, length) { a, b => v(length * 0.5 - a, 0.004, 0.2 - b) }
+        t.put("studs", m.mesh, .Solid, stage.Color { r: 0.50, g: 0.50, b: 0.47 })
+        return true
+    }
+    false
+}
+
+fn make_car(mut t: Table, id: str) -> bool {
+    if id == "car" {
+        let paint = t.choice("paint", ["Blue", "White", "Black", "Red", "Green", "Grey"], 0)
+        let doors: [f32; 4] = [0.0; 4]
+        let front_left = t.number("door_front_left", 0.0, 1.0, 0.01, 0.0)
+        let front_right = t.number("door_front_right", 0.0, 1.0, 0.01, 0.0)
+        let rear_left = t.number("door_rear_left", 0.0, 1.0, 0.01, 0.0)
+        let rear_right = t.number("door_rear_right", 0.0, 1.0, 0.01, 0.0)
+        doors = [front_left, front_right, rear_left, rear_right]
+        let window = t.number("windows", 0.0, 1.0, 0.01, 0.0)
+        let bonnet = t.number("bonnet", 0.0, 1.0, 0.01, 0.0)
+        let boot = t.number("boot", 0.0, 1.0, 0.01, 0.0)
+        let steer = t.number("steer", -0.6, 0.6, 0.01, 0.0)
+        let roll = t.number("roll", 0.0, 6.28, 0.01, 0.0)
+        let lift = t.number("lift", -0.08, 0.08, 0.002, 0.0)
+        let headlights = [car_signs.Headlights.Off, .Side, .Dipped, .Main][t.choice("headlights", ["Off", "Side", "Dipped", "Main"], 0)]
+        let brake = t.toggle("brake", false)
+        let hazards = t.toggle("hazards", false)
+        let light = t.choice("detail", ["Near", "Far"], 0)
+        t.whole = true
+        if t.listed("car.place(car_shape.Spot { position }, car_shape.Pose { doors: [{door_front_left}, {door_front_right}, {door_rear_left}, {door_rear_right}], bonnet: {bonnet}, boot: {boot} }, paint, mut copies)") { return true }
+        let car = car_shape.Car.load(mut t.model)
+        t.name("body")
+        let lights = car_signs.CarLights.new(.Led, .Led)
+        for _ in 0..12u64 { lights.tick(car_signs.Controls { headlights, brake, hazards }) }
+        let glow: [stage.Color; 8] = [stage.Color { r: 0.0, g: 0.0, b: 0.0 }; 8]
+        for i in 0..8u64 { glow[i] = lights.glow(car_shape.LAMPS[i]) }
+        let eye: Option<math.Vec3> = if light == 1 { .Some(v(0.0, 0.0, 500.0)) } else { .None }
+        let pose = car_shape.Pose { doors, windows: [window; 4], bonnet, boot, steer: [steer; 2], steering_wheel: steer * 5.0, roll: [roll; 4], lift: [lift; 4], eye, glow }
+        let color = stage.Color.hex([0x1d4a80u32, 0xd8d8d4, 0x101114, 0x8c1d18, 0x1f4a33, 0x6b7076][paint])
+        car.place(car_shape.Spot { position: math.Vec3.ZERO }, pose, color, mut t.copies)
+        for l in lights.lamps(car_signs.LampPlaces {}, math.Vec3.ZERO, math.Quat.IDENTITY, 1.0, false) { t.lamps.push(l) }
+        return true
+    }
+    if id == "car_plate" {
+        let words = t.text("text", "AB-123-CD")
+        let format = [car_signs.Format.Long, .Square, .Motorcycle][t.choice("format", ["Long", "Square", "Motorcycle"], 0)]
+        let style = [car_signs.Style.Flat, .Embossed][t.choice("style", ["Flat", "Embossed"], 1)]
+        let yellow = t.toggle("yellow", false)
+        let clean = t.number("clean", 0.0, 1.0, 0.01, 1.0)
+        let distance = t.number("distance", 0.0, 60.0, 0.5, 0.0)
+        if t.listed("kit.plate({text}, car_signs.PlateLook { format: {format}, style: {style}, yellow: {yellow}, clean: {clean}, distance: {distance} }, at, turn)") { return true }
+        t.whole = true
+        let kit = car_signs.PlateKit.new(mut t.model, [format])
+        t.name("plate")
+        for c in kit.plate(words, car_signs.PlateLook { format, style, yellow, clean, distance }, math.Vec3.ZERO, math.Quat.IDENTITY) { t.copies.push(c) }
+        return true
+    }
+    false
+}

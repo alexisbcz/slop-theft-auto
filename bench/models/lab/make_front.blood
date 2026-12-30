@@ -1,0 +1,411 @@
+namespace models_lab
+
+// Fronts of houses: windows, doors, shops, stone, iron and roofs.
+
+const PAINTS: [str; 9] = ["old_white", "pale_green", "shutter_cream", "shutter_blue_grey", "door_green", "door_brown", "door_red", "door_blue", "varnished_oak"]
+
+fn paint_of(i: u64) -> stage.Color {
+    match i {
+        0 => building.old_white()
+        1 => building.pale_green()
+        2 => building.shutter_cream()
+        3 => building.shutter_blue_grey()
+        4 => building.door_green()
+        5 => building.door_brown()
+        6 => building.door_red()
+        7 => building.door_blue()
+        _ => building.varnished_oak()
+    }
+}
+
+fn sized(mut t: Table, wide: (f32, f32, f32), tall: (f32, f32, f32)) -> (f32, f32) {
+    let w = t.number("width", wide.0, wide.1, 0.01, wide.2)
+    (w, t.number("height", tall.0, tall.1, 0.01, tall.2))
+}
+
+const DESIGNS: [str; 9] = ["ScrollsAndLyres", "LongLoops", "InterlacedBars", "PalmetteHearts", "DoubleScrolls", "RadiatingPalmettes", "CrossedScrolls", "LatticeWithLoops", "StrapDiamond"]
+
+fn design_of(i: u64) -> building.IronDesign {
+    [building.IronDesign.ScrollsAndLyres, .LongLoops, .InterlacedBars, .PalmetteHearts, .DoubleScrolls, .RadiatingPalmettes, .CrossedScrolls, .LatticeWithLoops, .StrapDiamond][i]
+}
+
+fn Table.iron_detail(mut t: Table) -> building.IronDetail { [building.IronDetail.Near, .Mid, .Street, .Far][t.choice("detail", ["Near", "Mid", "Street", "Far"], 0)] }
+
+fn iron_paint(i: u64) -> stage.Color { [building.IRON_BLACK, building.IRON_BLUE_GREEN, building.IRON_BROWN, building.IRON_VERDIGRIS][i] }
+
+const IRON_PAINTS: [str; 4] = ["IRON_BLACK", "IRON_BLUE_GREEN", "IRON_BROWN", "IRON_VERDIGRIS"]
+
+fn make_front(mut t: Table, id: str) -> bool {
+    if id == "window" {
+        let (width, height) = sized(mut t, (0.4, 2.4, 1.25), (0.9, 3.4, 2.3))
+        let set_back = t.number("set_back", 0.05, 0.45, 0.005, 0.245)
+        let sill = t.number("sill", 0.0, 1.2, 0.01, 0.35)
+        let lights = t.count("lights", 1, 2, 2)
+        let panes = t.count("panes", 1, 8, 3)
+        let columns = t.count("columns", 1, 3, 1)
+        let panel = t.number("panel", 0.0, 0.8, 0.01, 0.0)
+        let top_light = t.number("top_light", 0.0, 0.7, 0.01, 0.0)
+        let glass = [building.WindowGlass.Clear, .Frosted, .Stained][t.choice("glass", ["Clear", "Frosted", "Stained"], 0)]
+        let bolt = [building.WindowBolt.Espagnolette, .Cremone][t.choice("bolt", ["Espagnolette", "Cremone"], 0)]
+        let seed = t.seed()
+        let detail = t.detail()
+        let paint = t.choice("paint", PAINTS, 0)
+        let left = t.number("open_left", 0.0, 1.6, 0.01, 0.0)
+        let right = t.number("open_right", 0.0, 1.6, 0.01, 0.0)
+        if t.listed("building.window_joinery(building.Window { * }, {detail})") { return true }
+        let w = building.Window { width, height, set_back, sill, lights, panes, columns, panel, top_light, glass, bolt, seed }
+        t.joinery("window", building.window_joinery(w, detail), [left, right], paint_of(paint), seed)
+        return true
+    }
+    if id == "oval_window" {
+        let (width, height) = sized(mut t, (0.3, 1.4, 0.7), (0.4, 1.8, 0.95))
+        let set_back = t.number("set_back", 0.05, 0.45, 0.005, 0.2)
+        let detail = t.detail()
+        let paint = t.choice("paint", PAINTS, 0)
+        if t.listed("building.oval_window({width}, {height}, {set_back}, {detail})") { return true }
+        t.joinery("window", building.oval_window(width, height, set_back, detail), [], paint_of(paint), 1)
+        return true
+    }
+    if id == "stone_sill" {
+        let width = t.number("width", 0.4, 3.0, 0.01, 1.25)
+        let set_back = t.number("set_back", 0.05, 0.45, 0.005, 0.245)
+        if t.listed("building.stone_sill({width}, {set_back})") { return true }
+        t.solid("sill", building.stone_sill(width, set_back))
+        return true
+    }
+    if id == "window_dress" {
+        let (width, height) = sized(mut t, (0.5, 2.0, 1.25), (0.8, 3.2, 2.3))
+        let dress = [building.WindowDress.Net, .NetTied, .Heavy, .HeavyNet, .Closed, .Half, .Roller, .Slats][t.choice("dress", ["Net", "NetTied", "Heavy", "HeavyNet", "Closed", "Half", "Roller", "Slats"], 3)]
+        let lit = t.toggle("lit", false)
+        let seed = t.seed()
+        let detail = t.detail()
+        let frame = t.toggle("with_window", true)
+        if t.listed("building.window_dress(building.Window { width: {width}, height: {height} }, {dress}, {lit}, {seed}, {detail})") { return true }
+        let w = building.Window { width, height }
+        t.joinery("cloth", building.window_dress(w, dress, lit, seed, detail), [], WHITE, seed)
+        if frame { t.joinery("window", building.window_joinery(w, detail), [], building.old_white(), seed) }
+        return true
+    }
+    if id == "window_room" {
+        let (width, height) = sized(mut t, (1.5, 5.0, 2.7), (2.2, 4.0, 2.8))
+        let depth = t.number("depth", 1.0, 6.0, 0.05, 3.4)
+        let sill = t.number("sill", 0.0, 1.0, 0.01, 0.35)
+        let kind = [building.WindowRoomKind.Library, .Salon, .Bedroom, .Dining, .Empty, .Shop][t.choice("kind", ["Library", "Salon", "Bedroom", "Dining", "Empty", "Shop"], 1)]
+        let seed = t.seed()
+        let detail = t.detail()
+        let burning = t.toggle("lamp_on", false)
+        if t.listed("building.window_room(building.WindowRoom { * }, {detail})") { return true }
+        t.whole = true
+        let r = building.WindowRoom { width, depth, height, sill, kind, seed }
+        t.joinery("room", building.window_room(r, detail), [], building.shade_colour(burning), seed)
+        if burning { t.lamps.push(r.lamp(building.Frame {}, 2.2)) }
+        return true
+    }
+    if id == "folding_shutters" {
+        let (width, height) = sized(mut t, (0.6, 2.4, 1.25), (0.8, 3.4, 2.3))
+        let set_back = t.number("set_back", 0.1, 0.45, 0.005, 0.245)
+        let leaves = t.count("leaves", 0, 4, 0)
+        let detail = t.detail()
+        let paint = t.choice("paint", PAINTS, 3)
+        let left = t.number("open_left", 0.0, 1.57, 0.01, 1.57)
+        let right = t.number("open_right", 0.0, 1.57, 0.01, 0.8)
+        if t.listed("building.shutter_joinery(building.FoldingShutters { * }, {detail})") { return true }
+        let s = building.FoldingShutters { width, height, set_back, leaves }
+        let stock = building.shutter_joinery(s, detail).stock(mut t.model)
+        t.name("shutter")
+        for c in stock.folded(s, building.Frame {}, (left, right), paint_of(paint), 1) { t.copies.push(c) }
+        return true
+    }
+    if id == "louvred_shutters" {
+        let (width, height) = sized(mut t, (0.5, 2.0, 1.15), (0.8, 3.0, 2.25))
+        let detail = t.detail()
+        let paint = t.choice("paint", PAINTS, 2)
+        let left = t.number("open_left", 0.0, 3.1, 0.01, 2.9)
+        let right = t.number("open_right", 0.0, 3.1, 0.01, 2.9)
+        if t.listed("building.louvred_shutters({width}, {height}, {detail})") { return true }
+        t.joinery("shutter", building.louvred_shutters(width, height, detail), [left, right], paint_of(paint), 1)
+        return true
+    }
+    if id == "carriage_door" || id == "house_door" || id == "service_door" {
+        let (wide, tall): ((f32, f32, f32), (f32, f32, f32)) = if id == "carriage_door" { ((1.8, 3.4, 2.6), (2.4, 4.2, 3.4)) } else if id == "house_door" { ((0.9, 2.0, 1.4), (2.0, 3.6, 2.9)) } else { ((0.6, 1.4, 0.9), (1.8, 2.8, 2.2)) }
+        let (width, height) = sized(mut t, wide, tall)
+        let detail = t.detail()
+        let paint = t.choice("paint", PAINTS, if id == "service_door" { 5 } else { 4 })
+        let left = t.number("open_left", 0.0, 1.6, 0.01, 0.0)
+        // This one has a single leaf.
+        let right = if id == "service_door" { 0.0f32 } else { t.number("open_right", 0.0, 1.6, 0.01, 0.0) }
+        if t.listed("building.$id({width}, {height}, {detail})") { return true }
+        let j = if id == "carriage_door" { building.carriage_door(width, height, detail) } else if id == "house_door" { building.house_door(width, height, detail) } else { building.service_door(width, height, detail) }
+        t.joinery("door", move j, [left, right], paint_of(paint), 1)
+        return true
+    }
+    if id == "shopfront" {
+        let sign = t.text("sign", "LIVRES")
+        let number = t.text("number", "27")
+        let (width, height) = sized(mut t, (1.8, 4.5, 2.68), (2.6, 4.2, 3.5))
+        let out = t.number("out", 0.05, 0.4, 0.01, 0.16)
+        let case_width = t.number("case_width", 0.1, 0.6, 0.01, 0.3)
+        let riser = t.number("riser", 0.2, 1.1, 0.01, 0.57)
+        let door = [building.ShopDoor.None, .Left, .Right, .Middle][t.choice("door", ["None", "Left", "Right", "Middle"], 2)]
+        let door_width = t.number("door_width", 0.7, 1.3, 0.01, 0.92)
+        let bars = t.count("bars", 0, 4, 1)
+        let seed = t.seed()
+        let detail = t.detail()
+        let paint = t.choice("paint", PAINTS, 4)
+        let open = t.number("open_door", 0.0, 1.6, 0.01, 0.0)
+        let goods = t.toggle("goods", true)
+        if t.listed("building.shopfront(building.Shopfront { * }, {detail})") { return true }
+        let s = building.Shopfront { width, height, out, case_width, riser, door, door_width, sign, number, bars, seed }
+        t.joinery("front", building.shopfront(s, detail), [open], paint_of(paint), seed)
+        if goods { t.joinery("goods", building.shop_goods(s, detail), [], building.NO_TINT, seed) }
+        return true
+    }
+    if id == "awning" {
+        let width = t.number("width", 1.0, 6.0, 0.05, 2.7)
+        let reach = t.number("reach", 0.4, 3.0, 0.05, 1.4)
+        let top = t.number("top", 2.2, 4.0, 0.01, 3.0)
+        let out = t.number("out", 0.0, 0.5, 0.01, 0.2)
+        let detail = t.detail()
+        let paint = t.choice("paint", PAINTS, 6)
+        if t.listed("building.awning({width}, {reach}, {top}, {out}, {detail})") { return true }
+        t.joinery("awning", building.awning(width, reach, top, out, detail), [], paint_of(paint), 1)
+        return true
+    }
+    make_stone(mut t, id) || make_iron(mut t, id) || make_roof(mut t, id)
+}
+
+fn make_stone(mut t: Table, id: str) -> bool {
+    if id == "facade" {
+        let house = t.choice("house", ["rich_house", "plain_house", "corner_house", "courtyard_side"], 0)
+        let bays = t.count("bays", 1, 12, 5)
+        let gate = t.toggle("gate", true)
+        let crown = [building.StoneCrown.Dentils, .Modillions, .Cyma, .Band][t.choice("crown", ["Dentils", "Modillions", "Cyma", "Band"], 0)]
+        let surround = t.choice("surround", ["AsDesigned", "Bare", "Keystone", "Architrave", "Keyed", "Cornice", "Swollen", "Pediment"], 0)
+        let upright_grooves = t.toggle("upright_grooves", false)
+        let quoins = t.toggle("quoins", false)
+        let pilasters = t.toggle("pilasters", true)
+        let plinth = t.number("plinth", 0.3, 1.6, 0.05, 1.0)
+        let wall = t.number("wall", 0.2, 0.8, 0.01, 0.5)
+        let seed = t.count("seed", 0, 99, 23).to_u32()
+        let detail = t.detail()
+        let iron = t.toggle("ironwork", true)
+        t.whole = true
+        if t.listed("building.house_stonework([building.StoneFront { facade, frame: building.Frame {} }], {detail})") { return true }
+        let fronts: Vec<building.StoneFront> = []
+        if house == 2 { fronts = building.corner_house() } else {
+            let f = match house {
+                0 => building.rich_house()
+                1 => building.plain_house()
+                _ => building.courtyard_side(building.rich_house())
+            }
+            let door = f.bays[if house == 0 { 3 } else { 0 }]
+            let bay = f.bays[1]
+            f.bays = [if gate && house < 2 && i == bays / 2 { door } else { bay } for i in 0..bays]
+            fronts.push(building.StoneFront { facade: f, frame: building.Frame.at(v(-f.width() * 0.5, 0.0, 0.0)) })
+        }
+        let surrounds = [building.StoneSurround.Bare, .Keystone, .Architrave, .Keyed, .Cornice, .Swollen, .Pediment]
+        for i in 0..fronts.len() {
+            fronts[i].facade.style.crown = crown
+            fronts[i].facade.style.upright_grooves = upright_grooves
+            fronts[i].facade.style.quoins = quoins
+            fronts[i].facade.style.plinth = plinth
+            fronts[i].facade.wall = wall
+            fronts[i].facade.seed = seed + i.to_u32()
+            if !pilasters {
+                fronts[i].facade.style.pilasters_from = 0
+                fronts[i].facade.style.pilasters_to = 0
+            }
+            if surround > 0 { for k in 1..fronts[i].facade.style.dress.len() { fronts[i].facade.style.dress[k].surround = surrounds[surround - 1] } }
+        }
+        for c in building.house_stonework(fronts, detail).place(mut t.model, building.Frame {}) { t.copies.push(c) }
+        t.name("stone")
+        if iron {
+            let w = building.house_ironwork(fronts, building.IronDress {}, if detail == .Near { .Street } else { .Far })
+            for c in w.place(mut t.model, building.Frame {}, building.IRON_BLACK) { t.copies.push(c) }
+            t.name("iron")
+        }
+        return true
+    }
+    if id == "balcony_console" {
+        let detail = t.detail()
+        if t.listed("building.balcony_console({detail})") { return true }
+        t.solid("console", building.balcony_console(detail))
+        return true
+    }
+    if id == "modillion" {
+        let reach = t.number("reach", 0.1, 0.8, 0.01, 0.4)
+        let detail = t.detail()
+        if t.listed("building.modillion({reach}, {detail})") { return true }
+        t.solid("modillion", building.modillion(reach, detail))
+        return true
+    }
+    if id == "keystone" {
+        let top = t.number("top", 0.1, 0.6, 0.01, 0.3)
+        let bottom = t.number("bottom", 0.08, 0.5, 0.01, 0.2)
+        let height = t.number("height", 0.15, 0.8, 0.01, 0.4)
+        let reach = t.number("reach", 0.03, 0.3, 0.005, 0.12)
+        let detail = t.detail()
+        if t.listed("building.keystone({top}, {bottom}, {height}, {reach}, {detail})") { return true }
+        t.solid("keystone", building.keystone(top, bottom, height, reach, detail))
+        return true
+    }
+    if id == "pilaster_capital" {
+        let width = t.number("width", 0.2, 1.0, 0.01, 0.5)
+        let depth = t.number("depth", 0.03, 0.3, 0.005, 0.1)
+        let height = t.number("height", 0.2, 1.0, 0.01, 0.5)
+        let detail = t.detail()
+        if t.listed("building.pilaster_capital({width}, {depth}, {height}, {detail})") { return true }
+        t.solid("capital", building.pilaster_capital(width, depth, height, detail))
+        return true
+    }
+    false
+}
+
+fn make_iron(mut t: Table, id: str) -> bool {
+    if id == "railing" || id == "window_guard" {
+        let guard = id == "window_guard"
+        let design = design_of(t.choice("design", DESIGNS, if guard { 6 } else { 0 }))
+        let height = t.number("height", 0.4, 1.3, 0.01, if guard { 0.65 } else { 1.0 })
+        let handrail = [building.IronHandrail.Iron, .Oak][t.choice("handrail", ["Iron", "Oak"], 0)]
+        let stays = if guard { false } else { t.toggle("stays", true) }
+        let width = t.number("width", 0.6, 8.0, 0.05, if guard { 1.25 } else { 3.0 })
+        let reach = if guard { 0.0f32 } else { t.number("reach", 0.0, 1.4, 0.01, 0.6) }
+        let round = if guard { false } else { t.toggle("round_corner", false) }
+        let detail = t.iron_detail()
+        let paint = t.choice("paint", IRON_PAINTS, 0)
+        if t.listed(if guard { "w.window_guard(building.Frame {}, {width}, building.IronStyle { design: {design}, height: {height}, handrail: {handrail} })" } else { "building.balcony_railing(path, building.IronStyle { design: {design}, height: {height}, handrail: {handrail}, stays: {stays} }, {detail})" }) { return true }
+        let style = building.IronStyle { design, height, handrail, stays }
+        let w = building.Ironwork.new(detail)
+        let half = width * 0.5
+        if guard {
+            w.window_guard(building.Frame.at(v(0.0, 0.3, 0.0)), width, style)
+        } else {
+            let path: Vec<math.Vec3> = []
+            if reach > 0.05 { path.push(v(-half, 0.0, 0.0)) }
+            path.push(v(-half, 0.0, reach))
+            if round && reach > 0.1 {
+                let r = std.f32.min(reach, half) * 0.95
+                for p in building.arc(building.v2(half - r, reach - r), r, 1.5707964, 0.0, 14) { path.push(v(p.x, 0.0, p.y)) }
+            } else { path.push(v(half, 0.0, reach)) }
+            if reach > 0.05 { path.push(v(half, 0.0, 0.0)) }
+            w.balcony(path, style)
+        }
+        for c in w.place(mut t.model, building.Frame {}, iron_paint(paint)) { t.copies.push(c) }
+        t.name("iron")
+        return true
+    }
+    if id == "iron_pattern" {
+        let design = design_of(t.choice("design", DESIGNS, 0))
+        let times = t.count("repeat", 1, 9, 3)
+        let stretch = t.number("stretch", 0.7, 1.4, 0.01, 1.0)
+        let detail = t.iron_detail()
+        let paint = t.choice("paint", IRON_PAINTS, 0)
+        if t.listed("building.iron_module(building.iron_pattern({design}), width, {detail})") { return true }
+        let p = building.iron_pattern(design)
+        let width = p.module * 0.001 * stretch
+        let part = t.model.add(building.iron_module(p, width, detail), .Solid)
+        t.name("module")
+        for i in 0..times { t.copies.push(stage.Placement { part, position: v((i.to_f32() - (times - 1).to_f32() * 0.5) * width, 0.0, 0.0), tint: iron_paint(paint), seed: i.to_u32() }) }
+        return true
+    }
+    if id == "attic_guard" {
+        let (width, height) = sized(mut t, (0.5, 2.0, 1.0), (0.3, 1.1, 0.55))
+        let detail = t.iron_detail()
+        if t.listed("w.attic_guard(building.Frame {}, {width}, {height})") { return true }
+        let w = building.Ironwork.new(detail)
+        w.attic_guard(building.Frame {}, width, height)
+        for c in w.place(mut t.model, building.Frame {}, building.IRON_BLACK) { t.copies.push(c) }
+        t.name("iron")
+        return true
+    }
+    if id == "fanlight_grille" {
+        let width = t.number("width", 0.6, 2.8, 0.01, 1.4)
+        let rise = t.number("rise", 0.2, 1.4, 0.01, 0.7)
+        let detail = t.iron_detail()
+        if t.listed("building.fanlight_grille({width}, {rise}, {detail})") { return true }
+        t.solid("grille", building.fanlight_grille(width, rise, detail))
+        return true
+    }
+    if id == "cellar_panel" || id == "gate_panel" || id == "lift_panel" {
+        let (wide, tall): ((f32, f32, f32), (f32, f32, f32)) = if id == "cellar_panel" { ((0.2, 1.0, 0.4), (0.1, 0.6, 0.2)) } else if id == "gate_panel" { ((0.4, 1.5, 0.9), (0.6, 2.4, 1.7)) } else { ((0.4, 1.5, 0.95), (0.8, 2.6, 1.8)) }
+        let (width, height) = sized(mut t, wide, tall)
+        let detail = t.iron_detail()
+        if t.listed("building.$id({width}, {height}, {detail})") { return true }
+        t.solid("panel", if id == "cellar_panel" { building.cellar_panel(width, height, detail) } else if id == "gate_panel" { building.gate_panel(width, height, detail) } else { building.lift_panel(width, height, detail) })
+        return true
+    }
+    if id == "cellar_grille" {
+        let (width, height) = sized(mut t, (0.2, 1.2, 0.5), (0.1, 0.8, 0.3))
+        let detail = t.detail()
+        if t.listed("building.cellar_grille({width}, {height}, {detail})") { return true }
+        t.joinery("grille", building.cellar_grille(width, height, detail), [], building.NO_TINT, 1)
+        return true
+    }
+    false
+}
+
+fn make_roof(mut t: Table, id: str) -> bool {
+    if id == "roof" {
+        let kind = t.choice("house", ["rich_roof", "plain_roof"], 0)
+        let bays = t.count("bays", 1, 9, 3)
+        let depth = t.number("depth", 6.0, 16.0, 0.1, 12.0)
+        let shape = t.choice("profile", ["mansard", "simple_roof", "curved_roof"], 0)
+        let covering = [building.RoofCover.Slate, .Zinc][t.choice("covering", ["Slate", "Zinc"], 0)]
+        let make = [building.DormerMake.Stone, .Timber, .Zinc][t.choice("dormer_make", ["Stone", "Timber", "Zinc"], 1)]
+        let head = [building.DormerHead.Triangle, .Curved, .Flat][t.choice("dormer_head", ["Triangle", "Curved", "Flat"], 0)]
+        let wide = t.number("dormer_width", 0.6, 1.6, 0.01, 1.0)
+        let tall = t.number("dormer_height", 0.9, 2.2, 0.01, 1.7)
+        let oval = t.toggle("oval", false)
+        // Downpipes go down from here to the ground.
+        let eaves = t.number("eaves", 0.6, 24.0, 0.1, 3.0)
+        let cornice = t.number("cornice", 0.2, 0.9, 0.01, 0.46)
+        let brick = t.toggle("brick", false)
+        let modern = t.toggle("modern", false)
+        let seed = t.seed()
+        let detail = t.detail()
+        t.whole = true
+        if t.listed("building.roof(building.Roof { eaves: {eaves}, depth: {depth}, profile: building.{profile}({depth}), covering: {covering}, cornice: {cornice}, brick: {brick}, modern: {modern}, seed: {seed}, ..building.{house}({bays}) }, {detail})") { return true }
+        let r = if kind == 0 { building.rich_roof(bays) } else { building.plain_roof(bays) }
+        r.eaves = eaves
+        r.depth = depth
+        r.profile = if shape == 0 { building.mansard(depth) } else if shape == 1 { building.simple_roof(depth) } else { building.curved_roof(depth) }
+        r.covering = covering
+        r.cornice = cornice
+        r.brick = brick
+        r.modern = modern
+        r.seed = seed
+        for i in 0..r.bays.len() { r.bays[i].dormer = .Some(building.Dormer { make, head, width: wide, height: tall, oval }) }
+        let at = building.Frame.at(v(-r.width() * 0.5, 0.0, r.depth * 0.5))
+        for c in building.roof(r, detail).place(mut t.model, at) { t.copies.push(c) }
+        t.name("roof")
+        return true
+    }
+    if id == "downpipe" {
+        let top = t.number("top", 2.0, 20.0, 0.1, 6.0)
+        let reach = t.number("reach", 0.2, 0.8, 0.01, 0.4)
+        let detail = t.detail()
+        if t.listed("building.downpipe(building.downpipe_on_wall(0.0, 0.0, {reach}, {top}, 0.0), {detail})") { return true }
+        t.solid("pipe", building.downpipe(building.downpipe_on_wall(0.0, 0.0, reach, top, 0.0), detail))
+        return true
+    }
+    if id == "downpipe_foot" {
+        let height = t.number("height", 1.0, 4.0, 0.05, 2.6)
+        let detail = t.detail()
+        if t.listed("building.downpipe_foot({height}, {detail})") { return true }
+        t.joinery("pipe", building.downpipe_foot(height, detail), [], building.NO_TINT, 1)
+        return true
+    }
+    if id == "canopy" {
+        let width = t.number("width", 1.0, 5.0, 0.05, 2.6)
+        let depth = t.number("depth", 0.6, 2.5, 0.05, 1.4)
+        let fall = t.number("fall", 0.1, 0.9, 0.005, 0.375)
+        let bar = t.number("bar", 0.2, 0.8, 0.01, 0.4)
+        let detail = t.detail()
+        if t.listed("building.canopy(building.Canopy { * }, {detail})") { return true }
+        let c = building.canopy(building.Canopy { width, depth, fall, bar }, detail)
+        t.solid("iron", c.iron)
+        t.put("glass", c.glass, .Glass, WHITE)
+        return true
+    }
+    false
+}

@@ -1,0 +1,380 @@
+namespace models_lab
+
+// Insides of houses: stairs, lift, hall, fireplaces, lamps, textiles, rooms, and one whole house.
+
+fn make_inside(mut t: Table, id: str) -> bool {
+    if id == "stair" {
+        let kind = t.choice("kind", ["oval", "square", "service", "modest"], 0)
+        t.only("kind=oval")
+        let level = t.count("level", 0, 6, 0)
+        t.only("")
+        let own = t.toggle("own_sizes", false)
+        t.only("own_sizes=true")
+        let climb = t.number("climb", 2.4, 4.4, 0.01, 3.65)
+        let risers = t.count("risers", 14, 28, 22)
+        let width = t.number("width", 0.7, 1.4, 0.01, 1.05)
+        let corner = t.number("corner", 0.1, 0.7, 0.01, 0.61)
+        let tread = t.number("tread", 0.03, 0.08, 0.001, 0.054)
+        t.only("")
+        let iron = t.choice("iron", ["AsDesigned", "Bars", "Cast", "Scrolls"], 0)
+        let string = t.choice("string", ["AsDesigned", "Closed", "Cut"], 0)
+        let foot = [building.StairFoot.Through, .Post, .Volute][t.choice("foot", ["Through", "Post", "Volute"], 2)]
+        let head = [building.StairHead.Through, .Wall][t.choice("head", ["Through", "Wall"], 1)]
+        let stone = t.toggle("stone", false)
+        let carpet = t.toggle("carpet", true)
+        let walls = t.toggle("walls", false)
+        let detail = t.detail()
+        t.whole = true
+        if t.listed(if own { "building.Stair { climb: {climb}, risers: {risers}, width: {width}, corner: {corner}, tread: {tread}, foot: {foot}, head: {head}, stone: {stone}, ..building.Stair.{kind}(${if kind == 0 { "{level}" } else { "" }}) }" } else { "building.Stair { foot: {foot}, head: {head}, stone: {stone}, ..building.Stair.{kind}(${if kind == 0 { "{level}" } else { "" }}) }" }) { return true }
+        let s = match kind {
+            0 => building.Stair.oval(level)
+            1 => building.Stair.square()
+            2 => building.Stair.service()
+            _ => building.Stair.modest()
+        }
+        s.foot = foot
+        s.head = head
+        s.stone = stone
+        if iron > 0 { s.iron = [building.StairIron.Bars, .Cast, .Scrolls][iron - 1] }
+        if string > 0 { s.string = [building.StairString.Closed, .Cut][string - 1] }
+        if own { s = building.Stair { climb, risers, width, corner, tread, ..s } }
+        let colors = building.StairColors {}
+        let metal = building.StairMetal {}
+        let next: Option<building.Stair> = if head == .Wall { .None } else { .Some(building.Stair { foot: .Through, ..s }) }
+        let at = v(-s.cage_width * 0.5, 0.0, s.cage_depth * 0.5)
+        t.kit("steps", building.stair_steps(s, colors), at, 0.0)
+        t.kit("string", building.stair_string(s, colors), at, 0.0)
+        t.kit("soffit", building.stair_soffit(s, colors), at, 0.0)
+        t.kit("landing", building.stair_landing(s, next, colors), at, 0.0)
+        t.kit("trim", building.stair_trim(s, colors), at, 0.0)
+        t.kit("iron", building.stair_iron(s, detail, metal), at, 0.0)
+        t.kit("handrail", building.stair_handrail(s, detail, metal), at, 0.0)
+        if carpet { t.kit("carpet", building.stair_carpet(s, building.Carpet { width: s.width * 0.714 }, next, detail), at, 0.0) }
+        if walls { t.kit("walls", building.stair_walls(s, .None, false, 2.9, colors), at, 0.0) }
+        return true
+    }
+    if id == "stair_rod" {
+        let runner = t.number("runner", 0.4, 1.2, 0.01, 0.75)
+        let detail = t.detail()
+        if t.listed("building.stair_rod({runner}, {detail})") { return true }
+        t.solid("rod", building.stair_rod(runner, detail))
+        return true
+    }
+    if id == "lift" {
+        let floors = t.count("floors", 1, 6, 2)
+        let height = t.number("cabin_height", 0.0, 1.0, 0.005, 0.0)
+        let open = t.number("gate_open", 0.0, 1.0, 0.01, 0.0)
+        let lit = t.toggle("lit", true)
+        let cage = t.toggle("cage", true)
+        t.whole = true
+        if t.listed("building.Lift.of(storeys).load(mut model, building.LiftColors {}, {lit})") { return true }
+        let l = building.Lift.of([building.Stair { lift: true, ..building.Stair.oval(i) } for i in 0..floors])
+        let (low, high) = (l.stops[0], l.stops[l.stops.len() - 1])
+        let pose = building.lift_pose(l, low + (high - low) * height, open)
+        let stop: u64 = if height > 0.5 { floors } else { 0 }
+        let set = (move l).load(mut t.model, building.LiftColors {}, lit)
+        t.name("lift")
+        if cage { set.put_cage(mut t.copies, math.Vec3.ZERO) }
+        set.put_moving(mut t.copies, math.Vec3.ZERO, pose, stop, open * 1.4)
+        t.put_at("mirror", building.lift_glass(), .Mirror, WHITE, pose.cabin, 0.0)
+        let m = building.lift_mirror()
+        t.mirrors.push(stage.MirrorPlane { point: m.point.add(pose.cabin), ..m })
+        if lit { t.lamps.push(stage.Lamp { position: building.lift_lamp().add(pose.cabin), reach: 4.0, color: stage.Color { r: 0.5, g: 0.36, b: 0.2 } }) }
+        return true
+    }
+    if id == "hall" {
+        let width = t.number("width", 2.6, 5.0, 0.05, 3.4)
+        let depth = t.number("depth", 3.0, 9.0, 0.05, 5.4)
+        let height = t.number("height", 3.0, 4.5, 0.05, 3.35)
+        t.whole = true
+        if t.listed("building.stair_hall(building.Hall { * }, building.HallColors {})") { return true }
+        let h = building.Hall { width, depth, height, inner: building.StairDoorway { x: width * 0.5, width: 2.2, height: 2.75 }, outer: building.StairDoorway { x: width * 0.5, width: 1.7, height: 2.7 } }
+        t.kit("hall", building.stair_hall(h, building.HallColors {}), math.Vec3.ZERO, 0.0)
+        for i in 0..2u64 {
+            if h.mirror(i) is .Some(g) {
+                t.put("mirror", building.hall_glass(g), .Mirror, WHITE)
+                t.mirrors.push(g.plane())
+            }
+        }
+        for p in h.lamps() { t.lamps.push(stage.Lamp { position: p, reach: 9.0, color: stage.Color { r: 0.6, g: 0.44, b: 0.25 }, size: 0.085 }) }
+        return true
+    }
+    if id == "passage" {
+        let width = t.number("width", 2.4, 4.5, 0.05, 3.0)
+        let length = t.number("length", 3.0, 14.0, 0.1, 8.0)
+        let height = t.number("height", 3.0, 4.6, 0.05, 3.55)
+        let kerb = t.number("kerb", 0.15, 0.5, 0.01, 0.27)
+        let track = t.number("track", 0.2, 0.7, 0.01, 0.4)
+        let gauge = t.number("gauge", 1.2, 1.9, 0.01, 1.5)
+        t.whole = true
+        if t.listed("building.stair_passage(building.Passage { * }, building.PassageColors {})") { return true }
+        t.kit("passage", building.stair_passage(building.Passage { width, length, height, kerb, track, gauge }, building.PassageColors {}), math.Vec3.ZERO, 0.0)
+        return true
+    }
+    if id == "letter_boxes" {
+        let columns = t.count("columns", 1, 10, 4)
+        let rows = t.count("rows", 1, 6, 3)
+        if t.listed("building.letter_boxes({columns}, {rows})") { return true }
+        t.kit("boxes", building.letter_boxes(columns, rows), math.Vec3.ZERO, 0.0)
+        return true
+    }
+    if id == "hall_floor" {
+        let width = t.number("width", 1.0, 8.0, 0.05, 3.4)
+        let depth = t.number("depth", 1.0, 8.0, 0.05, 4.65)
+        if t.listed("building.hall_floor(building.v2({width}, {depth}))") { return true }
+        t.kit("floor", building.hall_floor(building.v2(width, depth)), v(-width * 0.5, 0.01, -depth * 0.5), 0.0)
+        return true
+    }
+    if id == "wheel_guard" {
+        if t.listed("building.wheel_guard()") { return true }
+        t.solid("guard", building.wheel_guard())
+        return true
+    }
+    if id == "flat_door" || id == "glass_door" {
+        let glass = id == "glass_door"
+        let (width, height) = sized(mut t, (0.8, 2.4, if glass { 1.7 } else { 1.4 }), (1.9, 3.2, if glass { 2.7 } else { 2.5 }))
+        let double = t.toggle("double", true)
+        let wall = t.number("wall", 0.08, 0.6, 0.01, 0.3)
+        let cornice = if glass { false } else { t.toggle("cornice", true) }
+        let solid = if glass { t.number("solid", 0.3, 1.3, 0.01, 0.75) } else { 0.75f32 }
+        let panes = if glass { t.count("panes", 1, 6, 3) } else { 3u64 }
+        let net = if glass { t.toggle("net", false) } else { false }
+        let open = t.number("open", 0.0, 1.6, 0.01, 0.0)
+        if t.listed(if glass { "building.glass_door(building.GlassDoor { width: {width}, height: {height}, double: {double}, wall: {wall}, solid: {solid}, panes: {panes}, net: {net} })" } else { "building.flat_door(building.FlatDoor { width: {width}, height: {height}, double: {double}, wall: {wall}, cornice: {cornice} })" }) { return true }
+        let d = if glass { building.glass_door(building.GlassDoor { width, height, double, wall, solid, panes, net }) } else { building.flat_door(building.FlatDoor { width, height, double, wall, cornice }) }
+        d.place(mut t.model, mut t.copies, math.Vec3.ZERO, math.Quat.IDENTITY, open)
+        t.name("door")
+        return true
+    }
+    if id == "door_leaf" {
+        let (width, height) = sized(mut t, (0.5, 1.2, 0.8), (1.8, 3.0, 2.3))
+        let kind = [building.DoorKind.Single, .SingleGlazed, .Double, .DoubleGlazed, .Entrance, .Service][t.choice("kind", ["Single", "SingleGlazed", "Double", "DoubleGlazed", "Entrance", "Service"], 0)]
+        let thickness = t.number("thickness", 0.025, 0.07, 0.001, 0.041)
+        let stile = t.number("stile", 0.07, 0.18, 0.005, 0.11)
+        let right = t.toggle("right", false)
+        let cover = t.toggle("cover", false)
+        let handle = t.toggle("handle", true)
+        let rich = t.toggle("rich", true)
+        let detail = t.detail()
+        if t.listed("building.door_leaf(building.LeafSizes { * }, {detail})") { return true }
+        let l = building.door_leaf(building.LeafSizes { width, height, kind, thickness, stile, right, cover, handle, rich }, detail)
+        t.solid("wood", l.wood)
+        t.solid("metal", l.metal)
+        if l.glass is .Some(g) { t.put("glass", g, .Glass, WHITE) }
+        return true
+    }
+    make_hearth(mut t, id) || make_room(mut t, id)
+}
+
+fn make_hearth(mut t: Table, id: str) -> bool {
+    if id == "fireplace" {
+        let style = [building.Mantel.Bracket, .Curved, .Fluted][t.choice("style", ["Bracket", "Curved", "Fluted"], 2)]
+        let marble = [building.WHITE_MARBLE, building.DARK_MARBLE][t.choice("marble", ["WHITE_MARBLE", "DARK_MARBLE"], 0)]
+        let curtain = t.number("curtain", 0.0, 1.0, 0.01, 0.4)
+        let detail = t.detail()
+        let slab = t.toggle("slab", true)
+        if t.listed("building.fireplace(building.Fireplace { style: {style}, marble: building{marble}, curtain: {curtain}, detail: {detail} })") { return true }
+        let p = building.Fireplace { style, marble, curtain, detail }
+        t.solid("mantel", building.fireplace(p))
+        if slab { t.solid("slab", building.hearth_slab(p)) }
+        return true
+    }
+    if id == "mirror" {
+        let style = [building.MirrorStyle.Crested, .Rounded, .Pier][t.choice("style", ["Crested", "Rounded", "Pier"], 0)]
+        let (width, height) = sized(mut t, (0.5, 2.0, 1.2), (0.8, 3.0, 1.7))
+        let detail = t.detail()
+        if t.listed("building.mirror_frame(building.Mirror { style: {style}, width: {width}, height: {height}, detail: {detail} })") { return true }
+        let m = building.Mirror { style, width, height, detail }
+        t.solid("frame", building.mirror_frame(m))
+        t.put("glass", building.mirror_glass(m), .Mirror, WHITE)
+        t.mirrors.push(building.mirror_plane(math.Vec3.ZERO, math.Quat.IDENTITY))
+        return true
+    }
+    if id == "mantel_clock" {
+        let hour = t.number("hour", 0.0, 12.0, 0.01, 10.2)
+        let detail = t.detail()
+        if t.listed("building.mantel_clock({hour}, {detail})") { return true }
+        t.solid("clock", building.mantel_clock(hour, detail))
+        return true
+    }
+    if id == "chandelier" {
+        let style = [building.ChandelierStyle.Brass, .Crystal][t.choice("style", ["Brass", "Crystal"], 0)]
+        let arms = t.count("arms", 3, 16, 8)
+        let across = t.number("across", 0.4, 1.6, 0.01, 0.78)
+        let drop = t.number("drop", 0.6, 2.4, 0.01, 1.1)
+        let strength = t.number("strength", 0.0, 2.0, 0.01, 0.3)
+        let detail = t.detail()
+        if t.listed("building.chandelier(building.Chandelier { style: {style}, arms: {arms}, across: {across}, drop: {drop}, strength: {strength}, detail: {detail} })") { return true }
+        t.fitting(building.chandelier(building.Chandelier { style, arms, across, drop, strength, detail }))
+        return true
+    }
+    if id == "wall_light" {
+        let arms = t.count("arms", 1, 5, 2)
+        let reach = t.number("reach", 0.1, 0.4, 0.005, 0.2)
+        let strength = t.number("strength", 0.0, 1.0, 0.01, 0.12)
+        let detail = t.detail()
+        if t.listed("building.wall_light(building.WallLight { arms: {arms}, reach: {reach}, strength: {strength}, detail: {detail} })") { return true }
+        t.fitting(building.wall_light(building.WallLight { arms, reach, strength, detail }))
+        return true
+    }
+    if id == "table_lamp" {
+        let height = t.number("height", 0.25, 0.9, 0.01, 0.5)
+        let shade = t.number("shade", 0.15, 0.6, 0.01, 0.3)
+        let strength = t.number("strength", 0.0, 2.0, 0.01, 0.45)
+        let detail = t.detail()
+        if t.listed("building.table_lamp(building.TableLamp { height: {height}, shade: {shade}, strength: {strength}, detail: {detail} })") { return true }
+        t.fitting(building.table_lamp(building.TableLamp { height, shade, strength, detail }))
+        return true
+    }
+    if id == "lantern" {
+        let drop = t.number("drop", 0.4, 2.0, 0.01, 1.0)
+        let across = t.number("across", 0.15, 0.6, 0.01, 0.27)
+        let strength = t.number("strength", 0.0, 2.0, 0.01, 0.6)
+        let detail = t.detail()
+        if t.listed("building.lantern(building.Lantern { drop: {drop}, across: {across}, strength: {strength}, detail: {detail} })") { return true }
+        t.fitting(building.lantern(building.Lantern { drop, across, strength, detail }))
+        return true
+    }
+    if id == "candlestick" {
+        let height = t.number("height", 0.1, 0.5, 0.005, 0.24)
+        let lit = t.toggle("lit", true)
+        let detail = t.detail()
+        if t.listed("building.candlestick(building.Candlestick { height: {height}, lit: {lit}, detail: {detail} })") { return true }
+        t.fitting(building.candlestick(building.Candlestick { height, lit, detail }))
+        return true
+    }
+    if id == "hall_lantern" || id == "wall_globe" {
+        let on = t.toggle("on", true)
+        if t.listed("building.$id({on})") { return true }
+        let hall = id == "hall_lantern"
+        t.kit("lamp", if hall { building.hall_lantern(on) } else { building.wall_globe(on) }, math.Vec3.ZERO, 0.0)
+        if on { t.lamps.push(stage.Lamp { position: if hall { v(0.0, -0.6, 0.0) } else { building.GLOBE_LIGHT }, reach: 6.0, color: stage.Color { r: 0.5, g: 0.36, b: 0.2 } }) }
+        return true
+    }
+    false
+}
+
+fn make_room(mut t: Table, id: str) -> bool {
+    if id == "woven_rug" {
+        let width = t.number("width", 1.0, 5.0, 0.05, 2.0)
+        let length = t.number("length", 1.0, 7.0, 0.05, 3.0)
+        let design = [building.RugDesign.French, .Persian][t.choice("design", ["French", "Persian"], 1)]
+        let seed = t.seed()
+        let detail = t.detail()
+        if t.listed("building.woven_rug({width}, {length}, {design}, {seed}, {detail})") { return true }
+        t.solid("rug", building.woven_rug(width, length, design, seed, detail))
+        return true
+    }
+    if id == "runner" {
+        let width = t.number("width", 0.4, 1.4, 0.01, 0.7)
+        let length = t.number("length", 1.0, 10.0, 0.05, 3.6)
+        let material = [building.RUNNER_PLAIN, building.RUNNER_SCROLL][t.choice("material", ["RUNNER_PLAIN", "RUNNER_SCROLL"], 1)]
+        let seed = t.seed()
+        let detail = t.detail()
+        if t.listed("building.laid_runner({width}, {length}, building{material}, {seed}, {detail})") { return true }
+        t.solid("runner", building.laid_runner(width, length, material, seed, detail))
+        return true
+    }
+    if id == "doormat" {
+        let width = t.number("width", 0.4, 2.0, 0.01, 1.3)
+        let depth = t.number("depth", 0.3, 1.4, 0.01, 0.85)
+        let seed = t.seed()
+        let detail = t.detail()
+        if t.listed("building.coir_doormat({width}, {depth}, {seed}, {detail})") { return true }
+        t.solid("mat", building.coir_doormat(width, depth, seed, detail))
+        return true
+    }
+    if id == "curtain" {
+        let (width, height) = sized(mut t, (0.2, 2.0, 0.75), (1.0, 4.0, 2.9))
+        let folds = t.count("folds", 2, 16, 7)
+        let depth = t.number("depth", 0.01, 0.15, 0.005, 0.06)
+        let tied = t.toggle("tied", false)
+        let seed = t.seed()
+        let damask = t.choice("cloth", ["Plain", "DAMASK_RED", "DAMASK_GREEN", "DAMASK_GOLD"], 1)
+        let detail = t.detail()
+        if t.listed("building.curtain(building.Curtain { width: {width}, height: {height}, folds: {folds}, depth: {depth}, tied: {tied}, seed: {seed} }, {detail})") { return true }
+        let mesh = building.curtain(building.Curtain { width, height, folds, depth, tied, seed }, detail)
+        let tint = [WHITE, building.DAMASK_RED, building.DAMASK_GREEN, building.DAMASK_GOLD][damask]
+        t.put("curtain", if damask == 0 { move mesh } else { building.dressed(move mesh, building.DAMASK) }, .Solid, tint)
+        return true
+    }
+    if id == "curtain_pole" {
+        let length = t.number("length", 0.6, 4.0, 0.05, 1.8)
+        let rings = t.count("rings", 0, 24, 10)
+        if t.listed("building.curtain_pole({length}, {rings})") { return true }
+        t.solid("pole", building.curtain_pole(length, rings))
+        return true
+    }
+    if id == "ceiling_rose" {
+        let radius = t.number("radius", 0.15, 1.0, 0.01, 0.45)
+        let detail = t.detail()
+        if t.listed("building.ceiling_rose({radius}, {detail})") { return true }
+        t.solid("rose", building.ceiling_rose(radius, detail))
+        return true
+    }
+    if id == "radiator" {
+        let sections = t.count("sections", 2, 40, 14)
+        let height = t.number("height", 0.4, 1.4, 0.01, 0.95)
+        let depth = t.number("depth", 0.17, 0.4, 0.005, 0.21)
+        let pitch = t.number("pitch", 0.05, 0.1, 0.001, 0.063)
+        let detail = t.detail()
+        if t.listed("building.Radiator { * }") { return true }
+        let r = building.Radiator { sections, height, depth, pitch }
+        let feet = t.model.add(r.section(true, detail), .Solid)
+        let plain = t.model.add(r.section(false, detail), .Solid)
+        t.name("section")
+        for i in 0..sections {
+            let x = (i.to_f32() - (sections - 1).to_f32() * 0.5) * pitch
+            t.copies.push(stage.Placement { part: if i == 0 || i + 1 == sections { feet } else { plain }, position: v(x, 0.0, 0.0), seed: i.to_u32() })
+        }
+        t.solid("fittings", r.fittings())
+        return true
+    }
+    if id == "shutter_leaf" {
+        let (width, height) = sized(mut t, (0.1, 0.6, 0.25), (0.5, 2.6, 1.2))
+        let detail = t.detail()
+        if t.listed("building.shutter_leaf({width}, {height}, {detail})") { return true }
+        t.solid("leaf", building.shutter_leaf(width, height, detail))
+        return true
+    }
+    if id == "flat" {
+        let kind = t.choice("plan", ["plan_rich", "plan_small"], 1)
+        let open = t.number("doors_open", 0.0, 1.6, 0.01, 0.6)
+        let ceilings = t.toggle("ceilings", false)
+        let shell = t.toggle("shell", true)
+        let seed = t.seed()
+        let detail = t.choice("detail", ["Near", "Far"], 1)
+        t.whole = true
+        if t.listed("building.build_flat(mut model, building.{plan}(), {detail}, {seed})") { return true }
+        let p = if kind == 0 { building.plan_rich() } else { building.plan_small() }
+        let flat = building.build_flat(mut t.model, p, if detail == 0 { .Near } else { .Far }, seed)
+        t.name("flat")
+        for r in flat.rooms {
+            for c in r.copies { t.copies.push(c) }
+            if shell { for c in r.shell { t.copies.push(c) } }
+            if ceilings { for c in r.above { t.copies.push(c) } }
+        }
+        for case in flat.cases { for c in case { t.copies.push(c) } }
+        for l in flat.leaves { l.place(p, open, mut t.copies) }
+        return true
+    }
+    if id == "house" {
+        let seed = t.count("seed", 0, 99, 23).to_u32()
+        let gate = t.number("gate_open", 0.0, 1.6, 0.01, 0.0)
+        let yard = t.toggle("yard", true)
+        let far = t.choice("detail", ["Near", "Far"], 0)
+        t.whole = true
+        if t.listed("building.build_house(mut model, building.carriage_house({seed}), 2)") { return true }
+        let w = building.build_house(mut t.model, building.carriage_house(seed), 2)
+        t.name("house")
+        for c in if far == 0 { w.front.clone() } else { w.front_far.clone() } { t.copies.push(c) }
+        if yard { for c in w.yard { t.copies.push(c) } }
+        for c in w.core { t.copies.push(c) }
+        for c in w.day { t.copies.push(c) }
+        for c in w.shops { t.copies.push(c) }
+        w.swing(w.gate, [gate, gate], mut t.copies)
+        for c in w.iron.seen(v(7.0, 9.0, if far == 0 { 20.0 } else { 80.0 })) { t.copies.push(c) }
+        return true
+    }
+    false
+}

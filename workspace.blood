@@ -1,5 +1,5 @@
 /// Every package in the repo. A new demo folder joins by itself, so adding one never edits this file.
 Workspace {
     toolchain: "0.0.28"
-    members: ["tools/light", "engine/car_signs", "engine/stage", "engine/building", "engine/people", "engine/physics", "engine/street", "engine/vehicles", "engine/assets/car", "demos/*", "bench/demos/lab"]
+    members: ["tools/light", "engine/car_signs", "engine/stage", "engine/building", "engine/people", "engine/physics", "engine/street", "engine/vehicles", "engine/assets/car", "demos/*", "bench/demos/lab", "bench/models/lab"]
 }

@@ -1,0 +1,171 @@
+namespace models_lab
+
+// The page runs this lab twice. One, in the background, makes models: it is told what to make and asked for the result.
+// The other shows them: it is told which parts there are and where the camera stands, and never makes anything.
+
+const TELL_CAMERA: u32 = 100
+const TELL_LOOK: u32 = 101
+const TELL_MAKE: u32 = 102
+const TELL_SHOW: u32 = 103
+
+const ASK_CATALOGUE: u32 = 1
+const ASK_MODEL: u32 = 2
+const ASK_TABLE: u32 = 3
+const ASK_NAMES: u32 = 4
+
+/// Light and what stands around the model.
+@derive(Copy)
+struct Look {
+    mood: stage.Mood
+    floor: bool
+    floor_at: f32
+    /// Where the mannequin stands, for scale.
+    person: Option<math.Vec3>
+    lamps: f32
+}
+
+pub struct Demo {
+    pub ticks: u64
+    motion: people.Motion
+    place: people.Place
+    camera: stage.Camera
+    look: Look
+    /// The last model that was made.
+    table: Table
+    /// What is shown: only the parts and their places, the corners are with the renderer.
+    shown: stage.Model
+    copies: Vec<stage.Placement>
+    lamps: Vec<stage.Lamp>
+    mirrors: Vec<stage.MirrorPlane>
+}
+
+fn open_floor() -> people.Ground { people.Ground { blocks: [] } }
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let d = Demo {
+        ticks: 0,
+        motion: people.Motion.load(start.motion),
+        place: people.Place.new(open_floor()),
+        camera: stage.Camera { eye: v(2.0, 1.6, 4.0), target: v(0.0, 0.8, 0.0) },
+        look: Look { mood: stage.Mood.studio(), floor: true, floor_at: 0.0, person: .None, lamps: 1.0 },
+        table: Table.new(true, [], []),
+        shown: stage.Model.new(),
+        copies: [],
+        lamps: [],
+        mirrors: [],
+    }
+    d.place.add_walker(math.Vec3.ZERO, 0.0)
+    d.place.walkers[0].animate(d.motion, d.place.ground)
+    d
+}
+
+/// Nothing moves but the mannequin, who breathes.
+pub fn Demo.tick(mut d: Demo, _input: stage.Input) {
+    d.ticks += 1
+    if d.look.person is .Some(_) { d.place.tick(d.motion, [people.Wish {}]) }
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    f.camera = d.camera
+    f.mood = d.look.mood
+    let up = v(0.0, d.look.floor_at, 0.0)
+    if d.look.floor {
+        f.add(stage.Shape.box(up.add(v(0.0, -0.502, 0.0)), v(400.0, 1.0, 400.0), 0.0, stage.Color.hex(0x4a4b50)).with(stage.GRID | stage.NO_SHADOW))
+    }
+    if d.look.person is .Some(at) {
+        if d.motion.ready() {
+            let p = d.place.walkers[0].gait.body.person(d.motion, stage.Color.hex(0xd9dad8), stage.Color.hex(0x2d2f36))
+            for i in 0..p.bones.len() { p.bones[i].move_by = p.bones[i].move_by.add(at) }
+            f.add_person(move p)
+        }
+    }
+    if d.look.lamps > 0.0 {
+        for l in d.lamps {
+            let c = l.color
+            f.lamps.push(stage.Lamp { color: stage.Color { r: c.r * d.look.lamps, g: c.g * d.look.lamps, b: c.b * d.look.lamps }, on_shapes: true, ..l })
+        }
+    }
+    // The two mirrors that face the camera most win.
+    for m in d.mirrors {
+        let to = d.camera.eye.sub(m.point)
+        f.reflect(m, m.normal.dot(to) / std.f32.max(to.length_sq(), 0.01))
+    }
+    if !d.copies.is_empty() { f.place(d.shown, d.copies) }
+}
+
+/// The meshes that placements refer to. The page puts them there itself, so none are given at the start.
+pub fn lab_model() -> stage.Model { stage.Model.new() }
+
+pub fn Demo.lab_tell(mut d: Demo, kind: u32, bytes: [u8]) {
+    let w = Words.new(bytes)
+    if kind == TELL_CAMERA {
+        let eye = w.place()
+        let target = w.place()
+        let fov = w.number()
+        d.camera = stage.Camera { eye, target, fov, near: std.f32.max(w.number(), 0.001) }
+    } else if kind == TELL_LOOK {
+        let sun = w.place()
+        let sun_strength = w.number()
+        let sky_strength = w.number()
+        let exposure = w.number()
+        let fog = w.number()
+        let shadow_area = w.number()
+        let open_sky = w.number() > 0.5
+        let mood = stage.Mood { sun, sun_strength, sky_strength, exposure, fog, shadow_area, far_shadow_area: std.f32.clamp(shadow_area * 3.0, 20.0, 170.0), open_sky, ..stage.Mood.studio() }
+        let floor = w.number() > 0.5
+        let floor_at = w.number()
+        let lamps = w.number()
+        let person = w.number() > 0.5
+        d.look = Look { mood, floor, floor_at, lamps, person: if person { .Some(w.place()) } else { .None } }
+    } else if kind == TELL_MAKE {
+        let id = w.text()
+        let values: Vec<f32> = [w.number() for _ in 0..w.whole()]
+        let words: Vec<str> = [w.text() for _ in 0..w.whole()]
+        let t = Table.new(false, move values, move words)
+        if make(mut t, id) { d.table = move t }
+    } else if kind == TELL_SHOW {
+        d.show(mut w)
+    }
+}
+
+fn Demo.show(mut d: Demo, mut w: Words) {
+    let (parts, copies, lamps, mirrors) = (w.whole(), w.whole(), w.whole(), w.whole())
+    d.shown = stage.Model.new()
+    d.copies.clear()
+    d.lamps.clear()
+    d.mirrors.clear()
+    for _ in 0..parts {
+        let first_index = w.whole()
+        let index_count = w.whole()
+        let layer: stage.Layer = match w.whole() { 1 => .Glass, 2 => .Mirror, _ => .Solid }
+        let center = w.place()
+        let radius = w.number()
+        d.shown.parts.push(stage.ModelPart { first_index, index_count, layer, center, radius, half: w.place() })
+    }
+    for _ in 0..copies {
+        let part = stage.PartId { index: w.whole() }
+        let position = w.place()
+        let q = [w.number(), w.number(), w.number(), w.number()]
+        let tint = stage.Color { r: w.number(), g: w.number(), b: w.number() }
+        d.copies.push(stage.Placement { part, position, rotation: math.Quat { x: q[0], y: q[1], z: q[2], w: q[3] }, tint, seed: w.whole() })
+    }
+    for _ in 0..lamps {
+        let position = w.place()
+        let reach = w.number()
+        let color = stage.Color { r: w.number(), g: w.number(), b: w.number() }
+        d.lamps.push(stage.Lamp { position, reach, color, size: w.number() })
+    }
+    for _ in 0..mirrors {
+        let point = w.place()
+        d.mirrors.push(stage.MirrorPlane { point, normal: w.place() })
+    }
+}
+
+pub fn Demo.lab_ask(d: Demo, what: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if what == ASK_CATALOGUE { out.push_str(catalogue()) }
+    if what == ASK_MODEL { return d.table.model.encode() }
+    if what == ASK_TABLE { return d.table.encode() }
+    if what == ASK_NAMES { out.push_str(std.json.encode(Made { names: d.table.names.clone(), code: d.table.code.clone() })) }
+    out
+}
