@@ -1,0 +1,29 @@
+namespace stage
+
+/// Bones in `engine/assets/people.body`. `graph.json` holds the same number.
+pub const PERSON_BONES: u64 = 52
+
+/// Where a bone has carried the skin attached to it: turn first, then move.
+@derive(Copy)
+pub struct Bone {
+    pub turn: math.Quat
+    pub move_by: math.Vec3
+}
+
+/// One mannequin. `engine/people` works out the bones; the renderer only bends the skin.
+pub struct Person {
+    pub body: Color
+    pub joints: Color
+    pub bones: Vec<Bone>
+}
+
+/// Three rows of a matrix per bone, which is what the shader multiplies by.
+priv fn push_bones(mut out: std.bytes.Bytes, p: Person) {
+    for i in 0..PERSON_BONES {
+        let b = p.bones[i]
+        let m = b.turn.to_mat3()
+        push4(mut out, m.x_axis.x, m.y_axis.x, m.z_axis.x, b.move_by.x)
+        push4(mut out, m.x_axis.y, m.y_axis.y, m.z_axis.y, b.move_by.y)
+        push4(mut out, m.x_axis.z, m.y_axis.z, m.z_axis.z, b.move_by.z)
+    }
+}

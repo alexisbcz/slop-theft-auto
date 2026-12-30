@@ -1,0 +1,4 @@
+#!/bin/sh
+# Every task in this repo goes through here. Run ./stage for the list.
+here=$(cd "$(dirname "$0")" && pwd)
+PATH="$HOME/.blood/bin:$PATH" exec deno run --quiet --allow-all --no-config --no-lock "$here/tools/stage/main.ts" "$@"

@@ -1,0 +1,150 @@
+namespace stage
+
+/// One corner of a triangle in a [[Model]].
+@derive(Copy)
+pub struct ModelVertex {
+    pub position: math.Vec3
+    pub normal: math.Vec3
+    /// Metres along the surface, so that grain and weave keep their real size.
+    pub uv: math.Vec2
+    /// Row of the material table in `materials.wgsl`.
+    pub material: u32
+    /// 0..1: how open the surface is to the sky. 1 unless a maker knows better.
+    pub open: f32
+    /// Anything that should look like one piece (a stone, a plank) shares one number.
+    pub piece: u32
+}
+
+/// Triangles that are drawn together. Counter-clockwise faces the viewer.
+pub struct Mesh {
+    pub vertices: Vec<ModelVertex>
+    pub indices: Vec<u32>
+}
+
+pub fn Mesh.new() -> Mesh { Mesh { vertices: [], indices: [] } }
+
+pub fn Mesh.triangles(m: Mesh) -> u64 { m.indices.len() / 3 }
+
+/// How a mesh reacts to light passing through it, which decides when it is drawn.
+@derive(Copy, Eq)
+pub enum Layer { Solid, Glass, Mirror }
+
+/// Where a mesh sits in the shared buffers, and the ball that holds it.
+@derive(Copy)
+pub struct ModelPart {
+    pub first_index: u32
+    pub index_count: u32
+    pub layer: Layer
+    pub center: math.Vec3
+    pub radius: f32
+    /// Half the size of the box around it.
+    pub half: math.Vec3
+}
+
+/// Every mesh a demo can place. It is sent to the host once, when the demo starts.
+pub struct Model {
+    pub parts: Vec<ModelPart>
+    vertices: std.bytes.Bytes
+    indices: std.bytes.Bytes
+    vertex_count: u32
+    index_count: u32
+}
+
+/// Names a mesh inside its [[Model]].
+@derive(Copy, Eq)
+pub struct PartId { pub index: u32 }
+
+/// One copy of a part in the world.
+@derive(Copy)
+pub struct Placement {
+    pub part: PartId
+    pub position: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// Multiplies the material's colour.
+    pub tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+    /// Changes wear and grain from one copy to the next.
+    pub seed: u32 = 0
+}
+
+pub const MODEL_VERTEX_BYTES: u64 = 32
+/// `MODL` in ASCII.
+pub const MODEL_MAGIC: u32 = 0x4c44_4f4d
+
+pub fn Model.new() -> Model {
+    Model { parts: [], vertices: std.bytes.Bytes.new(), indices: std.bytes.Bytes.new(), vertex_count: 0, index_count: 0 }
+}
+
+pub fn Model.add(mut m: Model, mesh: Mesh, layer: Layer) -> PartId {
+    let (center, radius) = mesh.ball()
+    let half = math.Vec3.ZERO
+    for v in mesh.vertices { half = half.max(v.position.sub(center).abs()) }
+    let first_index = m.index_count
+    for v in mesh.vertices {
+        push3(mut m.vertices, v.position)
+        m.vertices.push_u32_le(pack_direction(v.normal))
+        push_f32(mut m.vertices, v.uv.x)
+        push_f32(mut m.vertices, v.uv.y)
+        let open = (std.f32.clamp(v.open, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+        m.vertices.push_u32_le((v.material & 255) | (open << 8))
+        m.vertices.push_u32_le(v.piece)
+    }
+    for i in mesh.indices { m.indices.push_u32_le(m.vertex_count + i) }
+    m.vertex_count += mesh.vertices.len().to_u32()
+    m.index_count += mesh.indices.len().to_u32()
+    m.parts.push(ModelPart { first_index, index_count: mesh.indices.len().to_u32(), layer, center, radius, half })
+    PartId { index: m.parts.len().to_u32() - 1 }
+}
+
+/// Magic, vertex count, index count, one unused word, vertices, indices.
+pub fn Model.encode(m: Model) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(16 + m.vertices.len() + m.indices.len())
+    out.push_u32_le(MODEL_MAGIC)
+    out.push_u32_le(m.vertex_count)
+    out.push_u32_le(m.index_count)
+    out.push_u32_le(0)
+    out.push_bytes(m.vertices.view_of())
+    out.push_bytes(m.indices.view_of())
+    out
+}
+
+/// A ball around the middle of the bounding box. Not the smallest one, but close.
+pub fn Mesh.ball(m: Mesh) -> (math.Vec3, f32) {
+    if m.vertices.is_empty() { return (math.Vec3.ZERO, 0.0) }
+    let low = m.vertices[0].position
+    let high = low
+    for v in m.vertices {
+        low = low.min(v.position)
+        high = high.max(v.position)
+    }
+    let center = low.lerp(high, 0.5)
+    let far: f32 = 0.0
+    for v in m.vertices { far = std.f32.max(far, center.distance_sq(v.position)) }
+    (center, std.f32.sqrt(far))
+}
+
+/// A direction folded onto a square, 16 bits a side.
+pub fn pack_direction(n: math.Vec3) -> u32 {
+    let sum = n.x.abs() + n.y.abs() + n.z.abs()
+    if sum <= 0.0 { return 0 }
+    let x = n.x / sum
+    let y = n.y / sum
+    if n.z < 0.0 {
+        let fold = (1.0 - y.abs()) * sign(x)
+        y = (1.0 - x.abs()) * sign(y)
+        x = fold
+    }
+    snorm16(x) | (snorm16(y) << 16)
+}
+
+priv fn sign(x: f32) -> f32 { if x < 0.0 { -1.0 } else { 1.0 } }
+
+priv fn snorm16(x: f32) -> u32 {
+    let scaled = std.f32.round(std.f32.clamp(x, -1.0, 1.0) * 32767.0).to_i32()
+    (scaled & 65535).to_u32()
+}
+
+priv fn push3(mut out: std.bytes.Bytes, v: math.Vec3) {
+    push_f32(mut out, v.x)
+    push_f32(mut out, v.y)
+    push_f32(mut out, v.z)
+}

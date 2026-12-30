@@ -1,0 +1,103 @@
+// Turns sources into what the hosts load: Metal and WGSL shaders, the Mac host, and demo libraries.
+import { dirname, join } from "node:path/posix";
+import { buildMaterials } from "../assets/materials.ts";
+import { buildLight } from "./light.ts";
+import * as paths from "./paths.ts";
+import { modified, Problem, run } from "./shell.ts";
+
+export interface Graph {
+  bindings: Record<string, number>;
+  passes: { draws: { shader: string }[] }[];
+}
+
+export const readGraph = async (): Promise<Graph> => JSON.parse(await Deno.readTextFile(paths.graphFile));
+
+/** Files a shader needs in front of it, besides common.wgsl. */
+const PARTS: Record<string, string[]> = {
+  scene: ["light", "noise", "sky"],
+  light_mix: ["light", "noise", "sky"],
+  light_meter: ["baked"],
+  model: ["light", "noise", "sky", "baked", "shine", "materials", "street_materials"],
+  mirror: ["light", "noise", "sky", "baked", "shine"],
+  people: ["light", "noise", "sky", "baked", "shine"],
+  signs: ["font"],
+  overlay: ["font"],
+};
+
+/** Each shader with its shared parts in front: what WebGPU compiles. */
+export async function webShaders(): Promise<Record<string, string>> {
+  const graph = await readGraph();
+  const names = new Set(graph.passes.flatMap((p) => p.draws.map((d) => d.shader)));
+  const read = (name: string) => Deno.readTextFile(join(paths.shaderSource, `${name}.wgsl`));
+  const whole = async (name: string) => (await Promise.all(["common", ...PARTS[name] ?? [], name].map(read))).join("\n");
+  return Object.fromEntries(await Promise.all([...names].map(async (n) => [n, await whole(n)])));
+}
+
+/** naga leaves resource slots blank. Fill each one with its binding number from graph.json. */
+export function fillSlots(name: string, metal: string, bindings: Record<string, number>): string {
+  return metal.replace(/^(.*?)(\w+) \[\[user\(fake0\)\]\]/gm, (_, type: string, resource: string) => {
+    if (resource === "_buffer_sizes") return `${type}${resource} [[buffer(30)]]`;
+    const slot = bindings[resource];
+    if (slot === undefined) throw new Problem(`${name}.wgsl uses ${resource}, which graph.json does not list`);
+    const kind = /texture|depth/.test(type) ? "texture" : /sampler/.test(type) ? "sampler" : "buffer";
+    return `${type}${resource} [[${kind}(${slot})]]`;
+  });
+}
+
+export async function buildShaders() {
+  const graph = await readGraph();
+  await Deno.mkdir(paths.shaderOut, { recursive: true });
+  await Promise.all(
+    Object.entries(await webShaders()).map(async ([name, source]) => {
+      const wgsl = join(paths.shaderOut, `${name}.wgsl`);
+      const metal = join(paths.shaderOut, `${name}.metal`);
+      const draft = join(paths.shaderOut, `${name}.draft.metal`);
+      await Deno.writeTextFile(wgsl, source);
+      await run("naga", ["--metal-version", "3.1", wgsl, draft]);
+      await Deno.writeTextFile(metal, fillSlots(name, await Deno.readTextFile(draft), graph.bindings));
+      await Deno.remove(draft);
+    }),
+  );
+  // An open window reloads when this file changes, so it must come last.
+  await Deno.writeTextFile(join(paths.shaderOut, "stamp"), String(Date.now()));
+}
+
+export async function buildHost() {
+  const folder = join(paths.root, "engine/host_mac");
+  const files = [...Deno.readDirSync(folder)].map((f) => join(folder, f.name));
+  const newest = Math.max(...await Promise.all(files.map(modified)));
+  if (await modified(paths.hostFile) > newest) return;
+  await Deno.mkdir(paths.out, { recursive: true });
+  const frameworks = ["AppKit", "Metal", "MetalFX", "QuartzCore", "GameController", "Carbon"].flatMap((f) => ["-framework", f]);
+  await run("clang", [
+    "-std=c17", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+    "-mmacosx-version-min=15.0", ...files.filter((f) => f.endsWith(".m")), ...frameworks, "-o", paths.hostFile,
+  ]);
+}
+
+async function buildDemoFor(name: string, output: string, target: string[]) {
+  await Deno.mkdir(dirname(output), { recursive: true });
+  // Built beside the final file and then renamed, so a watching host never loads half a library.
+  const draft = output.replace(/(\.\w+)$/, ".draft$1");
+  await run("blood", ["build", `${name}.root`, "--emit", "cdylib", ...target, "-o", draft], paths.root);
+  await Deno.rename(draft, output);
+}
+
+export function buildMac(name: string) {
+  return buildDemoFor(name, paths.libraryFile(name), []);
+}
+
+export function buildWeb(name: string) {
+  return buildDemoFor(name, paths.wasmFile(name), ["--target", "wasm32-unknown-unknown"]);
+}
+
+export type Target = "mac" | "web";
+
+export async function build(names: string[], targets: Target[]) {
+  await Promise.all([buildShaders(), buildMaterials(), targets.includes("mac") ? buildHost() : undefined]);
+  for (const name of names) {
+    if (targets.includes("mac")) await buildMac(name);
+    if (targets.includes("web")) await buildWeb(name);
+    await buildLight(name, targets[0]);
+  }
+}

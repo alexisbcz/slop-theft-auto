@@ -1,0 +1,72 @@
+namespace stage
+
+/// Quads per rounded corner. Each cube face is two corners wide, with one flat strip between them.
+const CORNER: u64 = 6
+const SIDE: u64 = 14
+const FACE_VERTICES: u64 = 196
+const FACE_QUADS: u64 = 169
+
+pub const SHAPE_VERTICES: u64 = 1176
+pub const SHAPE_INDICES: u64 = 6084
+
+/// The unit rounded box, as bytes: vertex count, index count, vertices, then `u32` indices.
+///
+/// A vertex holds its normal and the signs of the corner it belongs to. The shader places it at
+/// `normal * radius + corner * half`, so one mesh stretches to any size and keeps round edges round.
+pub fn shape_mesh() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(SHAPE_VERTICES.to_u32())
+    out.push_u32_le(SHAPE_INDICES.to_u32())
+    for face in 0..6u64 {
+        for row in 0..SIDE {
+            for col in 0..SIDE {
+                let (u, su) = face_step(col)
+                let (v, sv) = face_step(row)
+                push_vec4(mut out, on_face(face, u, v, 1.0).normalize_or_zero())
+                push_vec4(mut out, on_face(face, su, sv, 1.0))
+            }
+        }
+    }
+    for face in 0..6u64 {
+        let base = face * FACE_VERTICES
+        for q in 0..FACE_QUADS {
+            let a = base + (q / (SIDE - 1)) * SIDE + q % (SIDE - 1)
+            for i in [a, a + 1, a + SIDE + 1, a, a + SIDE + 1, a + SIDE] {
+                out.push_u32_le(i.to_u32())
+            }
+        }
+    }
+    out
+}
+
+/// Position across a face in -1..1 and which corner it belongs to. The middle appears twice, once
+/// per corner, and the strip between the two copies is the flat part of the box.
+priv fn face_step(i: u64) -> (f32, f32) {
+    let quarter: f32 = 0.7853982
+    if i <= CORNER {
+        let t = (CORNER - i).to_f32() / CORNER.to_f32()
+        (-std.f32.tan(t * quarter), -1.0)
+    } else {
+        let t = (i - CORNER - 1).to_f32() / CORNER.to_f32()
+        (std.f32.tan(t * quarter), 1.0)
+    }
+}
+
+/// Axes are chosen so that `u` cross `v` points out of the face, which keeps triangles facing out.
+priv fn on_face(face: u64, u: f32, v: f32, w: f32) -> math.Vec3 {
+    match face {
+        0 => math.Vec3.new(w, u, v)
+        1 => math.Vec3.new(-w, v, u)
+        2 => math.Vec3.new(v, w, u)
+        3 => math.Vec3.new(u, -w, v)
+        4 => math.Vec3.new(u, v, w)
+        _ => math.Vec3.new(v, u, -w)
+    }
+}
+
+priv fn push_vec4(mut out: std.bytes.Bytes, v: math.Vec3) {
+    out.push_u32_le(v.x.to_bits())
+    out.push_u32_le(v.y.to_bits())
+    out.push_u32_le(v.z.to_bits())
+    out.push_u32_le(0)
+}

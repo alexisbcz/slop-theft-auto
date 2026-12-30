@@ -1,0 +1,196 @@
+{
+  "about": "The whole renderer, as data. Both hosts read this file, so a new pass is added here and in shaders/, not in the hosts.",
+  "packet": { "version": 5, "header": 128, "globals": 656, "placement": 48, "draw": 16, "lamp": 48, "shape": 64, "glyph": 48, "person": 32, "bone": 48, "bones": 52, "sign": 64},
+  "bindings": {
+    "globals": 0, "shapes": 1, "vertices": 2, "glyphs": 3,
+    "shadow_map": 4, "shadow_sampler": 5, "normal_map": 6, "depth_map": 7,
+    "ao_raw_map": 8, "ao_map": 9, "font_map": 10, "linear_sampler": 11,
+    "people": 12, "bones": 13, "skin": 14, "signs": 24,
+    "image": 16, "placements": 17, "model": 18, "lamps": 19,
+    "far_shadow_map": 20, "mirror_map": 21, "surface_color": 22, "surface_detail": 23,
+    "repeat_sampler": 15,
+    "light_info": 25, "light_parts": 26, "light_map": 27, "light_sight": 28, "meter_map": 29, "bloom_a": 30, "bloom_b": 31, "second_mirror_map": 33
+  },
+  "samplers": {
+    "shadow_sampler": { "filter": "linear", "compare": "less-equal" },
+    "linear_sampler": { "filter": "linear" },
+    "repeat_sampler": { "filter": "linear", "address": "repeat", "mip": "linear" }
+  },
+  "font": { "name": "font_map", "width": 768, "height": 384, "format": "r8unorm" },
+  "materials": { "color": "surface_color", "detail": "surface_detail", "about": "Built by ./stage from tools/assets/materials.json: header, then every mip of every layer." },
+  "light": { "info": "light_info", "info_bytes": 6432, "parts": "light_parts", "sight": "light_sight", "about": "Built by ./stage with tools/light for demos that offer stage_light. Without it these are empty." },
+  "textures": {
+    "light_map": { "size": "light", "format": "rgba16float" },
+    "meter_map": { "size": [1, 1], "format": "rgba16float" },
+    "shadow_map": { "size": [2048, 2048], "format": "depth32float" },
+    "far_shadow_map": { "size": [2048, 2048], "format": "depth32float" },
+    "mirror_ms": { "size": "render", "format": "rgba16float", "samples": 4},
+    "mirror_depth": { "size": "render", "format": "depth32float", "samples": 4},
+    "mirror_map": { "size": "render", "format": "rgba16float" },
+    "second_mirror_map": { "size": "render", "format": "rgba16float" },
+    "normal_map": { "size": "render", "format": "rgba16float" },
+    "depth_map": { "size": "render", "format": "depth32float" },
+    "ao_raw_map": { "size": "render", "format": "r8unorm" },
+    "ao_map": { "size": "render", "format": "r8unorm" },
+    "scene_ms": { "size": "render", "format": "rgba8unorm", "samples": 4},
+    "scene_depth": { "size": "render", "format": "depth32float", "samples": 4},
+    "image": { "size": "render", "format": "rgba8unorm" },
+    "bloom_a": { "size": [480, 270], "format": "rgba16float" },
+    "bloom_b": { "size": [480, 270], "format": "rgba16float" }
+  },
+  "passes": [
+    {
+      "name": "light_mix",
+      "about": "Adds up the light that was worked out beforehand, with the sun, sky and lamps of this moment.",
+      "when": "lit",
+      "color": { "texture": "light_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "light_mix", "vertex": "vs_mix", "fragment": "fs_mix", "bind": ["globals", "light_info", "light_parts"] }
+      ]
+    },
+    {
+      "name": "light_meter",
+      "about": "One texel: how bright it is where the camera stands.",
+      "when": "lit",
+      "color": { "texture": "meter_map", "clear": [0, 0, 0, 0] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "light_meter", "vertex": "vs_meter", "fragment": "fs_meter", "bind": ["globals", "lamps", "light_info", "light_map", "light_sight", "linear_sampler"] }
+      ]
+    },
+    {
+      "name": "shadow",
+      "depth": { "texture": "shadow_map", "clear": 1},
+      "draws": [
+        { "draw": "shapes", "shader": "shadow", "vertex": "vs_shadow", "cull": "back", "depth": "less", "bind": ["globals", "shapes", "vertices"] },
+        { "draw": "people", "shader": "shadow", "vertex": "vs_shadow_person", "cull": "back", "depth": "less", "bind": ["globals", "people", "bones", "skin"] },
+        { "draw": "solid_sun", "shader": "model_depth", "vertex": "vs_model_shadow", "cull": "none", "depth": "less", "bind": ["globals", "placements", "model"] }
+      ]
+    },
+    {
+      "name": "far_shadow",
+      "about": "The sun's depth again, over a whole building.",
+      "when": "solid",
+      "depth": { "texture": "far_shadow_map", "clear": 1},
+      "draws": [
+        { "draw": "solid_far", "shader": "model_depth", "vertex": "vs_model_far_shadow", "cull": "none", "depth": "less", "bind": ["globals", "placements", "model"] }
+      ]
+    },
+    {
+      "name": "prepass",
+      "color": { "texture": "normal_map", "clear": [0, 0, 0, 0] },
+      "depth": { "texture": "depth_map", "clear": 0},
+      "draws": [
+        { "draw": "shapes", "shader": "prepass", "vertex": "vs_prepass", "fragment": "fs_prepass", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices"] },
+        { "draw": "people", "shader": "prepass", "vertex": "vs_prepass_person", "fragment": "fs_prepass", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin"] },
+        { "draw": "solid", "shader": "model_depth", "vertex": "vs_model_prepass", "fragment": "fs_model_prepass", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model"] }
+      ]
+    },
+    {
+      "name": "ao",
+      "color": { "texture": "ao_raw_map", "clear": [1, 1, 1, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "ao", "vertex": "vs_ao", "fragment": "fs_ao", "bind": ["globals", "normal_map", "depth_map"] }
+      ]
+    },
+    {
+      "name": "ao_blur",
+      "color": { "texture": "ao_map", "clear": [1, 1, 1, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "ao", "vertex": "vs_ao", "fragment": "fs_ao_blur", "bind": ["globals", "depth_map", "ao_raw_map"] }
+      ]
+    },
+    {
+      "name": "mirror",
+      "about": "What the first flat mirror sees, in linear light. It is drawn mirror-wise, so back and front change places.",
+      "mirror": 0,
+      "color": { "texture": "mirror_ms", "clear": [0, 0, 0, 1], "resolve": "mirror_map" },
+      "depth": { "texture": "mirror_depth", "clear": 0},
+      "draws": [
+        { "draw": "fullscreen", "shader": "model", "vertex": "vs_mirror_sky", "fragment": "fs_sky_in_first", "depth": "always", "bind": ["globals", "meter_map"] },
+        { "draw": "solid_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_depth_in_first", "cull": "front", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
+        { "draw": "solid_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_model_in_first", "cull": "front", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person_in_first", "fragment": "fs_person_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "mirrors_in_first", "shader": "mirror", "vertex": "vs_mirror_in_first", "fragment": "fs_mirror_in_first", "cull": "front", "depth": "greater", "bind": ["globals", "placements", "model", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "glass_in_first", "shader": "model", "vertex": "vs_model_in_first", "fragment": "fs_glass_in_first", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] }
+      ]
+    },
+    {
+      "name": "second_mirror",
+      "about": "What the second flat mirror sees, in linear light. It is drawn mirror-wise, so back and front change places.",
+      "mirror": 1,
+      "color": { "texture": "mirror_ms", "clear": [0, 0, 0, 1], "resolve": "second_mirror_map" },
+      "depth": { "texture": "mirror_depth", "clear": 0},
+      "draws": [
+        { "draw": "fullscreen", "shader": "model", "vertex": "vs_mirror_sky", "fragment": "fs_sky_in_second", "depth": "always", "bind": ["globals", "meter_map"] },
+        { "draw": "solid_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_depth_in_second", "cull": "front", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
+        { "draw": "solid_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_model_in_second", "cull": "front", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person_in_second", "fragment": "fs_person_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "mirrors_in_second", "shader": "mirror", "vertex": "vs_mirror_in_second", "fragment": "fs_mirror_in_second", "cull": "front", "depth": "greater", "bind": ["globals", "placements", "model", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "glass_in_second", "shader": "model", "vertex": "vs_model_in_second", "fragment": "fs_glass_in_second", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] }
+      ]
+    },
+    {
+      "name": "scene",
+      "color": { "texture": "scene_ms", "clear": [0, 0, 0, 1], "resolve": "image" },
+      "depth": { "texture": "scene_depth", "clear": 0},
+      "draws": [
+        { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map"] },
+        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "shadow_map", "shadow_sampler", "ao_map"] },
+        { "draw": "people", "shader": "people", "vertex": "vs_person", "fragment": "fs_person", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_depth", "cull": "back", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
+        { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_model", "cull": "back", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "mirrors", "shader": "mirror", "vertex": "vs_mirror", "fragment": "fs_mirror", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "mirror_map", "second_mirror_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "glass", "shader": "model", "vertex": "vs_model", "fragment": "fs_glass", "cull": "none", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
+        { "draw": "signs", "shader": "signs", "vertex": "vs_sign", "fragment": "fs_sign", "depth": "greater", "write": false, "blend": "premultiplied", "bind": ["globals", "signs", "font_map", "linear_sampler"] }
+      ]
+    },
+    {
+      "name": "bright",
+      "about": "This pass and the next three add the soft shine around bulbs and bright windows.",
+      "when": "lit",
+      "color": { "texture": "bloom_a", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_bright", "bind": ["image", "linear_sampler"] }
+      ]
+    },
+    {
+      "name": "bloom_across",
+      "when": "lit",
+      "color": { "texture": "bloom_b", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_across", "bind": ["bloom_a", "linear_sampler"] }
+      ]
+    },
+    {
+      "name": "bloom_down",
+      "when": "lit",
+      "color": { "texture": "bloom_a", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_down", "bind": ["bloom_b", "linear_sampler"] }
+      ]
+    },
+    {
+      "name": "glow",
+      "when": "lit",
+      "color": { "texture": "image" },
+      "draws": [
+        { "draw": "fullscreen", "shader": "bloom", "vertex": "vs_bloom", "fragment": "fs_glow", "blend": "premultiplied", "bind": ["globals", "bloom_a", "linear_sampler"] }
+      ]
+    },
+    {
+      "name": "enlarge",
+      "about": "Runs only when the scene was drawn smaller than the output. The Mac uses MetalFX in its place.",
+      "color": { "texture": "output", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "fullscreen", "shader": "enlarge", "vertex": "vs_enlarge", "fragment": "fs_enlarge", "bind": ["image", "linear_sampler"] }
+      ]
+    },
+    {
+      "name": "overlay",
+      "color": { "texture": "output" },
+      "draws": [
+        { "draw": "glyphs", "shader": "overlay", "vertex": "vs_overlay", "fragment": "fs_overlay", "blend": "premultiplied", "bind": ["globals", "glyphs", "font_map", "linear_sampler"] }
+      ]
+    }
+  ]
+}

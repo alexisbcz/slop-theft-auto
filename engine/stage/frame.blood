@@ -1,0 +1,330 @@
+namespace stage
+
+/// Raise this when the packet layout changes, together with `packet.version` in
+/// `engine/render/graph.json`. Hosts refuse a version they were not built for.
+pub const PACKET_VERSION: u32 = 5
+/// `STAF` in ASCII.
+pub const PACKET_MAGIC: u32 = 0x4641_5453
+pub const HEADER_BYTES: u64 = 128
+pub const GLOBALS_BYTES: u64 = 656
+pub const SHAPE_BYTES: u64 = 64
+pub const GLYPH_BYTES: u64 = 48
+pub const PERSON_BYTES: u64 = 32
+pub const BONE_BYTES: u64 = 48
+pub const SIGN_BYTES: u64 = 64
+
+pub const PLACEMENT_BYTES: u64 = 48
+pub const DRAW_BYTES: u64 = 16
+pub const LAMP_BYTES: u64 = 48
+
+const SHADOW_TEXELS: f32 = 2048.0
+
+@derive(Copy)
+pub struct Camera {
+    pub eye: math.Vec3
+    pub target: math.Vec3
+    /// Vertical field of view in degrees.
+    pub fov: f32 = 45.0
+    pub near: f32 = 0.05
+}
+
+/// Light and air. The defaults are the house look: a dark studio that fades into the distance.
+@derive(Copy)
+pub struct Mood {
+    /// Points from the ground towards the sun.
+    pub sun: math.Vec3
+    pub sun_strength: f32
+    pub sky: Color
+    pub sky_strength: f32
+    pub air: Color
+    /// Share of light lost per metre.
+    pub fog: f32
+    /// Width in metres of the area around the camera target that receives shadows.
+    pub shadow_area: f32
+    /// The same for a second, coarser map that covers whole buildings. Only models use it.
+    pub far_shadow_area: f32 = 170.0
+    /// Brightness of the picture, as on a camera. Only models and the open sky use it.
+    pub exposure: f32 = 1.0
+    /// Draws a real sky instead of the studio's plain background.
+    pub open_sky: bool = false
+    /// 0 keeps `exposure` as it is. Towards 1 the picture brightens in dark places, as an eye or a camera would. Needs
+    /// [[Frame.light]].
+    pub adapt: f32 = 0.0
+}
+
+pub fn Mood.studio() -> Mood {
+    Mood {
+        sun: math.Vec3.new(-0.55, 0.9, 0.45),
+        sun_strength: 1.75,
+        sky: Color.hex(0xc4cad6),
+        sky_strength: 0.42,
+        air: Color.hex(0x46474d),
+        fog: 0.018,
+        shadow_area: 36.0,
+    }
+}
+
+/// How much work the renderer puts into one image. The player sets it in the menu.
+@derive(Copy)
+pub struct Quality {
+    /// 0 is no shadows, 1 is hard edges, 2 is soft.
+    pub shadows: u32 = 2
+    /// Samples for the soft darkening where things meet. 0 turns it off.
+    pub contact: u32 = 16
+}
+
+/// Everything the renderer needs for one image. Demos fill it in; hosts only draw it.
+pub struct Frame {
+    pub camera: Camera
+    pub mood: Mood
+    pub shapes: Vec<Shape>
+    pub glyphs: Vec<Glyph>
+    pub people: Vec<Person>
+    pub signs: Vec<Sign>
+    /// Copies of the parts of a [[Model]]. Fill it with [[Frame.place]].
+    placed: Placed
+    pub lamps: Vec<Lamp>
+    /// Whether the light worked out beforehand is shown. Set by [[Frame.light]].
+    lit: bool
+    lamp_power: [f32; 8]
+    /// A flat mirror that shows a true reflection in this image. With several in view, use [[Frame.reflect]].
+    pub mirror: Option<MirrorPlane>
+    /// A second one.
+    pub other_mirror: Option<MirrorPlane>
+    mirror_weights: (f32, f32)
+    pub quality: Quality
+    /// Asks for a line that tells which key does what.
+    pub show_keys: bool
+    /// Width divided by height.
+    pub aspect: f32
+}
+
+pub fn Frame.new(aspect: f32) -> Frame {
+    Frame {
+        camera: Camera { eye: math.Vec3.new(0.0, 2.0, 6.0), target: math.Vec3.Y },
+        mood: Mood.studio(),
+        shapes: [],
+        glyphs: [],
+        people: [],
+        signs: [],
+        placed: Placed.new(),
+        lamps: [],
+        lit: false,
+        lamp_power: [0.0; 8],
+        mirror: .None,
+        other_mirror: .None,
+        mirror_weights: (0.0, 0.0),
+        quality: Quality {},
+        show_keys: false,
+        aspect,
+    }
+}
+
+/// Screen width in text units.
+pub fn Frame.screen_width(f: Frame) -> f32 { SCREEN_HEIGHT * f.aspect }
+
+pub fn Frame.add(mut f: Frame, shape: Shape) { f.shapes.push(shape) }
+
+pub fn Frame.add_person(mut f: Frame, move person: Person) { f.people.push(move person) }
+
+/// Offers a mirror for a true reflection. The two with the highest weight get one. Others show the picture of their
+/// [[Room]], if the demo has worked-out light. A weight of 0 means that the mirror is out of view.
+pub fn Frame.reflect(mut f: Frame, plane: MirrorPlane, weight: f32) {
+    if weight <= 0.0 { return }
+    if weight > f.mirror_weights.0 {
+        f.other_mirror = f.mirror
+        f.mirror_weights = (weight, f.mirror_weights.0)
+        f.mirror = .Some(plane)
+    } else if weight > f.mirror_weights.1 {
+        f.other_mirror = .Some(plane)
+        f.mirror_weights = (f.mirror_weights.0, weight)
+    }
+}
+
+/// The packet for this frame at a given image size. See `docs/architecture.md` for the layout.
+pub fn Frame.encode(f: Frame, tick: u64, width: u32, height: u32) -> std.bytes.Bytes {
+    let lens = Lens.of(f, width.to_f32(), height.to_f32())
+    let glass = [find_mirror(f.placed, lens.camera, lens.mirrors[0], width.to_f32(), height.to_f32()), find_mirror(f.placed, lens.camera, lens.mirrors[1], width.to_f32(), height.to_f32())]
+    let placed = listed(f.placed, lens.views(f, glass, height.to_f32()))
+    let total = HEADER_BYTES + GLOBALS_BYTES + f.shapes.len() * SHAPE_BYTES + f.glyphs.len() * GLYPH_BYTES
+        + f.people.len() * (PERSON_BYTES + PERSON_BONES * BONE_BYTES) + f.signs.len() * SIGN_BYTES
+        + placed.bytes.len() + placed.draws.len() + f.lamps.len() * LAMP_BYTES
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(PACKET_MAGIC)
+    out.push_u32_le(PACKET_VERSION)
+    out.push_u32_le(f.shapes.len().to_u32())
+    out.push_u32_le(f.glyphs.len().to_u32())
+    out.push_u32_le(tick.to_u32())
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(f.people.len().to_u32())
+    out.push_u32_le(f.signs.len().to_u32())
+    out.push_u32_le(placed.count)
+    for n in placed.counts { out.push_u32_le(n) }
+    out.push_u32_le(f.lamps.len().to_u32())
+    out.push_u32_le(if f.lit { 1 } else { 0 })
+    for g in glass { for n in g.window { out.push_u32_le(n) } }
+    for _ in 0..2u64 { out.push_u32_le(0) }
+    push_globals(mut out, f, lens, width.to_f32(), height.to_f32(), glass)
+    for s in f.shapes {
+        push4(mut out, s.center.x, s.center.y, s.center.z, s.radius)
+        push4(mut out, s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w)
+        push4(mut out, s.half.x, s.half.y, s.half.z, 0.0)
+        // Three colour channels and the flags share the last row.
+        push_f32(mut out, s.color.r)
+        push_f32(mut out, s.color.g)
+        push_f32(mut out, s.color.b)
+        out.push_u32_le(s.flags)
+    }
+    for g in f.glyphs {
+        push4(mut out, g.x, g.y, g.width, g.height)
+        push4(mut out, g.color.r, g.color.g, g.color.b, g.color.a)
+        out.push_u32_le(g.code)
+        push_f32(mut out, g.radius)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+    }
+    for p in f.people {
+        push4(mut out, p.body.r, p.body.g, p.body.b, 0.0)
+        push4(mut out, p.joints.r, p.joints.g, p.joints.b, 0.0)
+    }
+    for p in f.people { push_bones(mut out, p) }
+    for s in f.signs { push_sign(mut out, s) }
+    out.push_bytes(placed.bytes.view_of())
+    out.push_bytes(placed.draws.view_of())
+    for l in f.lamps { push_lamp(mut out, l) }
+    out
+}
+
+/// Every matrix that a picture is drawn with.
+@derive(Copy)
+priv struct Lens {
+    view: math.Mat4
+    proj: math.Mat4
+    camera: math.Mat4
+    sun: math.Mat4
+    far_sun: math.Mat4
+    mirrors: [MirrorLens; 2]
+}
+
+priv fn Lens.of(f: Frame, width: f32, height: f32) -> Lens {
+    let cam = f.camera
+    let view = math.Mat4.look_at_rh(cam.eye, cam.target, math.Vec3.Y)
+    let proj = math.Mat4.perspective_infinite_reverse_rh(cam.fov * 0.017453292, width / height, cam.near)
+    let camera = proj.mul(view)
+    let sun = f.mood.sun.normalize_or_zero()
+    Lens {
+        view,
+        proj,
+        camera,
+        sun: sun_matrix(sun, cam.target, f.mood.shadow_area, 60.0),
+        far_sun: sun_matrix(sun, cam.target, f.mood.far_shadow_area, 150.0),
+        mirrors: [mirror_lens(camera, f.mirror), mirror_lens(camera, f.other_mirror)],
+    }
+}
+
+/// The camera as a mirror sees it.
+@derive(Copy)
+priv struct MirrorLens {
+    camera: math.Mat4
+    /// Normal and offset. All zero without a mirror.
+    plane: math.Vec4
+}
+
+priv fn mirror_lens(camera: math.Mat4, mirror: Option<MirrorPlane>) -> MirrorLens {
+    let .Some(m) = mirror else { return MirrorLens { camera, plane: math.Vec4.new(0.0, 0.0, 0.0, 0.0) } }
+    let n = m.normal.normalize_or_zero()
+    let d = -n.dot(m.point)
+    MirrorLens { camera: camera.mul(reflection(n, d)), plane: n.extend(d) }
+}
+
+/// The views in the order of the counts in the header.
+priv fn Lens.views(l: Lens, f: Frame, glass: [MirrorGlass], height: f32) -> Vec<View> {
+    // Half a pixel, as a radius one metre away.
+    let speck = 1.0 / (l.proj.y_axis.y * height)
+    let eye = f.camera.eye
+    let camera = View { planes: sides(l.camera), layer: .Solid, smallest: 0.0, smallest_per_metre: speck, eye }
+    let texel = f.mood.far_shadow_area / SHADOW_TEXELS
+    let all: Vec<View> = [
+        View { planes: sides(l.camera), ..camera },
+        View { planes: sides(l.sun), smallest_per_metre: 0.0, ..camera },
+        View { planes: sides(l.far_sun), smallest: texel, smallest_per_metre: 0.0, ..camera },
+        View { planes: sides(l.camera), layer: .Glass, ..camera },
+        View { planes: sides(l.camera), layer: .Mirror, ..camera },
+    ]
+    for i in 0..2u64 {
+        for layer in [Layer.Solid, Layer.Mirror, Layer.Glass] {
+            // Through the glass only its own rectangle can be seen, and nothing behind it.
+            let planes = narrowed(l.mirrors[i].camera, glass[i].window, f.aspect * height, height)
+            planes.push(l.mirrors[i].plane)
+            // Without a mirror in the picture, nothing needs to be listed for it.
+            if glass[i].window[2] == 0 { planes.push(math.Vec4.new(0.0, 0.0, 0.0, -1e9)) }
+            all.push(View { planes: move planes, layer, ..camera })
+        }
+    }
+    all
+}
+
+priv fn push_globals(mut out: std.bytes.Bytes, f: Frame, l: Lens, width: f32, height: f32, glass: [MirrorGlass]) {
+    let cam = f.camera
+    let sun = f.mood.sun.normalize_or_zero()
+    push_mat4(mut out, l.camera)
+    push_mat4(mut out, l.view)
+    push_mat4(mut out, l.sun)
+    push4(mut out, cam.eye.x, cam.eye.y, cam.eye.z, cam.near)
+    push4(mut out, width, height, 1.0 / width, 1.0 / height)
+    push4(mut out, l.proj.x_axis.x, l.proj.y_axis.y, f.mood.shadow_area / SHADOW_TEXELS, 1.0 / SHADOW_TEXELS)
+    push4(mut out, sun.x, sun.y, sun.z, f.mood.sun_strength)
+    push4(mut out, f.mood.sky.r, f.mood.sky.g, f.mood.sky.b, f.mood.sky_strength)
+    push4(mut out, f.mood.air.r, f.mood.air.g, f.mood.air.b, f.mood.fog)
+    push4(mut out, SCREEN_HEIGHT * f.aspect, SCREEN_HEIGHT, f.quality.shadows.to_f32(), f.quality.contact.to_f32())
+    push_mat4(mut out, l.far_sun)
+    push4(mut out, f.mood.exposure, if f.mood.open_sky { 1.0 } else { 0.0 }, f.mood.far_shadow_area / SHADOW_TEXELS, f.lamps.len().to_f32())
+    let p = f.lamp_power
+    push4(mut out, p[0], p[1], p[2], p[3])
+    push4(mut out, p[4], p[5], p[6], p[7])
+    push4(mut out, if f.lit { 1.0 } else { 0.0 }, f.mood.adapt, 0.0, 0.0)
+    for i in 0..2u64 {
+        let (m, g) = (l.mirrors[i], glass[i])
+        push_mat4(mut out, m.camera)
+        push4(mut out, m.plane.x, m.plane.y, m.plane.z, m.plane.w)
+        push4(mut out, g.middle.x, g.middle.y, g.middle.z, g.half.x)
+        push4(mut out, g.half.y, 0.0, 0.0, 0.0)
+    }
+}
+
+/// Moves every point to the other side of a plane.
+priv fn reflection(n: math.Vec3, d: f32) -> math.Mat4 {
+    math.Mat4.from_cols(
+        math.Vec3.X.sub(n.scale(2.0 * n.x)).extend(0.0),
+        math.Vec3.Y.sub(n.scale(2.0 * n.y)).extend(0.0),
+        math.Vec3.Z.sub(n.scale(2.0 * n.z)).extend(0.0),
+        n.scale(-2.0 * d).extend(1.0),
+    )
+}
+
+/// The sun's view, moved in whole shadow texels so that shadow edges stay still as the camera moves.
+priv fn sun_matrix(sun: math.Vec3, focus: math.Vec3, area: f32, depth: f32) -> math.Mat4 {
+    let up = if sun.y.abs() > 0.99 { math.Vec3.Z } else { math.Vec3.Y }
+    let look = math.Mat4.look_to_rh(math.Vec3.ZERO, sun.neg(), up)
+    let at = look.transform_point3(focus)
+    let texel = area / SHADOW_TEXELS
+    let x = std.f32.floor(at.x / texel) * texel
+    let y = std.f32.floor(at.y / texel) * texel
+    let r = area * 0.5
+    math.Mat4.orthographic_rh_zo(x - r, x + r, y - r, y + r, -at.z - depth, -at.z + depth).mul(look)
+}
+
+priv fn push_f32(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
+
+priv fn push4(mut out: std.bytes.Bytes, x: f32, y: f32, z: f32, w: f32) {
+    push_f32(mut out, x)
+    push_f32(mut out, y)
+    push_f32(mut out, z)
+    push_f32(mut out, w)
+}
+
+priv fn push_mat4(mut out: std.bytes.Bytes, m: math.Mat4) {
+    for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] {
+        push4(mut out, c.x, c.y, c.z, c.w)
+    }
+}

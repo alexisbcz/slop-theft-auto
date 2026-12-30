@@ -1,0 +1,23 @@
+namespace stage.host
+
+/// Raise this when the exported functions change shape. Both hosts check it before anything else.
+pub const ABI_VERSION: u32 = 2
+
+/// Moves a demo's state into a slot the host refers to by number. Zero means it failed.
+pub fn open<S: std.Storable>(move state: S) -> u64 {
+    match move std.hot.try_box_new<S>(move state) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+pub fn close<S: std.Storable>(handle: u64) -> u32 { if std.hot.try_box_drop<S>(handle) { 1 } else { 0 } }
+
+/// Copies `bytes` to the host and returns how many were written, or how many are needed as a
+/// negative number when the host's buffer is too small.
+pub fn deliver(bytes: std.bytes.Bytes, mut out: [u8]) -> i32 {
+    let need = bytes.len()
+    if need > out.len() { return -need.to_i32() }
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    need.to_i32()
+}

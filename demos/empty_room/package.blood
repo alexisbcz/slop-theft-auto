@@ -1,0 +1,9 @@
+/// `empty_room`: the reference room. No gameplay: it exists to prove the renderer and the tools.
+Package {
+    name: "empty_room"
+    src: "."
+    entry: "empty_room.root"
+    deps: [Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

@@ -1,0 +1,92 @@
+namespace stage
+
+/// What a key can be given to. The order is the order in saved settings: append, never renumber.
+pub const ACTIONS: [str; 10] = [
+    "FORWARD", "BACKWARD", "LEFT", "RIGHT", "JUMP / CLIMB", "SPRINT", "CROUCH", "WALK", "ACTION", "START AGAIN",
+]
+pub const ACTION_COUNT: u64 = 10
+const DEFAULT_KEYS: [u32; 10] = [KEY_W, KEY_S, KEY_A, KEY_D, SPACE, SHIFT_LEFT, KEY_C, KEY_X, KEY_E, KEY_R]
+const FIRST_BUTTON: u64 = 4
+const ACTION_BUTTONS: [u32; 6] = [BUTTON_JUMP, BUTTON_SPRINT, BUTTON_CROUCH, BUTTON_WALK, BUTTON_ACTION, BUTTON_RESET]
+
+const SETTINGS_VERSION: u8 = 1
+const SETTINGS_BYTES: u64 = 18
+
+/// What the player chose in the menu. Hosts keep it between visits without looking inside.
+@derive(Copy, Eq)
+pub struct Settings {
+    /// Share of the full image size that the scene is drawn at, in percent.
+    pub scale: u32 = 100
+    pub shadows: u32 = 2
+    /// 0 off, 1 half, 2 full.
+    pub contact: u32 = 2
+    /// Percent of the angle a demo asks for.
+    pub view: u32 = 100
+    /// Percent.
+    pub mouse: u32 = 100
+    pub invert: bool = false
+    pub layout: Layout = .Auto
+    pub keys: [u32; 10] = DEFAULT_KEYS
+}
+
+/// Low, medium, high. Returns `None` for a mix the player made.
+pub fn Settings.preset(s: Settings) -> Option<u32> {
+    for p in 0..3u32 { if s.with_preset(p) == s { return .Some(p) } }
+    .None
+}
+
+pub fn Settings.with_preset(s: Settings, preset: u32) -> Settings {
+    match preset {
+        0 => Settings { scale: 50, shadows: 1, contact: 0, ..s }
+        1 => Settings { scale: 75, shadows: 1, contact: 1, ..s }
+        _ => Settings { scale: 100, shadows: 2, contact: 2, ..s }
+    }
+}
+
+pub fn Settings.quality(s: Settings) -> Quality { Quality { shadows: s.shadows, contact: s.contact * 8 } }
+
+/// Gives a key to an action. If another action had it, the two swap, so nothing is left without a key.
+pub fn Settings.rebind(mut s: Settings, action: u64, key: u32) {
+    let old = s.keys[action]
+    for i in 0..ACTION_COUNT { if s.keys[i] == key { s.keys[i] = old } }
+    s.keys[action] = key
+}
+
+pub fn Settings.encode(s: Settings) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let layout: u32 = match s.layout {
+        .Auto => 0
+        .Qwerty => 1
+        .Azerty => 2
+        .Qwertz => 3
+    }
+    out.push_byte(SETTINGS_VERSION)
+    for x in [s.scale, s.shadows, s.contact, s.view, s.mouse, if s.invert { 1 } else { 0 }, layout] {
+        out.push_byte(x.to_u8())
+    }
+    for key in s.keys { out.push_byte(key.to_u8()) }
+    out
+}
+
+/// Anything unknown or out of range gives the defaults: a saved file must never stop a demo.
+pub fn Settings.decode(b: [u8]) -> Settings {
+    if b.len() != SETTINGS_BYTES || b[0] != SETTINGS_VERSION { return Settings {} }
+    let s = Settings {
+        scale: b[1].to_u32(),
+        shadows: b[2].to_u32(),
+        contact: b[3].to_u32(),
+        view: b[4].to_u32(),
+        mouse: b[5].to_u32(),
+        invert: b[6].to_u32() == 1,
+        layout: match b[7].to_u32() {
+            1 => .Qwerty
+            2 => .Azerty
+            3 => .Qwertz
+            _ => .Auto
+        },
+    }
+    for i in 0..ACTION_COUNT { s.keys[i] = b[8 + i].to_u32() }
+    let good = s.scale >= 50 && s.scale <= 100 && s.shadows <= 2 && s.contact <= 2
+        && s.view >= 70 && s.view <= 140 && s.mouse >= 10 && s.mouse <= 250
+    if good { s } else { Settings {} }
+}

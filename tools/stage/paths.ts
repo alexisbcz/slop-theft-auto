@@ -1,0 +1,30 @@
+// Where things live. Everything built goes under out/, which Git ignores.
+import { dirname, join } from "node:path/posix";
+
+export const root = dirname(dirname(dirname(new URL(import.meta.url).pathname)));
+export const out = join(root, "out");
+export const graphFile = join(root, "engine/render/graph.json");
+export const fontFile = join(root, "engine/assets/font.r8");
+export const bodyFile = join(root, "engine/assets/people.body");
+export const motionFile = join(root, "engine/assets/people.motion");
+export const materialSource = join(root, "engine/assets/materials");
+export const materialFile = join(root, "out/materials.pack");
+export const keysFile = join(root, "engine/stage/keys.json");
+export const shaderSource = join(root, "engine/render/shaders");
+export const shaderOut = join(out, "shaders");
+export const hostFile = join(out, "host_mac");
+
+export const lightTool = join(out, "light_tool");
+
+export const demoFolder = (name: string) => join(root, "demos", name);
+export const libraryFile = (name: string) => join(out, "demos", `${name}.dylib`);
+export const wasmFile = (name: string) => join(out, "demos", `${name}.wasm`);
+export const goldenFile = (name: string, tick: number) => join(demoFolder(name), "golden", `${tick}.png`);
+
+/** The light of a demo, when it asks for any. */
+export const lightFile = (name: string) => join(out, "light", `${name}.light`);
+
+/** Every demo folder, in alphabetical order. */
+export function demos(): string[] {
+  return [...Deno.readDirSync(join(root, "demos"))].filter((e) => e.isDirectory).map((e) => e.name).sort();
+}

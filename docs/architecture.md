@@ -1,0 +1,130 @@
+# How the engine fits together
+
+```
+ demo (Blood)            packet (bytes)            host
+ tick(input)   ------>   camera, light,   ------>  Metal, or WebGPU
+ draw(frame)             shapes, people, text      follows graph.json
+```
+
+Blood decides everything that appears. For each picture a demo fills a `stage.Frame`, which becomes one block of
+bytes, the packet. A host uploads the packet and runs the passes listed in `engine/render/graph.json`. Hosts hold no
+look and no behaviour, which is what keeps the two pictures equal.
+
+## The demo library
+
+Each demo is built twice from the same code: a `.dylib` for the Mac and a `.wasm` for the web. Both offer the same
+functions, written in the demo's `exports.blood`:
+
+| Function | Meaning |
+| --- | --- |
+| `stage_abi()` | Version of this table |
+| `stage_mesh(out)` | The one mesh that every shape is made from |
+| `stage_open(seed, motion)` | Starts a demo, gives back a handle. `motion` is `engine/assets/people.motion` |
+| `stage_tell(handle, kind, bytes)` | Key names (1) or saved settings (2) |
+| `stage_tick(handle, input)` | One step of 1/60 s. Input is the 64 bytes of `engine/stage/input.blood` |
+| `stage_wish(handle, out)` | What the host should do: hold the pointer, quit, change the drawing size, save the settings |
+| `stage_frame(handle, width, height, out)` | Writes a packet. A negative result is the size it needs |
+| `stage_close(handle)` | Ends the demo |
+| `stage_light(out)` | Optional: what `tools/light` needs to work out indoor light |
+
+A saved input file is those 64-byte records in a row, one per tick.
+
+## Menu, settings and keys
+
+`engine/stage/session.blood` stands between the host and every demo. It opens the menu on Escape, stops the demo while
+the menu is open, and turns keys into actions. A demo only sees the actions, so it gets all of this for free.
+
+Hosts send keys by their place on the keyboard, numbered in `engine/stage/keys.json`, and tell the session what is
+printed on them. WASD is therefore ZQSD on a French keyboard, and the menu shows it that way.
+
+## People
+
+`engine/people` holds the mannequin. `Walker.move_on` decides where the body goes, from the wish and the solid
+ground; `Walker.animate` then finds a body that fits. The movements are recordings of real people:
+
+- **Walking and running** (`roam.blood`): ten times a second the engine searches 12 minutes of recordings for the moment
+  that best matches what the body does now and where it should be within the next second, and plays on from there.
+- **Getting onto things** (`onto.blood`): a jump near an edge picks the recorded climb closest in height, speed and pose.
+  The recording moves the body. Only between push-off and grip is it shifted so that its edge meets the real one.
+  Something thin is vaulted instead when there is speed and room behind it.
+- **Jumping and falling** (`hop.blood`): push-off and landing play at their own speed, the time in the air stretches to
+  the real height, and a hard landing from standing takes deeper knees.
+- **Crouching** (`gait.blood`): nobody recorded a slow crouched walk, so the upright one is lowered, feet unchanged.
+- **Joins** (`gait.blood`): a new recording starts where the body is, as fast as it moves, and the difference fades. Feet
+  that are down stay still and hands stay on the edge.
+
+`tools/assets/bake_people.ts` lists the recordings in use, with the moments of push-off, grip and landing. Without
+recordings a walker still moves and climbs, only without a body, so tests need none.
+
+## Things that move, and falling over
+
+`engine/physics` moves loose boxes and balls: weight, friction, bounce, stacks that go to sleep, and joints that tie two
+things together (`joint.blood`). It knows nothing about people except as upright shapes that push.
+
+`people.Place` (`place.blood`) puts the solid ground, the loose things and the walkers together. A demo that wants
+them calls `Place.tick` once per tick with one `Wish` per walker, instead of `Walker.move_on`:
+
+- Loose boxes count as ground, so they can be climbed and stood on. They hold still while someone climbs them.
+- Pushing slows a walker down by what the thing weighs, and the hands go onto it. `Wish.shove` pushes with both hands.
+- **Taking and carrying** (`carry.blood`): `Wish.take` walks up to what is in front, squats as deep as the hands have to go,
+  and lifts it; again puts it down on whatever is there. What is carried stays in the world: the arms only pull it, with
+  limited strength, so walls stop it and knocks move it, and the hands follow it. Big things go between two hands, small ones in one
+  fist, and things listed in `Place.handles` hang from their handle. Weight slows the walk. `toss` throws, `drop` lets go.
+- A knock leans the body and, above a certain change of speed, takes it off its feet.
+- **Falling** (`fall.blood`): the body becomes 16 jointed parts, starting from the pose and speed it had. The joints
+  keep some strength: arms reach for the ground, the head is kept up, the legs hold and then give way. Once it lies still,
+  a recording of someone getting up from the front or the back takes over.
+
+## The packet, version 5
+
+Little endian, in this order:
+
+| Part | Size | Holds |
+| --- | --- | --- |
+| Header | 128 | `0x46415453`, version, shape count, glyph count, tick, total size, people count, sign count, placement count, eleven draw counts, lamp count, whether worked-out light is on, the rectangles of two mirrors on the screen, two unused |
+| Globals | 656 | Matrices, eye, light, sky, fog. Same order as `Globals` in `common.wgsl` |
+| Shapes | 64 each | Centre and radius, rotation, half size, colour and flags |
+| Glyphs | 48 each | Position and size, colour, character. Character 0 is a filled panel |
+| People | 32 each | Two colours |
+| Bones | 48 each, 52 per person | Three rows of a matrix |
+| Signs | 64 each | Characters painted in the world |
+| Placements | 48 each | Copies of model parts: position, rotation, tint, seed |
+| Draws | 16 each | First index, index count, first copy, copies. One list for each view: solid parts for the camera, the sun and the far sun, glass, mirrors, then solid parts, mirrors and glass inside each of the two reflections. Copies outside a view are left out of its list |
+| Lamps | 48 each | Position and reach, colour and size, shadow, group |
+
+Detailed models travel separately, once: a demo may offer `stage_model(out)`, which holds every vertex and index that its
+placements refer to. `docs/buildings.md` shows how to make them.
+
+Text positions use a screen that is always 1080 units tall.
+
+## The passes
+
+1. `light_mix`, `light_meter`: add up the light worked out beforehand and measure how bright it is here. Only for demos
+   that show it, see `docs/lighting.md`.
+2. `shadow`: depth from the sun. `far_shadow` does it again for models, coarser, over a whole building.
+3. `prepass`: depth and direction of what the camera sees.
+4. `ao`, `ao_blur`: soft darkening where surfaces meet.
+5. `mirror` and `second_mirror`: what the two most important flat mirrors see, only where they are on the screen. Skipped
+   when they are not in view. Like `scene`, they write the depth of all models first, so that hidden surfaces cost little.
+6. `scene`: the lit picture, with 4 samples per pixel.
+7. `bright`, `bloom_across`, `bloom_down`, `glow`: soft shine around bulbs and bright windows, with worked-out light only.
+8. `enlarge`: only when the scene is drawn smaller than the window. The Mac uses MetalFX in its place.
+9. `overlay`: text and panels, at full size.
+
+## Changing the shared parts
+
+- **A shader or a pass**: edit `engine/render/`. WGSL is the only source. `naga` turns it into Metal, and the tools
+  fill in the slot numbers from `graph.json`. Take `dpdx`, `dpdy` and `fwidth` before the first branch: Chrome refuses
+  them later, and `./stage check` looks for it.
+- **The packet**: change `engine/stage/frame.blood`, `common.wgsl`, `graph.json` and this page together, and raise the
+  version in `frame.blood` and `graph.json`. Hosts refuse a version they do not know.
+- **The library functions**: also raise `ABI_VERSION` in `host.blood`, `demo.m` and `demo.js`.
+- **The look**: every saved picture will change. Look at them, then run `./stage golden NAME --update`.
+
+## Equal pictures
+
+Packets must be equal byte for byte. Pictures may differ on a few edge pixels, because the two compilers round
+differently: `tools/stage/compare.ts` holds the limits. Metal compiles with exact maths for the same reason.
+
+The automatic comparison runs WebGPU outside a browser. `./stage compare NAME --browser` prints a link to compare a
+real browser instead.

@@ -1,0 +1,101 @@
+namespace stage
+
+/// A box filled with light probes, `step` apart. Light between them is blended, so walls thinner than a step are fine,
+/// but a niche smaller than a step is only shaded by the contact darkening. List fine boxes before coarse ones.
+@derive(Copy)
+pub struct ProbeBox {
+    pub low: math.Vec3
+    pub high: math.Vec3
+    pub step: math.Vec3 = math.Vec3 { x: 0.45, y: 0.45, z: 0.45 }
+}
+
+/// The inside of one room, wall to wall. Polished things in it reflect a picture taken from its middle.
+@derive(Copy)
+pub struct Room {
+    pub low: math.Vec3
+    pub high: math.Vec3
+}
+
+/// Everything the light tool needs to know about a place that stands still. A demo offers it once, through
+/// `stage_light`; the tool then works out how light bounces, and both hosts load its answer. See `docs/lighting.md`.
+pub struct Lighting {
+    /// What blocks and reflects light. Leave out things that move.
+    pub copies: Vec<Placement>
+    /// Directions to the sun through the day, in order. Any direction between two neighbours can be shown.
+    pub suns: Vec<math.Vec3>
+    pub lamps: Vec<Lamp>
+    pub probes: Vec<ProbeBox>
+    pub rooms: Vec<Room>
+    /// Sine of the angle up to which houses that are not in the model hide the sky. 0 for an open plain.
+    pub skyline: f32
+}
+
+pub const LIGHT_MAGIC: u32 = 0x5448_474c
+/// Lamps in one group are dimmed together.
+pub const LAMP_GROUPS: u64 = 8
+
+pub fn Lighting.new() -> Lighting {
+    Lighting { copies: [], suns: [], lamps: [], probes: [], rooms: [], skyline: 0.0 }
+}
+
+/// Shows the light of `l` in this image. `power` dims each lamp group: 0 is off, 1 is as the lamps were described.
+/// Sun and sky follow `frame.mood`.
+pub fn Frame.light(mut f: Frame, l: Lighting, power: [f32]) {
+    f.lit = true
+    for i in 0..LAMP_GROUPS { f.lamp_power[i] = if i < power.len() { power[i] } else { 0.0 } }
+    for i in 0..l.lamps.len() {
+        let lamp = l.lamps[i]
+        let strength = f.lamp_power[lamp.group.to_u64()]
+        if strength <= 0.0 { continue }
+        let color = Color { r: lamp.color.r * strength, g: lamp.color.g * strength, b: lamp.color.b * strength }
+        f.lamps.push(Lamp { color, shadow: i.to_u32() + 1, ..lamp })
+    }
+}
+
+/// The request the light tool reads: a header of 8 words, then copies (64 bytes), suns (16), lamps (48), probe boxes
+/// (48) and rooms (32).
+pub fn Lighting.encode(l: Lighting, model: Model) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(LIGHT_MAGIC)
+    out.push_u32_le(l.copies.len().to_u32())
+    out.push_u32_le(l.suns.len().to_u32())
+    out.push_u32_le(l.lamps.len().to_u32())
+    out.push_u32_le(l.probes.len().to_u32())
+    out.push_u32_le(l.rooms.len().to_u32())
+    push_f32(mut out, l.skyline)
+    out.push_u32_le(0)
+    for c in l.copies {
+        let p = model.parts[c.part.index.to_u64()]
+        push4(mut out, c.position.x, c.position.y, c.position.z, 0.0)
+        push4(mut out, c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w)
+        push4(mut out, c.tint.r, c.tint.g, c.tint.b, 0.0)
+        out.push_u32_le(p.first_index)
+        out.push_u32_le(p.index_count)
+        out.push_u32_le(match p.layer { .Solid => 0, .Glass => 1, .Mirror => 2 })
+        out.push_u32_le(0)
+    }
+    for s in l.suns {
+        let d = s.normalize_or_zero()
+        push4(mut out, d.x, d.y, d.z, 0.0)
+    }
+    for a in l.lamps { push_lamp(mut out, a) }
+    for b in l.probes {
+        push4(mut out, b.low.x, b.low.y, b.low.z, 0.0)
+        push4(mut out, b.high.x, b.high.y, b.high.z, 0.0)
+        push4(mut out, b.step.x, b.step.y, b.step.z, 0.0)
+    }
+    for r in l.rooms {
+        push4(mut out, r.low.x, r.low.y, r.low.z, 0.0)
+        push4(mut out, r.high.x, r.high.y, r.high.z, 0.0)
+    }
+    out
+}
+
+priv fn push_lamp(mut out: std.bytes.Bytes, l: Lamp) {
+    push4(mut out, l.position.x, l.position.y, l.position.z, l.reach)
+    push4(mut out, l.color.r, l.color.g, l.color.b, l.size)
+    out.push_u32_le(l.shadow)
+    out.push_u32_le(l.group)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+}

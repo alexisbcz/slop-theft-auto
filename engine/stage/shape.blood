@@ -1,0 +1,74 @@
+namespace stage
+
+/// Fully lit by its own colour: no sun, shadow or fog. For debug lines and markers.
+pub const UNLIT: u32 = 1
+/// Draws the metre grid and crosses on top faces.
+pub const GRID: u32 = 2
+/// Leaves the shape out of the shadow map.
+pub const NO_SHADOW: u32 = 4
+
+/// The one primitive: a box with rounded edges. A sphere is a box with no size, and a capsule is a
+/// box with only height. One mesh and one draw call cover every shape in a scene.
+@derive(Copy)
+pub struct Shape {
+    pub center: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// Half the size, before the rounding radius is added.
+    pub half: math.Vec3
+    pub radius: f32 = 0.0
+    pub color: Color
+    pub flags: u32 = 0
+}
+
+/// Linear light, not sRGB. Build one with [[Color.hex]] to use familiar values.
+@derive(Copy)
+pub struct Color {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32 = 1.0
+}
+
+/// `0xRRGGBB` as seen in a design tool.
+pub fn Color.hex(rgb: u32) -> Color {
+    Color {
+        r: srgb_to_linear((rgb >> 16) & 255),
+        g: srgb_to_linear((rgb >> 8) & 255),
+        b: srgb_to_linear(rgb & 255),
+    }
+}
+
+pub fn Color.alpha(c: Color, a: f32) -> Color { Color { a, ..c } }
+
+priv fn srgb_to_linear(byte: u32) -> f32 {
+    let c = byte.to_f32() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// A box measured by its full outer size. `radius` rounds the edges without growing the box.
+pub fn Shape.box(center: math.Vec3, size: math.Vec3, radius: f32, color: Color) -> Shape {
+    let smallest = std.f32.min(size.x, std.f32.min(size.y, size.z)) * 0.5
+    let r = std.f32.min(radius, smallest)
+    Shape { center, half: size.scale(0.5).sub(math.Vec3.splat(r)), radius: r, color }
+}
+
+pub fn Shape.sphere(center: math.Vec3, radius: f32, color: Color) -> Shape {
+    Shape { center, half: math.Vec3.ZERO, radius, color }
+}
+
+/// A capsule whose end spheres are centred on `a` and `b`.
+pub fn Shape.capsule(a: math.Vec3, b: math.Vec3, radius: f32, color: Color) -> Shape {
+    let span = b.sub(a)
+    let dir = span.normalize_or_zero()
+    let rotation = if dir.length_sq() > 0.0 { math.Quat.from_rotation_arc(math.Vec3.Y, dir) } else { math.Quat.IDENTITY }
+    Shape { center: a.lerp(b, 0.5), rotation, half: math.Vec3.new(0.0, span.length() * 0.5, 0.0), radius, color }
+}
+
+/// A debug line: unlit, and it casts no shadow.
+pub fn Shape.line(a: math.Vec3, b: math.Vec3, width: f32, color: Color) -> Shape {
+    Shape { flags: UNLIT | NO_SHADOW, ..Shape.capsule(a, b, width * 0.5, color) }
+}
+
+pub fn Shape.turned(s: Shape, rotation: math.Quat) -> Shape { Shape { rotation, ..s } }
+
+pub fn Shape.with(s: Shape, flags: u32) -> Shape { Shape { flags: s.flags | flags, ..s } }

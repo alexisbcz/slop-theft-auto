@@ -1,0 +1,7 @@
+namespace DEMO_NAME
+
+test "the stick moves the block" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    for _ in 0..60u64 { d.tick(stage.Input { move_x: 1.0 }) }
+    assert d.x > 3.0
+}

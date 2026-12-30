@@ -1,0 +1,8 @@
+/// `stage`: everything a demo needs to describe a frame. Pure Blood with no host access, so a demo
+/// produces the same bytes on Mac and on the web.
+Package {
+    name: "stage"
+    src: "."
+    deps: [Dep { name: "math", source: .Blood }]
+    caps: []
+}

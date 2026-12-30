@@ -1,0 +1,28 @@
+namespace DEMO_NAME
+
+@derive(Copy)
+pub struct Demo {
+    pub ticks: u64
+    x: f32
+    z: f32
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo { Demo { ticks: 0, x: 0.0, z: 0.0 } }
+
+/// One step of 1/60 s. Everything that changes over time changes here.
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    d.x += input.move_x * 0.06
+    d.z -= input.move_y * 0.06
+}
+
+/// Describes the picture for the current moment. It cannot change the demo.
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    f.camera = stage.Camera { eye: v(0.0, 3.2, 8.0), target: v(0.0, 0.8, 0.0), fov: 38.0 }
+    let floor = stage.Color.hex(0x37383c)
+    f.add(stage.Shape.box(v(0.0, -0.5, 0.0), v(400.0, 1.0, 400.0), 0.0, floor).with(stage.GRID | stage.NO_SHADOW))
+    f.add(stage.Shape.box(v(d.x, 0.5, d.z), v(1.0, 1.0, 1.0), 0.04, stage.Color.hex(0xd6d6d4)))
+    f.text("DEMO_NAME", 60.0, 48.0, 64.0, stage.Color { r: 1.0, g: 1.0, b: 1.0 }, .Left)
+}
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }

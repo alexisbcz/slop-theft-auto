@@ -1,0 +1,133 @@
+namespace stage
+
+/// What a demo starts from.
+pub struct Start {
+    pub seed: u32
+    /// `engine/assets/people.motion`, for demos with people in them.
+    pub motion: Vec<u8>
+}
+
+/// What a host tells a session, by number.
+const TELL_NAMES: u32 = 1
+const TELL_SETTINGS: u32 = 2
+
+const WISH_CAPTURE: u32 = 1
+const WISH_QUIT: u32 = 2
+
+@derive(Copy, Eq)
+pub enum Page {
+    Closed
+    Main
+    Picture
+    Controls
+}
+
+/// Everything around a demo that is the same in all of them: the menu, the settings and the player's keys.
+/// While the menu is open the demo stands still.
+pub struct Session {
+    settings: Settings
+    names: KeyNames
+    page: Page
+    row: u64
+    /// The action waiting for a new key.
+    waiting: Option<u64>
+    quit: bool
+    /// Goes up whenever the settings change, so that a host knows when to save them.
+    revision: u32
+    before: Raw
+    ticks: u64
+}
+
+pub fn Session.new() -> Session {
+    Session {
+        settings: Settings {},
+        names: KeyNames.new(),
+        page: .Closed,
+        row: 0,
+        waiting: .None,
+        quit: false,
+        revision: 0,
+        before: Raw.decode([]),
+        ticks: 0,
+    }
+}
+
+pub fn Session.tell(mut s: Session, kind: u32, bytes: [u8]) {
+    if kind == TELL_NAMES { s.names = KeyNames.decode(bytes) }
+    if kind == TELL_SETTINGS { s.settings = Settings.decode(bytes) }
+}
+
+/// What the host should do: flags, picture scale in percent, settings revision, then the settings to save.
+pub fn Session.wish(s: Session) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le((if s.page == .Closed { WISH_CAPTURE } else { 0 }) | (if s.quit { WISH_QUIT } else { 0 }))
+    out.push_u32_le(s.settings.scale)
+    out.push_u32_le(s.revision)
+    out.push_bytes(s.settings.encode())
+    out
+}
+
+/// The name of the key that does something, as printed on the player's keyboard.
+pub fn Session.key_name(s: Session, action: u64) -> str { s.names.name(s.settings.keys[action], s.settings.layout) }
+
+/// One step of 1/60 s. Gives the demo's input, or nothing while the menu is open.
+pub fn Session.tick(mut s: Session, record: [u8]) -> Option<Input> {
+    let raw = Raw.decode(record)
+    let was = s.page
+    s.ticks += 1
+    if s.pressed(raw, ESCAPE) || s.pad(raw, PAD_MENU) {
+        s.escape()
+    } else if s.page != .Closed {
+        s.menu(raw)
+    }
+    s.before = raw
+    // The key that closed the menu must not also make the player jump.
+    if was == .Closed && s.page == .Closed { .Some(s.play(raw)) } else { .None }
+}
+
+pub fn Session.pressed(s: Session, raw: Raw, key: u32) -> bool { raw.key(key) && !s.before.key(key) }
+
+pub fn Session.pad(s: Session, raw: Raw, bit: u32) -> bool { raw.pad.held(bit) && !s.before.pad.held(bit) }
+
+pub fn Session.play(s: Session, raw: Raw) -> Input {
+    let keys = s.settings.keys
+    let i = raw.pad
+    // The arrows always work as well as the chosen keys.
+    i.move_x = std.num.clamp(i.move_x + raw.axis(keys[3], keys[2]) + raw.axis(ARROW_RIGHT, ARROW_LEFT), -1.0, 1.0)
+    i.move_y = std.num.clamp(i.move_y + raw.axis(keys[0], keys[1]) + raw.axis(ARROW_UP, ARROW_DOWN), -1.0, 1.0)
+    let speed = s.settings.mouse.to_f32() / 100.0
+    let flip: f32 = if s.settings.invert { -1.0 } else { 1.0 }
+    i.mouse_x = i.mouse_x * speed
+    i.mouse_y = i.mouse_y * speed * flip
+    i.look_y = i.look_y * flip
+    i.buttons = i.buttons & 0xffff
+    for a in 0..ACTION_BUTTONS.len() {
+        if raw.key(keys[FIRST_BUTTON + a]) { i.buttons = i.buttons | ACTION_BUTTONS[a] }
+    }
+    if (raw.mouse & 1) != 0 { i.buttons = i.buttons | BUTTON_PRIMARY }
+    if (raw.mouse & 2) != 0 { i.buttons = i.buttons | BUTTON_SECONDARY }
+    i
+}
+
+pub fn Session.go(mut s: Session, page: Page) {
+    s.page = page
+    s.row = 0
+    s.waiting = .None
+}
+
+pub fn Session.escape(mut s: Session) {
+    if s.waiting.is_some() {
+        s.waiting = .None
+    } else if s.page == .Closed || s.page == .Picture || s.page == .Controls {
+        s.go(.Main)
+    } else {
+        s.go(.Closed)
+    }
+}
+
+pub fn Session.change(mut s: Session, next: Settings) {
+    if next != s.settings {
+        s.settings = next
+        s.revision += 1
+    }
+}

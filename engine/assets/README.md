@@ -1,0 +1,23 @@
+# Assets
+
+`font.r8` is a 768 x 384 picture of the printable ASCII characters, one byte per pixel. It was drawn from
+Geist Mono Medium by `bake_font.swift`. Geist Mono is Copyright 2024 The Geist Project Authors and is used under
+the SIL Open Font License 1.1 (https://openfontlicense.org).
+
+`people.body` is the mannequin and `people.motion` its movements. `tools/assets/bake_people.ts` makes both from:
+
+- The free Universal Animation Library 1 (Standard) by Quaternius: the mannequin and its relaxed hands. CC0 1.0, no credit required. https://quaternius.com/packs/universalanimationlibrary.html
+- HOLD by the RAI Institute and Boston Dynamics, performed by Jonathan Foster: most of the walking and running,
+  jumps from standing and landings. CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/), so **anything we release must credit it**. We fitted the recordings to
+  our skeleton and cut them. https://github.com/rai-opensource/hold
+- The original recordings of PARC by Michael Xu and others, captured at Beyond Capture Studios: climbs, vaults,
+  leaps, running off edges and some running. Its page is tagged MIT but does not say outright that this covers the recordings: **ask the author before
+  selling anything with them**. https://huggingface.co/datasets/mxucg/PARC
+
+`materials/` holds the surfaces of buildings, each with an `asset.json` that names its author, page and changes. They come
+from Poly Haven (https://polyhaven.com) and ambientCG (https://ambientcg.com), all CC0 1.0, no credit required. The rugs,
+stair runners, damask and doormat are our own designs, drawn by `tools/assets/textiles.ts`.
+
+We never pay for assets. Anything added here is either free to use or made by us, and its origin is written in
+this file.

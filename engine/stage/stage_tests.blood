@@ -1,0 +1,118 @@
+namespace stage
+
+test "a packet is as long as its header says" {
+    let f = Frame.new(1.777)
+    f.add(Shape.sphere(math.Vec3.ZERO, 1.0, Color.hex(0xffffff)))
+    f.text("a b", 0.0, 0.0, 20.0, Color.hex(0xffffff), .Left)
+    let bytes = f.encode(7, 1280, 720)
+    let want = HEADER_BYTES + GLOBALS_BYTES + SHAPE_BYTES + 2 * GLYPH_BYTES
+    assert bytes.len() == want
+    assert read_u32(bytes, 20).to_u64() == want
+    assert read_u32(bytes, 8) == 1 && read_u32(bytes, 12) == 2 && read_u32(bytes, 16) == 7
+}
+
+test "every triangle of the shape mesh faces out" {
+    let bytes = shape_mesh()
+    assert read_u32(bytes, 0).to_u64() == SHAPE_VERTICES
+    assert read_u32(bytes, 4).to_u64() == SHAPE_INDICES
+    assert bytes.len() == 8 + SHAPE_VERTICES * 32 + SHAPE_INDICES * 4
+    let inward: u64 = 0
+    for t in 0..(SHAPE_INDICES / 3) {
+        let at = 8 + SHAPE_VERTICES * 32 + t * 12
+        let a = placed(bytes, read_u32(bytes, at))
+        let b = placed(bytes, read_u32(bytes, at + 4))
+        let c = placed(bytes, read_u32(bytes, at + 8))
+        let out = a.add(b).add(c)
+        if b.sub(a).cross(c.sub(a)).dot(out) <= 0.0 { inward += 1 }
+    }
+    assert inward == 0
+}
+
+test "a capsule reaches its two end points" {
+    let s = Shape.capsule(math.Vec3.ZERO, math.Vec3.new(3.0, 0.0, 0.0), 0.5, Color.hex(0))
+    let tip = s.center.add(s.rotation.mul_vec3(math.Vec3.new(0.0, s.half.y, 0.0)))
+    assert tip.distance(math.Vec3.new(3.0, 0.0, 0.0)) < 0.0001
+}
+
+test "rounding a box never makes it bigger" {
+    let s = Shape.box(math.Vec3.ZERO, math.Vec3.new(2.0, 1.0, 0.1), 5.0, Color.hex(0))
+    assert s.radius == 0.05
+    assert (s.half.x + s.radius - 1.0).abs() < 0.0001 && s.half.z.abs() < 0.0001
+}
+
+test "keys become actions, and short input means nothing pressed" {
+    let s = Session.new()
+    let i = s.tick(record([KEY_W, SPACE], -5.0)) ?? Input {}
+    assert i.move_y == 1.0 && i.move_x == 0.0 && i.mouse_x == -5.0
+    assert i.held(BUTTON_JUMP) && !i.held(BUTTON_CROUCH)
+    let none = s.tick([1, 2, 3]) ?? Input { buttons: 99 }
+    assert none.buttons == 0 && none.move_y == 0.0
+}
+
+test "escape opens the menu, stops the demo, and closes it again" {
+    let s = Session.new()
+    assert s.tick(record([ESCAPE], 0.0)).is_none()
+    assert s.tick(record([], 0.0)).is_none()
+    assert s.tick(record([ESCAPE], 0.0)).is_none()
+    assert s.tick(record([ESCAPE], 0.0)).is_some()
+}
+
+test "a new key takes over an action and nothing is left without a key" {
+    let s = Session.new()
+    // Escape, Controls, first key row, Enter, then the new key.
+    s.press(ESCAPE)
+    s.press(ARROW_DOWN)
+    s.press(ARROW_DOWN)
+    s.press(ENTER)
+    for _ in 0..KEYS_FROM { s.press(ARROW_DOWN) }
+    s.press(ENTER)
+    s.press(KEY_S)
+    assert s.settings.keys[0] == KEY_S && s.settings.keys[1] == KEY_W
+    assert s.revision == 1
+    assert Settings.decode(s.settings.encode()) == s.settings
+}
+
+test "damaged settings give the defaults" {
+    let b = Settings { scale: 75, ..Settings {} }.encode()
+    assert Settings.decode(b).scale == 75
+    assert Settings.decode([1, 0, 9, 9]) == Settings {}
+}
+
+test "a French keyboard shows ZQSD for the same four places" {
+    let names = KeyNames.new()
+    let shown = ""
+    for k in [KEY_W, KEY_A, KEY_S, KEY_D] { shown.push(names.name(k, .Azerty)) }
+    assert shown == "ZQSD"
+    assert names.layout() == .Qwerty
+}
+
+pub fn Session.press(mut s: Session, key: u32) {
+    let _ = s.tick(record([key], 0.0))
+    let _ = s.tick(record([], 0.0))
+}
+
+/// The bytes a host sends for some held keys and a mouse movement.
+priv fn record(held: [u32], mouse_x: f32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for word in 0..12u32 { b.push_u32_le(if word == 4 { mouse_x.to_bits() } else { 0 }) }
+    for word in 0..4u32 {
+        let bits: u32 = 0
+        for key in held { if key / 32 == word { bits = bits | (1 << (key % 32)) } }
+        b.push_u32_le(bits)
+    }
+    b
+}
+
+test "centred text is centred" {
+    let f = Frame.new(1.0)
+    f.text("abcd", 500.0, 0.0, 10.0, Color.hex(0xffffff), .Center)
+    assert f.glyphs.len() == 4 && f.glyphs[0].x == 486.0
+}
+
+/// A vertex as it sits on a box one metre from centre to flat side, plus half a metre of rounding.
+priv fn placed(bytes: std.bytes.Bytes, index: u32) -> math.Vec3 {
+    let at = 8 + index.to_u64() * 32
+    let normal = math.Vec3.new(read_f32(bytes, at), read_f32(bytes, at + 4), read_f32(bytes, at + 8))
+    let corner = math.Vec3.new(read_f32(bytes, at + 16), read_f32(bytes, at + 20), read_f32(bytes, at + 24))
+    normal.scale(0.5).add(corner)
+}

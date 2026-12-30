@@ -1,0 +1,26 @@
+namespace empty_room
+
+test "the same inputs always give the same picture" {
+    let a = Demo.new(stage.Start { seed: 1, motion: [] })
+    let b = Demo.new(stage.Start { seed: 1, motion: [] })
+    for i in 0..200u64 {
+        let input = stage.Input { look_x: if i % 3 == 0 { 1.0 } else { 0.0 } }
+        a.tick(input)
+        b.tick(input)
+    }
+    assert picture(a) == picture(b)
+}
+
+test "the camera stays above the floor" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    for _ in 0..600u64 { d.tick(stage.Input { look_y: -1.0 }) }
+    let f = stage.Frame.new(1.777)
+    d.draw(mut f)
+    assert f.camera.eye.y > 0.5
+}
+
+priv fn picture(d: Demo) -> Vec<u8> {
+    let f = stage.Frame.new(1.777)
+    d.draw(mut f)
+    f.encode(d.ticks, 640, 360).into_vec()
+}

@@ -1,0 +1,47 @@
+namespace stage
+
+/// One character painted in the world: on a wall, on the floor, or floating.
+@derive(Copy)
+pub struct Sign {
+    /// Top left of the character's cell.
+    pub origin: math.Vec3
+    pub code: u32
+    /// One full cell to the right, and one full cell down.
+    pub right: math.Vec3
+    pub down: math.Vec3
+    pub color: Color
+}
+
+/// Paints one centred line. `right` and `up` are directions along the surface; `size` is the text height in
+/// metres. Keep `center` a few millimetres off the surface so that it does not flicker.
+pub fn Frame.paint(
+    mut f: Frame,
+    text: str,
+    center: math.Vec3,
+    right: math.Vec3,
+    up: math.Vec3,
+    size: f32,
+    color: Color,
+) {
+    let step = right.scale(size * CHAR_WIDTH)
+    let cell = right.scale(size)
+    let down = up.scale(-size * 4.0 / 3.0)
+    // The cell is wider than a step, so half the difference centres each character on its step.
+    let start = center.sub(step.scale(text.len().to_f32() * 0.5)).sub(right.scale(size * 0.2)).sub(down.scale(0.5))
+    for i in 0..text.len() {
+        let code = printable(text.byte(i))
+        if code != 32 {
+            f.signs.push(Sign { origin: start.add(step.scale(i.to_f32())), code, right: cell, down, color })
+        }
+    }
+}
+
+priv fn push_sign(mut out: std.bytes.Bytes, s: Sign) {
+    push_f32(mut out, s.origin.x)
+    push_f32(mut out, s.origin.y)
+    push_f32(mut out, s.origin.z)
+    out.push_u32_le(s.code)
+    push4(mut out, s.right.x, s.right.y, s.right.z, 0.0)
+    push4(mut out, s.down.x, s.down.y, s.down.z, 0.0)
+    push4(mut out, s.color.r, s.color.g, s.color.b, s.color.a)
+}

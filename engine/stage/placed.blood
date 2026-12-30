@@ -1,0 +1,216 @@
+namespace stage
+
+/// A lamp that shines in every direction. With [[Frame.light]] it is stopped by walls; without, keep its reach inside
+/// the room.
+@derive(Copy)
+pub struct Lamp {
+    pub position: math.Vec3
+    /// Metres after which it gives no light.
+    pub reach: f32
+    /// Light on a white surface one metre away.
+    pub color: Color
+    /// Radius of the glowing ball, which softens its highlight.
+    pub size: f32 = 0.05
+    /// Which lamps are switched together, 0 to 7. Only [[Frame.light]] uses it.
+    pub group: u32 = 0
+    /// Set by [[Frame.light]]: 1 more than the lamp's place in the [[Lighting]], or 0 for no shadow.
+    pub shadow: u32 = 0
+}
+
+/// A flat mirror. The normal points out of the glass, towards whoever looks into it.
+@derive(Copy)
+pub struct MirrorPlane {
+    pub point: math.Vec3
+    pub normal: math.Vec3
+}
+
+/// Copies of one part that follow each other in the buffer.
+@derive(Copy)
+pub struct Draw {
+    first_index: u32
+    index_count: u32
+    first: u32
+    count: u32
+}
+
+/// Model copies for one image. Each view gets its own list, without the copies it cannot see.
+pub struct Placed {
+    parts: Vec<ModelPart>
+    copies: Vec<Placement>
+}
+
+pub fn Placed.new() -> Placed { Placed { parts: [], copies: [] } }
+
+/// Shows copies of the parts of `model`, which must be the one the demo gave the host.
+pub fn Frame.place(mut f: Frame, model: Model, copies: [Placement]) {
+    if f.placed.parts.is_empty() { f.placed.parts = model.parts.clone() }
+    for c in copies { f.placed.copies.push(c) }
+}
+
+/// One picture that the hosts draw from the model: what it can see and which layer it shows.
+priv struct View {
+    planes: Vec<math.Vec4>
+    layer: Layer
+    /// Copies with a smaller radius are left out.
+    smallest: f32
+    /// The same, for each metre away from `eye`.
+    smallest_per_metre: f32
+    eye: math.Vec3
+}
+
+/// The six sides of what a matrix shows, each pointing inwards.
+priv fn sides(m: math.Mat4) -> Vec<math.Vec4> {
+    let row = m.transpose()
+    let out: Vec<math.Vec4> = []
+    for p in [row.w_axis.add(row.x_axis), row.w_axis.sub(row.x_axis), row.w_axis.add(row.y_axis), row.w_axis.sub(row.y_axis), row.z_axis, row.w_axis.sub(row.z_axis)] {
+        let long = std.f32.sqrt(p.x * p.x + p.y * p.y + p.z * p.z)
+        if long > 1e-9 { out.push(p.scale(1.0 / long)) }
+    }
+    out
+}
+
+/// Copies and draws for every view, in the order the hosts expect.
+priv struct Packed {
+    bytes: std.bytes.Bytes
+    count: u32
+    draws: std.bytes.Bytes
+    /// How many draws each view has.
+    counts: Vec<u32>
+}
+
+priv fn listed(p: Placed, views: [View]) -> Packed {
+    let out = Packed { bytes: std.bytes.Bytes.new(), count: 0, draws: std.bytes.Bytes.new(), counts: [] }
+    let balls: Vec<math.Vec4> = []
+    for c in p.copies {
+        let part = p.parts[c.part.index.to_u64()]
+        let at = c.position.add(c.rotation.mul_vec3(part.center))
+        balls.push(at.extend(part.radius))
+    }
+    for v in views {
+        let starts: Vec<u32> = Vec.filled(p.parts.len() + 1, 0u32)
+        let seen: Vec<u32> = []
+        for i in 0..p.copies.len() {
+            let part = p.copies[i].part.index.to_u64()
+            if p.parts[part].layer != v.layer || !v.sees(balls[i]) { continue }
+            starts[part + 1] += 1
+            seen.push(i.to_u32())
+        }
+        for i in 0..p.parts.len() { starts[i + 1] += starts[i] }
+        let next = starts.clone()
+        let order: Vec<u32> = Vec.filled(seen.len(), 0u32)
+        for i in seen {
+            let part = p.copies[i.to_u64()].part.index.to_u64()
+            order[next[part].to_u64()] = i
+            next[part] += 1
+        }
+        for i in order {
+            let c = p.copies[i.to_u64()]
+            push4(mut out.bytes, c.position.x, c.position.y, c.position.z, 0.0)
+            push4(mut out.bytes, c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w)
+            push_f32(mut out.bytes, c.tint.r)
+            push_f32(mut out.bytes, c.tint.g)
+            push_f32(mut out.bytes, c.tint.b)
+            out.bytes.push_u32_le(c.seed)
+        }
+        let draws: u32 = 0
+        for i in 0..p.parts.len() {
+            let count = starts[i + 1] - starts[i]
+            if count == 0 { continue }
+            let part = p.parts[i]
+            push_draw(mut out.draws, Draw { first_index: part.first_index, index_count: part.index_count, first: out.count + starts[i], count })
+            draws += 1
+        }
+        out.count += order.len().to_u32()
+        out.counts.push(draws)
+    }
+    out
+}
+
+/// The glass that lies on a mirror's plane.
+@derive(Copy)
+priv struct MirrorGlass {
+    /// Where on the screen it is, in pixels: left, top, width, height. All zero when it cannot be seen.
+    window: [u32; 4]
+    middle: math.Vec3
+    /// Half its width and height in metres, for a mirror that hangs upright.
+    half: math.Vec2
+}
+
+priv fn find_mirror(p: Placed, camera: math.Mat4, mirror: MirrorLens, width: f32, height: f32) -> MirrorGlass {
+    let none = MirrorGlass { window: [0; 4], middle: math.Vec3.ZERO, half: math.Vec2 { x: 0.0, y: 0.0 } }
+    let n = mirror.plane.truncate()
+    if n.length_sq() < 0.5 { return none }
+    let out = none
+    let (left, top, right, bottom) = (width, height, 0.0f32, 0.0f32)
+    let near = false
+    for c in p.copies {
+        let part = p.parts[c.part.index.to_u64()]
+        if part.layer != .Mirror { continue }
+        let middle = c.position.add(c.rotation.mul_vec3(part.center))
+        if (n.dot(middle) + mirror.plane.w).abs() > 0.01 { continue }
+        let half = math.Vec3.ZERO
+        for i in 0..8u64 {
+            let h = part.half
+            let corner = c.rotation.mul_vec3(math.Vec3.new(if i & 1 == 0 { h.x } else { -h.x }, if i & 2 == 0 { h.y } else { -h.y }, if i & 4 == 0 { h.z } else { -h.z }))
+            half = half.max(corner.abs())
+            let at = camera.mul_vec4(middle.add(corner).extend(1.0))
+            // A corner behind the camera has no place on the screen, so play safe.
+            if at.w < 0.05 {
+                near = true
+                continue
+            }
+            let (x, y) = ((at.x / at.w * 0.5 + 0.5) * width, (0.5 - at.y / at.w * 0.5) * height)
+            left = std.f32.min(left, x)
+            right = std.f32.max(right, x)
+            top = std.f32.min(top, y)
+            bottom = std.f32.max(bottom, y)
+        }
+        out.middle = middle
+        out.half = math.Vec2 { x: std.f32.sqrt(half.x * half.x + half.z * half.z), y: half.y }
+    }
+    if near {
+        left = 0.0
+        top = 0.0
+        right = width
+        bottom = height
+    }
+    // Uneven glass looks a few pixels to the side.
+    let room = std.f32.ceil(height * 0.004) + 2.0
+    left = std.f32.max(std.f32.floor(left - room), 0.0)
+    top = std.f32.max(std.f32.floor(top - room), 0.0)
+    right = std.f32.min(std.f32.ceil(right + room), width)
+    bottom = std.f32.min(std.f32.ceil(bottom + room), height)
+    if right > left && bottom > top && out.half.y > 0.0 { out.window = [left.to_u32(), top.to_u32(), (right - left).to_u32(), (bottom - top).to_u32()] }
+    out
+}
+
+/// The sides of what a matrix shows inside a rectangle of the screen.
+priv fn narrowed(m: math.Mat4, window: [u32; 4], width: f32, height: f32) -> Vec<math.Vec4> {
+    let row = m.transpose()
+    let left = window[0].to_f32() / width * 2.0 - 1.0
+    let right = (window[0] + window[2]).to_f32() / width * 2.0 - 1.0
+    let high = 1.0 - window[1].to_f32() / height * 2.0
+    let low = 1.0 - (window[1] + window[3]).to_f32() / height * 2.0
+    let out: Vec<math.Vec4> = []
+    for p in [row.x_axis.sub(row.w_axis.scale(left)), row.w_axis.scale(right).sub(row.x_axis), row.y_axis.sub(row.w_axis.scale(low)), row.w_axis.scale(high).sub(row.y_axis)] {
+        let long = std.f32.sqrt(p.x * p.x + p.y * p.y + p.z * p.z)
+        if long > 1e-9 { out.push(p.scale(1.0 / long)) }
+    }
+    out
+}
+
+priv fn View.sees(v: View, ball: math.Vec4) -> bool {
+    let center = ball.truncate()
+    if ball.w < v.smallest + v.smallest_per_metre * center.distance(v.eye) { return false }
+    for p in v.planes {
+        if p.x * center.x + p.y * center.y + p.z * center.z + p.w < -ball.w { return false }
+    }
+    true
+}
+
+priv fn push_draw(mut out: std.bytes.Bytes, d: Draw) {
+    out.push_u32_le(d.first_index)
+    out.push_u32_le(d.index_count)
+    out.push_u32_le(d.first)
+    out.push_u32_le(d.count)
+}

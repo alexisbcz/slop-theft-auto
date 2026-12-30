@@ -1,0 +1,3 @@
+# Build products, recordings and screenshots. Anything here can be rebuilt.
+/out/
+.DS_Store
