@@ -56,7 +56,7 @@ static NSString *printed(uint16_t code) {
   NSMutableSet<NSNumber *> *_keys, *_tapped;
   float _mouseX, _mouseY, _wheel;
   uint32_t _mouseButtons, _mouseTapped, _revision;
-  BOOL _captured;
+  BOOL _captured, _offered;
   double _last, _owed, _checked, _drawn;
   NSDate *_shaderDate;
   CGSize _size;
@@ -291,6 +291,12 @@ static NSString *printed(uint16_t code) {
     [_watch recorded:cost];
 #endif
     [commands commit];
+    // The menu offers the characters once somebody is there to wear them.
+    if (!_offered && gpu.looks && gpu.people) {
+      _offered = YES;
+      uint32_t looks = gpu.looks;
+      [demo tell:TELL_LOOKS bytes:[NSData dataWithBytes:&looks length:sizeof looks]];
+    }
   }
 }
 @end

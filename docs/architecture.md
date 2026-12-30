@@ -20,7 +20,7 @@ functions, written in the demo's `exports.blood`:
 | `stage_abi()` | Version of this table |
 | `stage_mesh(out)` | The one mesh that every shape is made from |
 | `stage_open(seed, motion)` | Starts a demo, gives back a handle. `motion` is `engine/assets/people.motion` |
-| `stage_tell(handle, kind, bytes)` | Key names (1), saved settings (2), the state of the developer tools (3), what a host measured (4), and for saves: all files (6), one to begin from (7), a file was stored or not (8), the window closes (9). Gives 0 when a save was refused |
+| `stage_tell(handle, kind, bytes)` | Key names (1), saved settings (2), the state of the developer tools (3), what a host measured (4), how many characters there are and maybe which one the player is (5), and for saves: all files (6), one to begin from (7), a file was stored or not (8), the window closes (9). Gives 0 when a save was refused |
 | `stage_tick(handle, input)` | One step of 1/60 s. Input is the 64 bytes of `engine/stage/input.blood` |
 | `stage_wish(handle, out)` | What the host should do: hold the pointer, quit, measure, change the drawing size, save the settings |
 | `stage_frame(handle, width, height, out)` | Writes a packet. A negative result is the size it needs |
@@ -68,6 +68,37 @@ recordings a walker still moves and climbs, only without a body, so tests need n
 to keep to and spots worth a stop, and calls `Crowd.think` before `Place.tick`. Ten times a second each person compares
 some thirty ways to go on and takes the one that is nearest to what they want and meets nobody and no wall soon.
 
+## Characters
+
+A person is a mannequin unless their `stage.Person.look` says otherwise: 0 is the mannequin, 1 and up is a character from
+`engine/assets/private/looks.pack`. The same 52 bones bend both. A look that is not in the file, or no file at all, gives the
+mannequin, so everything works without it.
+
+That folder is for artwork that we may use but not pass on. Git ignores it, `./stage check` fails if Git holds anything in it,
+and the web page gets the file only from the server on this computer. `./stage build` copies no assets. Anything that will one
+day publish a demo must leave `paths.privateAssets` out.
+
+- **Who the player is**: the picture page of the menu has a row for it once the file exists and somebody is in the picture. It
+  changes the first of `Frame.people`, so a demo adds its player first. Everybody else keeps the look the demo gave them.
+- **Pictures**: `./stage shot`, `sheet`, `record` and `compare` use the file if it is there, and take `--look 1` for the player
+  and `--looks FILE` for another file. Saved pictures and `check` never use it. `check` compares Mac and web with a file that
+  `tools/assets/test_looks.ts` makes from the mannequin.
+- **Drawing**: `looks` in `graph.json` is the solid part, `looks_cut` has holes (lashes). Neighbours
+  in `Frame.people` with the same look share a draw, so put them next to each other.
+
+The file, little endian, every block on a multiple of 16 bytes:
+
+| Part | Size | Holds |
+| --- | --- | --- |
+| Header | 64 | `0x4b4f4f4c`, version 1, looks, parts, materials, vertices, indices, images, image size, mips, then where looks, parts, vertices, indices and images start, one unused |
+| Looks | 16 each | First part, parts, two unused |
+| Parts | 16 each | First index, indices, material, kind: 0 solid, 1 with holes, 2 an eye: solid, under a wet film |
+| Vertices | 48 each | Position, 4 bones, normal, 4 weights, tangent and side, texture place, one unused. In the mannequin's rest pose |
+| Indices | 4 each | Counted from the first vertex of the file |
+| Images | RGBA8 | Three for each material, each with all its mips: colour (sRGB, alpha is what is not a hole), normal (green is up), occlusion with roughness and metal |
+
+A vertex belongs to one material and kind, which the hosts write into its unused word. That way one draw holds a whole look.
+
 ## Things that move, and falling over
 
 `engine/physics` moves loose boxes and balls: weight, friction, bounce, stacks that go to sleep, and joints that tie two
@@ -113,7 +144,7 @@ Little endian, in this order:
 | Globals | 656 | Matrices, eye, light, sky, fog. Same order as `Globals` in `common.wgsl` |
 | Shapes | 64 each | Centre and radius, rotation, half size, colour and flags |
 | Glyphs | 48 each | Position and size, colour, character, two more numbers. The low ten bits say what it is: 0 a filled panel, 1 a line, 2 a triangle, from 32 a letter, from 128 a letter of the second typeface. The bits above, if any, are one more than the number of the panel that everything outside of is hidden. See `engine/stage/ink.blood` |
-| People | 32 each | Two colours |
+| People | 32 each | Two colours. The fourth number of the first one is the look |
 | Bones | 48 each, 52 per person | Three rows of a matrix |
 | Signs | 64 each | Characters painted in the world |
 | Placements | 48 each | Copies of model parts: position, rotation, tint, seed |

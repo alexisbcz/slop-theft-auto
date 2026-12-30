@@ -10,14 +10,14 @@ export class Renderer {
   /** Measures every pass while it is set, see tools.js. */
   meter;
 
-  /** `assets` is { graph, shaders: {name: wgsl} } and the bytes { font, mesh, body, materials } and maybe { model, light }. */
+  /** `assets` is { graph, shaders: {name: wgsl} } and the bytes { font, mesh, body, materials } and maybe { model, light, looks }. */
   static async create(device, assets) {
     const r = new Renderer(device, assets);
     await r.loadShaders(assets.graph, assets.shaders);
     return r;
   }
 
-  constructor(device, { graph, font, mesh, body, model, materials, light }) {
+  constructor(device, { graph, font, mesh, body, model, materials, light, looks }) {
     this.device = device;
     this.graph = graph;
     this.textures = {};
@@ -41,6 +41,11 @@ export class Renderer {
     }
     this.#loadMaterials(graph.materials, materials);
     this.#loadLight(graph.light, light);
+    /** For each character: where its indices are, by the kind of draw. */
+    this.looks = [];
+    /** How many people the last picture had. */
+    this.people = 0;
+    if (looks) this.#loadLooks(graph.looks, looks);
 
     const f = graph.font;
     if (font.length !== f.width * f.height) throw new Error("the font atlas has the wrong size");
@@ -114,6 +119,79 @@ export class Renderer {
     picture(names.sight, "rg16float", [sightWidth, sightHeight, 1], 4);
   }
 
+  /** engine/assets/private/looks.pack, laid out as in docs/architecture.md. */
+  #loadLooks(names, bytes) {
+    const words = (at, count) => new Uint32Array(bytes.slice(at, at + count * 4).buffer);
+    if (bytes.length < 64) throw new Error("damaged looks file");
+    const [magic, version, looks, parts, materials, vertices, indices, images, size, mips, looksAt, partsAt, verticesAt, indicesAt, imagesAt] = words(0, 16);
+    let texels = 0;
+    for (let mip = 0; mip < mips; mip++) texels += Math.max(1, size >> mip) ** 2;
+    const good = magic === 0x4b4f4f4c && version === 1 && images === materials * 3 && looksAt + looks * 16 <= bytes.length &&
+      partsAt + parts * 16 <= bytes.length && verticesAt + vertices * 48 <= bytes.length &&
+      indicesAt + indices * 4 <= bytes.length && imagesAt + images * texels * 4 <= bytes.length;
+    if (!good) throw new Error("damaged looks file");
+
+    const about = words(looksAt, looks * 4);
+    const part = words(partsAt, parts * 4);
+    const corners = words(indicesAt, indices);
+    const skin = words(verticesAt, vertices * 12);
+    // Each corner learns its material and kind, so that one draw can hold many parts.
+    for (let p = 0; p < parts; p++) {
+      const [first, count, material, kind] = part.subarray(p * 4, p * 4 + 4);
+      if (first + count > indices || material >= materials || kind > 2) throw new Error("damaged looks file");
+      for (let i = first; i < first + count; i++) {
+        if (corners[i] >= vertices) throw new Error("damaged looks file");
+        skin[corners[i] * 12 + 11] = material | kind << 8;
+      }
+    }
+    // Eyes, kind 2, are solid too; only the shader treats them differently.
+    const kinds = { looks: [0, 2], looks_cut: [1] };
+    const sorted = [];
+    let at = 0;
+    for (let l = 0; l < looks; l++) {
+      const [first, count] = about.subarray(l * 4, l * 4 + 2);
+      if (first + count > parts) throw new Error("damaged looks file");
+      this.looks.push(Object.fromEntries(Object.entries(kinds).map(([name, held]) => {
+        const from = at;
+        for (let p = first; p < first + count; p++) {
+          if (!held.includes(part[p * 4 + 3])) continue;
+          sorted.push(corners.subarray(part[p * 4], part[p * 4] + part[p * 4 + 1]));
+          at += part[p * 4 + 1];
+        }
+        return [name, [from, at - from]];
+      })));
+    }
+    const all = new Uint32Array(at);
+    at = 0;
+    for (const s of sorted) all.set(s, at), at += s.length;
+    this.lookIndices = this.#buffer(new Uint8Array(all.buffer), GPUBufferUsage.INDEX);
+    this.buffers[names.vertices] = this.#buffer(new Uint8Array(skin.buffer), GPUBufferUsage.STORAGE);
+
+    at = imagesAt;
+    const textures = names.images.map((name, i) =>
+      this.textures[name] = this.device.createTexture({
+        label: name,
+        size: [size, size, materials],
+        mipLevelCount: mips,
+        format: i === 0 ? "rgba8unorm-srgb" : "rgba8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+    );
+    for (let image = 0; image < images; image++) {
+      for (let mip = 0; mip < mips; mip++) {
+        const side = Math.max(1, size >> mip);
+        const length = side * side * 4;
+        this.device.queue.writeTexture(
+          { texture: textures[image % 3], mipLevel: mip, origin: [0, 0, Math.floor(image / 3)] },
+          bytes.subarray(at, at + length),
+          { bytesPerRow: side * 4, rowsPerImage: side },
+          [side, side, 1],
+        );
+        at += length;
+      }
+    }
+  }
+
   #buffer(bytes, usage) {
     const buffer = this.device.createBuffer({ size: bytes.length, usage: usage | GPUBufferUsage.COPY_DST });
     this.device.queue.writeBuffer(buffer, 0, bytes);
@@ -143,11 +221,13 @@ export class Renderer {
             fragment: draw.fragment && {
               module,
               entryPoint: draw.fragment,
-              targets: [{
-                format: color.format,
-                blend: draw.blend ? { color: one, alpha: one } : undefined,
-                writeMask: draw.paint === false ? 0 : GPUColorWrite.ALL,
-              }],
+              targets: color
+                ? [{
+                  format: color.format,
+                  blend: draw.blend ? { color: one, alpha: one } : undefined,
+                  writeMask: draw.paint === false ? 0 : GPUColorWrite.ALL,
+                }]
+                : [],
             },
             primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: draw.cull ?? "none" },
             depthStencil: depth && {
@@ -229,6 +309,23 @@ export class Renderer {
     return group;
   }
 
+  /** Who is drawn with what: lists of first index, index count, first person, people. Neighbours who look the same share
+   * a draw. Whoever has a look that is not in the file is a mannequin. */
+  #crowd(people, size) {
+    const crowd = { people: [], looks: [], looks_cut: [] };
+    const total = people.byteLength / size;
+    const look = (i) => {
+      const l = people.getUint32(i * size + 12, true);
+      return l > this.looks.length ? 0 : l;
+    };
+    for (let first = 0, end; first < total; first = end) {
+      for (end = first + 1; end < total && look(end) === look(first);) end++;
+      const drawn = look(first) ? this.looks[look(first) - 1] : { people: [0, this.meshes.people.count] };
+      for (const [name, [from, count]] of Object.entries(drawn)) if (count) crowd[name].push([from, count, first, end - first]);
+    }
+    return crowd;
+  }
+
   /** Records one image into `encoder` and returns the texture that will hold it. */
   draw(packet, encoder) {
     const layout = this.graph.packet;
@@ -240,7 +337,7 @@ export class Renderer {
     if (version !== layout.version) throw new Error(`packet version ${version}, graph.json has ${layout.version}`);
     const shapes = head.getUint32(8, true);
     const glyphs = head.getUint32(12, true);
-    const people = head.getUint32(24, true);
+    const people = this.people = head.getUint32(24, true);
     const signs = head.getUint32(28, true);
     const placements = head.getUint32(32, true);
     // Every view has its own list of draws, one after another.
@@ -264,6 +361,7 @@ export class Renderer {
     this.#fill("globals", take(layout.globals), GPUBufferUsage.UNIFORM);
     this.#fill("shapes", take(shapes * layout.shape), GPUBufferUsage.STORAGE);
     this.#fill("glyphs", take(glyphs * layout.glyph), GPUBufferUsage.STORAGE);
+    const crowd = this.#crowd(new DataView(packet.buffer, packet.byteOffset + at, people * layout.person), layout.person);
     this.#fill("people", take(people * layout.person), GPUBufferUsage.STORAGE);
     this.#fill("bones", take(people * layout.bones * layout.bone), GPUBufferUsage.STORAGE);
     this.#fill("signs", take(signs * layout.sign), GPUBufferUsage.STORAGE);
@@ -271,7 +369,7 @@ export class Renderer {
     const list = take(listed * layout.draw);
     const draws = new DataView(list.buffer, list.byteOffset, list.byteLength);
     this.#fill("lamps", take(lamps * layout.lamp), GPUBufferUsage.STORAGE);
-    const amounts = { shapes, glyphs, people, signs };
+    const amounts = { shapes, glyphs, signs };
     if (at !== packet.length) throw new Error("the frame packet has the wrong length");
 
     this.meter?.begin({ shapes, glyphs, people, signs, lamps, copies: placements, width: this.renderWidth, height: this.renderHeight });
@@ -312,9 +410,17 @@ export class Renderer {
       if (pass.mirror !== undefined) encoded.setScissorRect(...windows[pass.mirror]);
       for (const draw of pass.draws) {
         if (layers[draw.draw] === 0) continue;
+        const groups = crowd[draw.draw];
+        if (groups && !groups.length) continue;
         encoded.setPipeline(this.pipelines.get(draw));
         encoded.setBindGroup(0, this.#group(draw));
-        if (layers[draw.draw]) {
+        if (groups) {
+          encoded.setIndexBuffer(draw.draw === "people" ? this.meshes.people.indices : this.lookIndices, "uint32");
+          for (const [from, indices, first, copies] of groups) {
+            count(indices, copies);
+            encoded.drawIndexed(indices, copies, from, 0, first);
+          }
+        } else if (layers[draw.draw]) {
           encoded.setIndexBuffer(this.modelIndices, "uint32");
           const first = firsts[draw.draw];
           for (let i = first; i < first + layers[draw.draw]; i++) {

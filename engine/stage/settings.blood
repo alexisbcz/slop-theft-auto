@@ -11,6 +11,7 @@ const ACTION_BUTTONS: [u32; 7] = [BUTTON_JUMP, BUTTON_SPRINT, BUTTON_CROUCH, BUT
 
 const SETTINGS_VERSION: u8 = 1
 const SETTINGS_BYTES: u64 = 8
+const MOST_LOOKS: u32 = 255
 
 /// What the player chose in the menu. Hosts keep it between visits without looking inside.
 @derive(Copy, Eq)
@@ -27,6 +28,8 @@ pub struct Settings {
     pub invert: bool = false
     pub layout: Layout = .Auto
     pub keys: [u32; 11] = DEFAULT_KEYS
+    /// Who the player is: 0 the mannequin, 1 and up a character.
+    pub look: u32 = 0
 }
 
 /// Low, medium, high. Returns `None` for a mix the player made.
@@ -65,6 +68,7 @@ pub fn Settings.encode(s: Settings) -> std.bytes.Bytes {
         out.push_byte(x.to_u8())
     }
     for key in s.keys { out.push_byte(key.to_u8()) }
+    out.push_byte(s.look.to_u8())
     out
 }
 
@@ -84,7 +88,7 @@ priv fn Settings.free_key(s: Settings, count: u64, wanted: u32) -> u32 {
 
 /// Anything unknown or out of range gives the defaults: a saved file must never stop a demo.
 pub fn Settings.decode(b: [u8]) -> Settings {
-    if b.len() < SETTINGS_BYTES || b.len() > SETTINGS_BYTES + ACTION_COUNT || b[0] != SETTINGS_VERSION { return Settings {} }
+    if b.len() < SETTINGS_BYTES || b.len() > SETTINGS_BYTES + ACTION_COUNT + 1 || b[0] != SETTINGS_VERSION { return Settings {} }
     let s = Settings {
         scale: b[1].to_u32(),
         shadows: b[2].to_u32(),
@@ -100,9 +104,11 @@ pub fn Settings.decode(b: [u8]) -> Settings {
         },
     }
     // Settings saved before an action existed have no key for it. It gets the usual one, unless that is taken.
-    let saved = b.len() - SETTINGS_BYTES
+    let saved = std.num.min(b.len() - SETTINGS_BYTES, ACTION_COUNT)
     for i in 0..saved { s.keys[i] = b[SETTINGS_BYTES + i].to_u32() }
     for i in saved..ACTION_COUNT { s.keys[i] = s.free_key(saved, s.keys[i]) }
+    // After all the keys. Older files end before it.
+    if b.len() > SETTINGS_BYTES + ACTION_COUNT { s.look = b[SETTINGS_BYTES + ACTION_COUNT].to_u32() }
     let good = s.scale >= 50 && s.scale <= 100 && s.shadows <= 2 && s.contact <= 2
         && s.view >= 70 && s.view <= 140 && s.mouse >= 10 && s.mouse <= 250
     if good { s } else { Settings {} }

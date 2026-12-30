@@ -6,6 +6,9 @@ export const out = join(root, "out");
 export const graphFile = join(root, "engine/render/graph.json");
 export const fontFile = join(root, "engine/assets/font.r8");
 export const bodyFile = join(root, "engine/assets/people.body");
+/** Artwork that may be used but not passed on. Git ignores the folder, and nothing meant for others may copy from it. */
+export const privateAssets = join(root, "engine/assets/private");
+export const looksFile = join(privateAssets, "looks.pack");
 export const motionFile = join(root, "engine/assets/people.motion");
 export const materialSource = join(root, "engine/assets/materials");
 export const materialFile = join(root, "out/materials.pack");

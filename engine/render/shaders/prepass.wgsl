@@ -27,6 +27,12 @@ fn vs_prepass_person(@builtin(vertex_index) i: u32, @builtin(instance_index) n: 
   return out;
 }
 
+@vertex
+fn vs_prepass_look(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Out {
+  let c = dressed(i, n);
+  return Out(globals.view_proj * vec4f(c.world, 1.0), (globals.view * vec4f(c.normal, 0.0)).xyz);
+}
+
 @fragment
 fn fs_prepass(in: Out) -> @location(0) vec4f {
   return vec4f(normalize(in.normal), 1.0);

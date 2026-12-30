@@ -1,6 +1,7 @@
 // Usage: host_mac --library DEMO.dylib --graph graph.json --shaders DIR --font font.r8
 //        --body people.body --motion people.motion --keys keys.json --materials materials.pack [options]
 //   --light FILE           what tools/light worked out for this demo
+//   --looks FILE           characters, see docs/architecture.md; --look N makes the player the Nth of them
 //   --describe FILE        write the model and what the light tool needs to know, or nothing if it needs none, and stop
 //   --width N --height N   output size (1280 x 720)
 //   --scale S              draw at S times the size and rebuild with MetalFX (1)
@@ -114,7 +115,12 @@ int main(int argc, const char **argv) {
                                      mesh:demo.mesh body:contents(@"body")
                                     model:demo.model
                                 materials:required(@"materials")
-                                    light:option(@"light") ? contents(@"light") : nil];
+                                    light:option(@"light") ? contents(@"light") : nil
+                                    looks:option(@"looks") ? [NSData dataWithContentsOfFile:option(@"looks")] : nil];
+    if (option(@"look")) {
+      uint32_t told[] = {gpu.looks, (uint32_t)number(@"look", 0)};
+      [demo tell:TELL_LOOKS bytes:[NSData dataWithBytes:told length:sizeof told]];
+    }
     if (option(@"window")) fillSaves(demo, option(@"saves"));
     if (option(@"load") && ![demo tell:TELL_BEGIN bytes:contents(@"load")]) {
       fail(@"the demo refused %@: damaged, from a newer version, or of another demo", option(@"load"));

@@ -12,6 +12,8 @@ const TELL_NAMES: u32 = 1
 const TELL_SETTINGS: u32 = 2
 const TELL_TOOLS: u32 = 3
 const TELL_MEASURED: u32 = 4
+/// How many characters there are besides the mannequin, and optionally which one the player starts as.
+const TELL_LOOKS: u32 = 5
 /// Every save on this computer, once, before the first tick. See [[Shelf.fill]].
 const TELL_SAVES: u32 = 6
 /// One save to begin from, before the first tick.
@@ -55,6 +57,8 @@ pub struct Session {
     pub yields: bool
     /// The saves. Without a demo's name on it, the menu does not speak of them.
     shelf: Shelf
+    /// Characters the player can choose from. Without any, the menu does not speak of them.
+    looks: u32
 }
 
 pub fn Session.new() -> Session {
@@ -71,6 +75,7 @@ pub fn Session.new() -> Session {
         tools: Tools.new(),
         yields: false,
         shelf: Shelf.new(""),
+        looks: 0,
     }
 }
 
@@ -83,6 +88,10 @@ pub fn Session.tell(mut s: Session, kind: u32, bytes: [u8]) {
     if kind == TELL_TOOLS { s.tools.set(bytes) }
     if kind == TELL_MEASURED { s.tools.seen = Measured.decode(bytes) }
     s.shelf.tell(kind, bytes)
+    if kind == TELL_LOOKS && bytes.len() >= 4 {
+        s.looks = std.num.min(read_u32(bytes, 0), MOST_LOOKS)
+        if bytes.len() >= 8 { s.settings.look = std.num.min(read_u32(bytes, 4), s.looks) }
+    }
 }
 
 /// What the host should do: flags, picture scale in percent, settings revision, then the settings to save.

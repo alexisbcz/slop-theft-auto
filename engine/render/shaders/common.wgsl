@@ -54,7 +54,7 @@ struct Glyph {
 }
 
 struct Person {
-  body: vec4f,
+  body: vec4f,      // colour, then the look, which only the hosts read
   joints: vec4f,
 }
 
@@ -63,6 +63,18 @@ struct SkinVertex {
   bones: u32,       // four bytes
   normal: vec3f,
   weights: u32,     // three bytes, then which of the two colours
+}
+
+// One corner of a character from looks.pack.
+struct LookVertex {
+  position: vec3f,
+  bones: u32,       // four bytes
+  normal: vec3f,
+  weights: u32,     // four bytes
+  tangent: u32,     // four signed bytes, the last one the side
+  u: f32,
+  v: f32,
+  paint: u32,       // material, then 256 times the kind; the hosts fill it in
 }
 
 struct Sign {
@@ -136,7 +148,7 @@ struct LightInfo {
 @group(0) @binding(5) var shadow_sampler: sampler_comparison;
 @group(0) @binding(6) var normal_map: texture_2d<f32>;
 @group(0) @binding(7) var depth_map: texture_depth_2d;
-@group(0) @binding(8) var ao_raw_map: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read> look_skin: array<LookVertex>;
 @group(0) @binding(9) var ao_map: texture_2d<f32>;
 @group(0) @binding(10) var font_map: texture_2d<f32>;
 @group(0) @binding(11) var linear_sampler: sampler;
@@ -158,6 +170,10 @@ struct LightInfo {
 @group(0) @binding(27) var light_map: texture_2d<f32>;
 @group(0) @binding(28) var light_sight: texture_2d<f32>;
 @group(0) @binding(29) var meter_map: texture_2d<f32>;
+@group(0) @binding(32) var ao_raw_map: texture_2d<f32>;
+@group(0) @binding(34) var look_color: texture_2d_array<f32>;
+@group(0) @binding(35) var look_normal: texture_2d_array<f32>;
+@group(0) @binding(36) var look_surface: texture_2d_array<f32>;
 @group(0) @binding(33) var second_mirror_map: texture_2d<f32>;
 @group(0) @binding(30) var bloom_a: texture_2d<f32>;
 @group(0) @binding(31) var bloom_b: texture_2d<f32>;
@@ -217,6 +233,36 @@ fn skinned(i: u32, n: u32) -> Skinned {
   out.normal = vec3f(dot(x.xyz, v.normal), dot(y.xyz, v.normal), dot(z.xyz, v.normal));
   out.color = select(people[n].body.rgb, people[n].joints.rgb, (v.weights >> 24u) != 0u);
   return out;
+}
+
+struct LookCorner {
+  world: vec3f,
+  normal: vec3f,
+  tangent: vec4f,
+  uv: vec2f,
+  paint: u32,
+}
+
+// One corner of a character, bent by the same bones as the mannequin.
+fn dressed(i: u32, n: u32) -> LookCorner {
+  let v = look_skin[i];
+  let weight = unpack4x8unorm(v.weights);
+  var x = vec4f(0.0);
+  var y = vec4f(0.0);
+  var z = vec4f(0.0);
+  for (var k = 0u; k < 4u; k++) {
+    let row = (n * PERSON_BONES + ((v.bones >> (k * 8u)) & 255u)) * 3u;
+    x += bones[row] * weight[k];
+    y += bones[row + 1u] * weight[k];
+    z += bones[row + 2u] * weight[k];
+  }
+  let p = vec4f(v.position, 1.0);
+  let t = unpack4x8snorm(v.tangent);
+  return LookCorner(
+    vec3f(dot(x, p), dot(y, p), dot(z, p)),
+    vec3f(dot(x.xyz, v.normal), dot(y.xyz, v.normal), dot(z.xyz, v.normal)),
+    vec4f(dot(x.xyz, t.xyz), dot(y.xyz, t.xyz), dot(z.xyz, t.xyz), select(-1.0, 1.0, t.w >= 0.0)),
+    vec2f(v.u, v.v), v.paint);
 }
 
 struct Placed {

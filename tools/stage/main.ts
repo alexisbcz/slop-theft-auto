@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path/posix";
+import { testLooks } from "../assets/test_looks.ts";
 import * as agents from "./agents.ts";
 import { build, buildMac, buildShaders, buildWeb, type Target, webShaders } from "./build.ts";
 import { lateDerivatives } from "./derivatives.ts";
 import { ALLOWED, describe, difference, differencePicture } from "./compare.ts";
 import { buildSaveTool, listSaves, saveFile, showSave } from "./saves.ts";
-import { frames, hostArguments } from "./frames.ts";
+import { frames, hostArguments, type Request } from "./frames.ts";
 import { readPng, writePng, writeSheet, writeVideo } from "./images.ts";
 import { INPUT_BYTES } from "../../engine/host_web/demo.js";
 import * as paths from "./paths.ts";
@@ -32,7 +33,7 @@ Look
   record DEMO           a video               --seconds 10 --input FILE --fps 60 --smooth --master
       --view NAME         normal, overdraw, triangles or lamps
       --without LIST      leave out mirrors, lamps, shadows, ... (separate them with commas)
-      common options:     --size 1920x1080 --web --scale 0.5 --out FILE
+      common options:     --size 1920x1080 --web --scale 0.5 --out FILE --look 1 --looks FILE
 
 Check
   check                 what your changes can affect: a demo alone, or everything after a change to the engine
@@ -97,12 +98,18 @@ function size(otherwise: string): [number, number] {
 }
 
 const output = (folder: string, file: string) => options.out ?? join(paths.out, folder, file);
-let looks: { view?: number; without?: number } = {};
+let pictures: { view?: number; without?: number } = {};
+/** The characters on this computer, if there are any. */
+const wardrobe = (): Pick<Request, "looks" | "look"> => ({
+  looks: options.looks ?? (existsSync(paths.looksFile) ? paths.looksFile : undefined),
+  look: options.look === undefined ? undefined : number("look", 0),
+});
 const shared = () => ({
   scale: options.scale ? number("scale", 1) : undefined,
   input: options.input,
   load: options.load && saveFile(rest[0], options.load),
-  ...looks,
+  ...pictures,
+  ...wardrobe(),
 });
 
 /** Numbers for `--view` and `--without`. */
@@ -167,7 +174,7 @@ async function runWeb(name: string) {
 }
 
 async function shot(name: string) {
-  looks = await toolChoice();
+  pictures = await toolChoice();
   await build([name], [target]);
   const [width, height] = size("1920x1080");
   const tick = number("tick", 60);
@@ -205,12 +212,12 @@ async function record(name: string) {
 }
 
 /** Draws the same ticks on Mac and web and measures the gap. */
-async function compare(name: string, ticks: number[], [width, height]: [number, number], load = shared().load): Promise<string[]> {
+async function compare(name: string, ticks: number[], [width, height]: [number, number], who: Pick<Request, "looks" | "look" | "load"> = {}): Promise<string[]> {
   const problems: string[] = [];
   for (const tick of ticks) {
-    const request = { demo: name, width, height, from: tick, to: tick, step: 1, input: options.input, load };
+    const request = { demo: name, width, height, from: tick, to: tick, step: 1, input: options.input, ...who };
     const [[mac], [web]] = await Promise.all([frames("mac", request), frames("web", request)]);
-    if (options.browser) web.pixels = await browserPixels(name, tick, width, height);
+    if (options.browser) web.pixels = await browserPixels(name, tick, width, height, who.look);
     const d = difference(mac.pixels, web.pixels);
     console.log(`${name} tick ${tick}: ${describe(d)}`);
     if (mac.hash !== web.hash) problems.push(`${name} tick ${tick}: the demo itself behaves differently on Mac and web`);
@@ -223,9 +230,9 @@ async function compare(name: string, ticks: number[], [width, height]: [number, 
   return problems;
 }
 
-async function browserPixels(name: string, tick: number, width: number, height: number): Promise<Uint8Array> {
+async function browserPixels(name: string, tick: number, width: number, height: number, look?: number): Promise<Uint8Array> {
   const server = serve(number("port", 8421));
-  console.log(`open ${server.url}/?demo=${name}&capture&tick=${tick}&width=${width}&height=${height}`);
+  console.log(`open ${server.url}/?demo=${name}&capture&tick=${tick}&width=${width}&height=${height}${look === undefined ? "" : `&look=${look}`}`);
   const pixels = await server.capture();
   await server.close();
   return pixels;
@@ -283,6 +290,10 @@ async function checkThese(names: string[], packages?: string[]) {
       run("deno", ["test", "--quiet", "--allow-read", "--no-config", "--no-lock", join(paths.root, "tools/stage")], paths.root),
     ]);
   });
+  await step("private files stay private", async () => {
+    const tracked = await run("git", ["ls-files", paths.privateAssets], paths.root);
+    if (tracked) throw new Problem(`Git must not hold these, they may not be passed on:\n${tracked}`);
+  });
   if (!names.length) return;
   await step("shaders keep to browser rules", async () => {
     report(Object.entries(await webShaders()).flatMap(([name, source]) => lateDerivatives(name, source)));
@@ -294,6 +305,14 @@ async function checkThese(names: string[], packages?: string[]) {
     report(all.flat());
   });
   await step("old saves still load", async () => report((await Promise.all(names.map(loadOldSaves))).flat()));
+  await step("characters match too", async () => {
+    // Made here from the mannequin, so this works without any private file.
+    const file = join(paths.out, "test_looks.pack");
+    await Deno.writeFile(file, testLooks(await Deno.readFile(paths.bodyFile)));
+    // One demo of plain shapes, one with worked-out light and a mirror.
+    const all = await Promise.all(["heights", "light_room"].filter((n) => names.includes(n)).map((n) => compare(n, [90], [1280, 720], { looks: file, look: 1 })));
+    report(all.flat());
+  });
 }
 
 /** Loads every save of an older version on Mac and web, and checks that both go on in the same way. */
@@ -301,7 +320,7 @@ async function loadOldSaves(name: string): Promise<string[]> {
   const folder = paths.oldSaves(name);
   const files = existsSync(folder) ? [...Deno.readDirSync(folder)].map((f) => f.name).filter((f) => f.endsWith(".slop")).sort() : [];
   const problems: string[] = [];
-  for (const file of files) problems.push(...await compare(name, [0, 90], [640, 360], join(folder, file)));
+  for (const file of files) problems.push(...await compare(name, [0, 90], [640, 360], { load: join(folder, file) }));
   return problems;
 }
 
@@ -424,7 +443,7 @@ const commands: Record<string, () => Promise<unknown>> = {
     const name = demo();
     await build([name], ["mac", "web"]);
     const ticks = (options.ticks ?? "0,60,240").split(",").map(Number);
-    report(await compare(name, ticks, size("1280x720")));
+    report(await compare(name, ticks, size("1280x720"), { ...wardrobe(), load: shared().load }));
   },
   golden: async () => {
     const name = demo();

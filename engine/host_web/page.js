@@ -13,6 +13,11 @@ const bytes = async (path) => {
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
 };
+/** Only the server on this computer has the characters. Without them people are mannequins. */
+const looksIfAny = async () => {
+  const response = await fetch("/looks.pack", { cache: "no-store" });
+  return response.ok ? new Uint8Array(await response.arrayBuffer()) : undefined;
+};
 const show = (error) => {
   problem.hidden = false;
   problem.textContent = String(error?.message ?? error);
@@ -28,7 +33,7 @@ async function start() {
   const device = await adapter.requestDevice({ requiredFeatures: clocks });
   device.onuncapturederror = (e) => show(e.error);
   const json = (path) => fetch(path, { cache: "no-store" }).then((r) => r.json());
-  const [graph, shaders, keys, font, body, motion, materials, wasm] = await Promise.all([
+  const [graph, shaders, keys, font, body, motion, materials, looks, wasm] = await Promise.all([
     json("/graph.json"),
     json("/shaders.json"),
     json("/keys.json"),
@@ -36,12 +41,13 @@ async function start() {
     bytes("/people.body"),
     bytes("/people.motion"),
     bytes("/materials.pack"),
+    looksIfAny(),
     bytes(`/demos/${name}.wasm`),
   ]);
   document.title = name;
   const demo = await Demo.load(wasm, motion);
   const light = demo.light() && await bytes(`/light/${name}.light`);
-  const renderer = await Renderer.create(device, { graph, shaders, font, body, materials, light, mesh: demo.mesh(), model: demo.model() });
+  const renderer = await Renderer.create(device, { graph, shaders, font, body, materials, light, looks, mesh: demo.mesh(), model: demo.model() });
   if (query.has("capture")) return capture(demo, renderer);
   play(demo, renderer, device, new Controls(canvas, keys.keys), tools);
 }
@@ -49,6 +55,7 @@ async function start() {
 /** Draws one tick at an exact size and sends the pixels to the tools, for `./stage compare --browser`. */
 async function capture(demo, renderer) {
   const [tick, width, height] = ["tick", "width", "height"].map((k) => Number(query.get(k)));
+  if (query.has("look")) demo.tellLooks(renderer.looks.length, Number(query.get("look")));
   while (demo.ticks < tick) demo.tick();
   renderer.resize(width, height);
   const pixels = await renderer.read(demo.frame(width, height));
@@ -74,6 +81,7 @@ function play(demo, renderer, device, controls, tools) {
     demo.tell(TELL.leaving, new Uint8Array());
     storeSaves(demo, name);
   });
+  let offered = false;
 
   let last = 0;
   let owed = 0;
@@ -114,6 +122,11 @@ function play(demo, renderer, device, controls, tools) {
         const [move, build, record] = [moved - begun, built - moved, performance.now() - built];
         watch.recorded(Object.assign(renderer.meter.frame, { tick: demo.ticks, move, build, record }));
         renderer.meter.finish().catch(() => {});
+      }
+      // The menu offers the characters once somebody is there to wear them.
+      if (!offered && renderer.looks.length && renderer.people) {
+        offered = true;
+        demo.tellLooks(renderer.looks.length);
       }
       requestAnimationFrame(step);
     } catch (error) {

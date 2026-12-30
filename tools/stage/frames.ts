@@ -26,6 +26,10 @@ export interface Request {
   without?: number;
   /** A save to begin from. */
   load?: string;
+  /** A file of characters. Without one everybody is a mannequin, which is what saved pictures and checks rely on. */
+  looks?: string;
+  /** Which character the player is. */
+  look?: number;
 }
 
 export interface Frame {
@@ -46,6 +50,8 @@ export function hostArguments(r: Request): string[] {
   if (r.input) list.push("--input", r.input);
   if (r.view || r.without) list.push("--view", String(r.view ?? 0), "--leave-out", String(r.without ?? 0));
   if (r.load) list.push("--load", r.load);
+  if (r.looks) list.push("--looks", r.looks);
+  if (r.look !== undefined) list.push("--look", String(r.look));
   return list;
 }
 
@@ -72,7 +78,7 @@ async function macFrames(r: Request): Promise<Frame[]> {
 }
 
 /** Everything a web renderer needs for one demo. */
-export async function webAssets(name: string, demo: Demo, shaders: Record<string, string>) {
+export async function webAssets(name: string, demo: Demo, shaders: Record<string, string>, looks?: string) {
   return {
     graph: await readGraph(),
     shaders,
@@ -82,6 +88,7 @@ export async function webAssets(name: string, demo: Demo, shaders: Record<string
     model: demo.model(),
     materials: await Deno.readFile(paths.materialFile),
     light: demo.light() && await Deno.readFile(paths.lightFile(name)),
+    looks: looks ? await Deno.readFile(looks) : undefined,
   };
 }
 
@@ -93,8 +100,9 @@ export async function* webFrames(r: Request): AsyncGenerator<Frame> {
   device.addEventListener("uncapturederror", (e) => problem ??= (e as GPUUncapturedErrorEvent).error.message);
   const demo = await Demo.load(await Deno.readFile(paths.wasmFile(r.demo)), await Deno.readFile(paths.motionFile));
   if (r.load) demo.begin(await Deno.readFile(r.load));
-  const renderer = await Renderer.create(device, await webAssets(r.demo, demo, await webShaders()));
+  const renderer = await Renderer.create(device, await webAssets(r.demo, demo, await webShaders(), r.looks));
   if (r.view || r.without) demo.tell(TELL.tools, toolState(false, 0, r.view ?? 0, r.without ?? 0));
+  if (r.look !== undefined) demo.tellLooks(renderer.looks.length, r.look);
   renderer.resize(r.width, r.height, r.scale ?? 1);
   const inputs = r.input ? await Deno.readFile(r.input) : new Uint8Array();
   for (let tick = r.from; tick <= r.to; tick += r.step) {

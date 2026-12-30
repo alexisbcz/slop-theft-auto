@@ -12,7 +12,7 @@ pub fn Session.rows(s: Session) -> u64 {
     match s.page {
         .Closed => 0
         .Main => s.ways().len()
-        .Picture => 6
+        .Picture => if s.looks > 0 { 7 } else { 6 }
         .Controls => KEYS_FROM + ACTION_COUNT + 1
         .Tools => TOOL_ROWS
         .Save => SLOTS + 1
@@ -102,7 +102,7 @@ priv fn Session.row_at(s: Session, x: f32, y: f32) -> Option<u64> {
 /// Whether the selected row holds a value that goes up and down.
 pub fn Session.steps(s: Session) -> bool {
     match s.page {
-        .Picture => s.row < 5
+        .Picture => s.row + 1 < s.rows()
         .Controls => s.row < KEYS_FROM
         .Tools => s.row < TOOL_ROWS - 1
         _ => false
@@ -150,7 +150,8 @@ pub fn Session.step(mut s: Session, by: i32) {
             1 => { n.scale = turn(n.scale, by, 50, 100, 5) }
             2 => { n.shadows = turn(n.shadows, by, 0, 2, 1) }
             3 => { n.contact = turn(n.contact, by, 0, 2, 1) }
-            _ => { n.view = turn(n.view, by, 70, 140, 5) }
+            4 => { n.view = turn(n.view, by, 70, 140, 5) }
+            _ => { n.look = turn(std.num.min(n.look, s.looks), by, 0, s.looks, 1) }
         }
     } else {
         match s.row {
@@ -180,6 +181,7 @@ const INK: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
 pub fn Session.draw(s: Session, mut f: Frame) {
     f.quality = s.settings.quality()
     f.camera.fov = std.num.min(f.camera.fov * s.settings.view.to_f32() / 100.0, 110.0)
+    if f.people.len() > 0 && s.settings.look > 0 { f.people[0].look = s.settings.look }
     s.tools.leave_out(mut f)
     s.tools.draw(mut f)
     if s.page == .Closed {
@@ -264,7 +266,10 @@ pub fn Session.row_name(s: Session, row: u64) -> str {
             .Quit => "QUIT"
         }
         .Save | .Load => if row + 1 == s.rows() { "BACK" } else { slot_name(row) }
-        .Picture => ["QUALITY", "DRAWING SIZE", "SHADOWS", "CONTACT SHADOWS", "FIELD OF VIEW", "BACK"][row].clone()
+        .Picture => {
+            if row + 1 == s.rows() { return "BACK" }
+            ["QUALITY", "DRAWING SIZE", "SHADOWS", "CONTACT SHADOWS", "FIELD OF VIEW", "PLAYER"][row].clone()
+        }
         _ => {
             if row < KEYS_FROM { return ["KEYBOARD", "MOUSE SPEED", "MOUSE UP / DOWN"][row].clone() }
             if row < KEYS_FROM + ACTION_COUNT { ACTIONS[row - KEYS_FROM].clone() } else { "BACK" }
@@ -281,6 +286,7 @@ pub fn Session.row_value(s: Session, row: u64) -> str {
             2 => level_name(n.shadows)
             3 => level_name(n.contact)
             4 => "${n.view}%"
+            5 => if s.looks > 0 { look_name(std.num.min(n.look, s.looks), s.looks) } else { "" }
             _ => ""
         }
     }
@@ -308,3 +314,7 @@ pub fn Session.row_value(s: Session, row: u64) -> str {
 }
 
 priv fn level_name(x: u32) -> str { ["OFF", "LOW", "HIGH"][x.to_u64()].clone() }
+
+priv fn look_name(look: u32, looks: u32) -> str {
+    if look == 0 { "MANNEQUIN" } else if looks == 1 { "CHARACTER" } else { "CHARACTER ${look}" }
+}

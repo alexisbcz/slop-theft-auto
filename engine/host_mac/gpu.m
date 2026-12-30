@@ -30,6 +30,12 @@ static MTLPixelFormat pixelFormat(NSString *name) {
   return found.unsignedIntegerValue;
 }
 
+// Which indices of which people are drawn: first index, index count, first person, people.
+typedef struct { uint32_t from, count, first, copies; } Group;
+
+// Where the indices of a character are, for its solid parts and for those with holes.
+typedef struct { uint32_t from[2], count[2]; } LookRange;
+
 static uint32_t word(const uint8_t *bytes, size_t index) {
   uint32_t value;
   memcpy(&value, bytes + index * 4, 4);
@@ -53,13 +59,16 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
   NSUInteger _lightWidth, _lightHeight;
   BOOL _hasLight;
   id<MTLFXSpatialScaler> _scaler;
+  id<MTLBuffer> _lookIndices;
+  NSData *_lookRanges;
 }
 
 - (instancetype)initWithGraph:(NSString *)graph shaders:(NSString *)shaders font:(NSString *)font mesh:(NSData *)mesh
                          body:(NSData *)body
                         model:(NSData *)model
                     materials:(NSString *)materials
-                        light:(NSData *)light {
+                        light:(NSData *)light
+                        looks:(NSData *)looks {
   self = [super init];
   _device = MTLCreateSystemDefaultDevice();
   _queue = [_device newCommandQueue];
@@ -82,6 +91,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
   [self loadFont:font];
   [self loadMaterials:materials];
   [self loadLight:light];
+  if (looks) [self loadLooks:looks];
   [self makeSamplers];
   return self;
 }
@@ -168,6 +178,98 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
   id<MTLTexture> sight = [_device newTextureWithDescriptor:d];
   [sight replaceRegion:MTLRegionMake2D(0, 0, sw, sh) mipmapLevel:0 withBytes:m bytesPerRow:sw * 4];
   _textures[names[@"sight"]] = sight;
+}
+
+// The characters, laid out as in docs/architecture.md.
+- (void)loadLooks:(NSData *)file {
+  const uint8_t *m = file.bytes;
+  if (file.length < 64 || word(m, 0) != 0x4b4f4f4c || word(m, 1) != 1) fail(@"damaged looks file");
+  uint32_t looks = word(m, 2), parts = word(m, 3), materials = word(m, 4), vertices = word(m, 5), indices = word(m, 6);
+  uint32_t images = word(m, 7), size = word(m, 8), mips = word(m, 9);
+  size_t texels = 0;
+  for (uint32_t mip = 0; mip < mips && mip < 32; mip++) texels += (size_t)MAX(1u, size >> mip) * MAX(1u, size >> mip);
+  if (images != materials * 3 || word(m, 10) + looks * 16ul > file.length || word(m, 11) + parts * 16ul > file.length ||
+      word(m, 12) + vertices * 48ul > file.length || word(m, 13) + indices * 4ul > file.length ||
+      word(m, 14) + images * texels * 4 > file.length) {
+    fail(@"the looks file is cut short");
+  }
+  const uint8_t *about = m + word(m, 10), *part = m + word(m, 11), *corners = m + word(m, 13);
+  id<MTLBuffer> skin = [_device newBufferWithBytes:m + word(m, 12) length:MAX(vertices * 48ul, 48) options:0];
+  uint32_t *paint = skin.contents;
+  // Each corner learns its material and kind, so that one draw can hold many parts.
+  for (uint32_t p = 0; p < parts; p++) {
+    uint32_t first = word(part, p * 4), count = word(part, p * 4 + 1), material = word(part, p * 4 + 2), kind = word(part, p * 4 + 3);
+    if ((size_t)first + count > indices || material >= materials || kind > 2) fail(@"damaged looks file");
+    for (uint32_t i = first; i < first + count; i++) {
+      uint32_t corner = word(corners, i);
+      if (corner >= vertices) fail(@"damaged looks file");
+      paint[corner * 12ul + 11] = material | kind << 8;
+    }
+  }
+  NSMutableData *sorted = [NSMutableData new], *ranges = [NSMutableData dataWithLength:looks * sizeof(LookRange)];
+  LookRange *range = ranges.mutableBytes;
+  for (uint32_t l = 0; l < looks; l++) {
+    uint32_t first = word(about, l * 4), count = word(about, l * 4 + 1);
+    if ((size_t)first + count > parts) fail(@"damaged looks file");
+    for (uint32_t holes = 0; holes < 2; holes++) {
+      range[l].from[holes] = (uint32_t)(sorted.length / 4);
+      for (uint32_t p = first; p < first + count; p++) {
+        // Eyes, kind 2, are solid too; only the shader treats them differently.
+        if ((word(part, p * 4 + 3) == 1) == holes) [sorted appendBytes:corners + word(part, p * 4) * 4ul length:word(part, p * 4 + 1) * 4ul];
+      }
+      range[l].count[holes] = (uint32_t)(sorted.length / 4) - range[l].from[holes];
+    }
+  }
+  _looks = looks;
+  _lookRanges = ranges;
+  _lookIndices = [_device newBufferWithBytes:sorted.bytes length:MAX(sorted.length, 4) options:0];
+  _meshes[_graph[@"looks"][@"vertices"]] = skin;
+
+  NSArray<NSString *> *names = _graph[@"looks"][@"images"];
+  for (NSUInteger i = 0; i < names.count; i++) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.textureType = MTLTextureType2DArray;
+    d.pixelFormat = i ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatRGBA8Unorm_sRGB;
+    d.width = d.height = size;
+    d.arrayLength = materials;
+    d.mipmapLevelCount = mips;
+    _textures[names[i]] = [_device newTextureWithDescriptor:d];
+  }
+  m += word(m, 14);
+  for (uint32_t image = 0; image < images; image++) {
+    for (uint32_t mip = 0; mip < mips; mip++) {
+      NSUInteger side = MAX(1u, size >> mip);
+      [_textures[names[image % 3]] replaceRegion:MTLRegionMake2D(0, 0, side, side) mipmapLevel:mip slice:image / 3 withBytes:m
+                                     bytesPerRow:side * 4 bytesPerImage:side * side * 4];
+      m += side * side * 4;
+    }
+  }
+}
+
+// Who is drawn with what. Neighbours who look the same share a draw. Whoever has a look that is not in the file is a
+// mannequin.
+- (NSDictionary<NSString *, NSData *> *)crowd:(const uint8_t *)people count:(uint32_t)total size:(size_t)size {
+  NSMutableData *plain = [NSMutableData new], *solid = [NSMutableData new], *cut = [NSMutableData new];
+  uint32_t (^look)(uint32_t) = ^(uint32_t i) {
+    uint32_t l = word(people + i * size, 3);
+    return l > self->_looks ? 0u : l;
+  };
+  const LookRange *ranges = _lookRanges.bytes;
+  for (uint32_t first = 0, end; first < total; first = end) {
+    uint32_t worn = look(first);
+    for (end = first + 1; end < total && look(end) == worn;) end++;
+    if (!worn) {
+      Group g = {0, (uint32_t)(_indices[@"people"].length / 4), first, end - first};
+      [plain appendBytes:&g length:sizeof g];
+      continue;
+    }
+    NSMutableData *lists[] = {solid, cut};
+    for (int holes = 0; holes < 2; holes++) {
+      Group g = {ranges[worn - 1].from[holes], ranges[worn - 1].count[holes], first, end - first};
+      if (g.count) [lists[holes] appendBytes:&g length:sizeof g];
+    }
+  }
+  return @{@"people" : plain, @"looks" : solid, @"looks_cut" : cut};
 }
 
 - (void)loadFont:(NSString *)path {
@@ -354,7 +456,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
   size_t (^bytes)(NSString *) = ^(NSString *name) { return (size_t)[layout[name] unsignedLongValue]; };
   NSDictionary<NSString *, NSNumber *> *counts = @{
     @"shapes" : @(word(packet, 2)), @"glyphs" : @(word(packet, 3)),
-    @"people" : @(word(packet, 6)), @"signs" : @(word(packet, 7)),
+    @"signs" : @(word(packet, 7)),
   };
   // The parts in the order they follow each other.
   NSArray *names = @[ @"globals", @"shapes", @"glyphs", @"people", @"bones", @"signs", @"placements", @"draws", @"lamps" ];
@@ -393,6 +495,8 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
   const uint8_t *part = packet + bytes(@"header");
   const uint8_t *draws = part;
   for (NSUInteger i = 0; i < 7; i++) draws += sizes[i];
+  _people = word(packet, 6);
+  NSDictionary<NSString *, NSData *> *crowd = [self crowd:part + sizes[0] + sizes[1] + sizes[2] count:_people size:bytes(@"person")];
   for (NSUInteger i = 0; i < names.count; part += sizes[i++]) [self fill:names[i] with:part length:sizes[i]];
 
   for (NSDictionary *pass in _graph[@"passes"]) {
@@ -446,6 +550,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
       if (depth) [encoder setDepthStencilState:[self depthState:draw]];
       NSString *kind = draw[@"draw"];
       if (layers[kind] && !layers[kind].unsignedIntValue) continue;
+      if (crowd[kind] && !crowd[kind].length) continue;
       [self bind:draw[@"bind"] to:encoder];
       if (layers[kind]) {
         uint32_t first = firsts[kind].unsignedIntValue;
@@ -455,6 +560,16 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
           [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:word(one, 1) indexType:MTLIndexTypeUInt32
                              indexBuffer:_modelIndices indexBufferOffset:word(one, 0) * 4ul instanceCount:word(one, 3)
                               baseVertex:0 baseInstance:word(one, 2)];
+        }
+        continue;
+      }
+      if (crowd[kind]) {
+        const Group *groups = crowd[kind].bytes;
+        for (NSUInteger i = 0; i < crowd[kind].length / sizeof(Group); i++) {
+          [cost drew:(uint32_t)groups[i].count copies:(uint32_t)groups[i].copies];
+          [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:groups[i].count indexType:MTLIndexTypeUInt32
+                             indexBuffer:_indices[kind] ?: _lookIndices indexBufferOffset:groups[i].from * 4ul
+                           instanceCount:groups[i].copies baseVertex:0 baseInstance:groups[i].first];
         }
         continue;
       }

@@ -2,7 +2,7 @@
 #import <Foundation/Foundation.h>
 
 enum { INPUT_BYTES = 64 };
-enum { TELL_NAMES = 1, TELL_SETTINGS = 2, TELL_TOOLS = 3, TELL_MEASURED = 4 };
+enum { TELL_NAMES = 1, TELL_SETTINGS = 2, TELL_TOOLS = 3, TELL_MEASURED = 4, TELL_LOOKS = 5 };
 // Numbers of engine/stage/session.blood that concern saves.
 enum { TELL_SAVES = 6, TELL_BEGIN = 7, TELL_STORED = 8, TELL_LEAVING = 9 };
 

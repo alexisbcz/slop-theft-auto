@@ -1,3 +1,5 @@
 # Build products, recordings and screenshots. Anything here can be rebuilt.
 /out/
 .DS_Store
+# Artwork that may be used here but not passed on.
+/engine/assets/private/

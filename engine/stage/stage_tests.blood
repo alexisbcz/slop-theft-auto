@@ -78,6 +78,42 @@ test "damaged settings give the defaults" {
     assert Settings.decode([1, 0, 9, 9]) == Settings {}
 }
 
+test "the player can become a character only when there is one" {
+    let s = Session.new()
+    assert s.rows() == 0
+    s.press(ESCAPE)
+    s.press(ARROW_DOWN)
+    s.press(ENTER)
+    assert s.rows() == 6
+    s.tell(TELL_LOOKS, [2, 0, 0, 0])
+    assert s.rows() == 7
+    for _ in 0..5u64 { s.press(ARROW_DOWN) }
+    assert s.row_name(5) == "PLAYER" && s.row_value(5) == "MANNEQUIN" && s.row_name(6) == "BACK"
+    for _ in 0..3u64 { s.press(ARROW_RIGHT) }
+    assert s.settings.look == 2 && s.row_value(5) == "CHARACTER 2"
+    assert Settings.decode(s.settings.encode()) == s.settings
+}
+
+test "settings saved before there were characters still count" {
+    let old = Settings { view: 90, ..Settings {} }.encode().into_vec()
+    let _ = old.pop()?
+    assert Settings.decode(old) == Settings { view: 90, ..Settings {} }
+}
+
+test "a look travels in the packet and the mannequin's bytes stay as they were" {
+    let bones: Vec<Bone> = []
+    for _ in 0..PERSON_BONES { bones.push(Bone { turn: math.Quat.IDENTITY, move_by: math.Vec3.ZERO }) }
+    let f = Frame.new(1.0)
+    f.add_person(Person { body: Color.hex(0xffffff), joints: Color.hex(0), bones })
+    let at = HEADER_BYTES + GLOBALS_BYTES + 12
+    let s = Session.new()
+    s.draw(mut f)
+    assert read_u32(f.encode(0, 64, 64), at) == 0
+    s.tell(TELL_LOOKS, [1, 0, 0, 0, 1, 0, 0, 0])
+    s.draw(mut f)
+    assert read_u32(f.encode(0, 64, 64), at) == 1
+}
+
 test "a French keyboard shows ZQSD for the same four places" {
     let names = KeyNames.new()
     let shown = ""

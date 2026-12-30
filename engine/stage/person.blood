@@ -10,13 +10,15 @@ pub struct Bone {
     pub move_by: math.Vec3
 }
 
-/// One mannequin. `engine/people` works out the bones; the renderer only bends the skin.
+/// One person. `engine/people` works out the bones; the renderer only bends the skin. The player comes first in
+/// [[Frame.people]], because the menu changes the look of that one.
 pub struct Person {
     pub body: Color
     pub joints: Color
-    /// 0 is the mannequin with its two colours, 1 and up the characters in `engine/assets/private/looks.pack`.
-    pub look: u32 = 0
     pub bones: Vec<Bone>
+    /// 0 is the mannequin in its two colours. 1 and up are the characters in `engine/assets/private/looks.pack`; one that
+    /// is not there is drawn as the mannequin.
+    pub look: u32 = 0
 }
 
 /// Three rows of a matrix per bone, which is what the shader multiplies by.

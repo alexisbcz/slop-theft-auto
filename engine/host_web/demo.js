@@ -3,7 +3,7 @@
 const ABI_VERSION = 2;
 export const INPUT_BYTES = 64;
 /** Numbers of engine/stage/session.blood. */
-export const TELL = { names: 1, settings: 2, tools: 3, measured: 4, saves: 6, begin: 7, stored: 8, leaving: 9 };
+export const TELL = { names: 1, settings: 2, tools: 3, measured: 4, looks: 5, saves: 6, begin: 7, stored: 8, leaving: 9 };
 export const IDLE = new Uint8Array(INPUT_BYTES);
 
 export class Demo {
@@ -100,6 +100,11 @@ export class Demo {
 
   answer(slot, stored) {
     this.tell(TELL.stored, new Uint8Array(new Uint32Array([slot, stored ? 1 : 0]).buffer));
+  }
+
+  /** How many characters there are besides the mannequin, and maybe who the player is now. */
+  tellLooks(count, chosen) {
+    this.tell(TELL.looks, new Uint8Array(new Uint32Array(chosen === undefined ? [count] : [count, chosen]).buffer));
   }
 
   /** What the demo wants from its host; the bytes are listed in engine/stage/session.blood. */

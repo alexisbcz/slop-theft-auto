@@ -73,20 +73,3 @@ struct Surface {
   sheen: f32,
   coat_normal: vec3f,
 }
-
-// Picks the mip itself and takes four taps along the longer side of the pixel, so that floors stay sharp into the
-// distance and both graphics systems agree.
-fn sampled(map: texture_2d_array<f32>, uv: vec2f, dx: vec2f, dy: vec2f, layer: i32) -> vec4f {
-  let size = f32(textureDimensions(map).x);
-  let a = length(dx);
-  let b = length(dy);
-  let long = select(dy, dx, a > b);
-  let wide = max(a, b);
-  let narrow = max(min(a, b), wide * 0.125);
-  let lod = log2(max(narrow * size, 1.0));
-  var sum = vec4f(0.0);
-  for (var i = 0; i < 4; i++) {
-    sum += textureSampleLevel(map, repeat_sampler, uv + long * (f32(i) * 0.25 - 0.375), layer, lod);
-  }
-  return sum * 0.25;
-}

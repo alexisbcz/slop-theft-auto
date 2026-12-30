@@ -193,7 +193,10 @@ pub fn Frame.encode(f: Frame, tick: u64, width: u32, height: u32) -> std.bytes.B
         push_f32(mut out, g.more_y)
     }
     for p in f.people {
-        push4(mut out, p.body.r, p.body.g, p.body.b, 0.0)
+        push_f32(mut out, p.body.r)
+        push_f32(mut out, p.body.g)
+        push_f32(mut out, p.body.b)
+        out.push_u32_le(p.look)
         push4(mut out, p.joints.r, p.joints.g, p.joints.b, 0.0)
     }
     for p in f.people { push_bones(mut out, p) }

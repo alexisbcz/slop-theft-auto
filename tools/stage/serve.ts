@@ -15,7 +15,9 @@ const types: Record<string, string> = {
   motion: "application/octet-stream",
 };
 
+// looks.pack may be artwork that must not be passed on. This server answers only this computer, so here it may.
 const files: Record<string, string> = {
+  "/looks.pack": paths.looksFile,
   "/graph.json": paths.graphFile,
   "/keys.json": paths.keysFile,
   "/font.r8": paths.fontFile,
