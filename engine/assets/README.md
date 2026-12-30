@@ -12,8 +12,11 @@ the SIL Open Font License 1.1 (https://openfontlicense.org).
   (https://creativecommons.org/licenses/by/4.0/), so **anything we release must credit it**. We fitted the recordings to
   our skeleton and cut them. https://github.com/rai-opensource/hold
 - The original recordings of PARC by Michael Xu and others, captured at Beyond Capture Studios: climbs, vaults,
-  leaps, running off edges and some running. Its page is tagged MIT but does not say outright that this covers the recordings: **ask the author before
-  selling anything with them**. https://huggingface.co/datasets/mxucg/PARC
+  leaps, running off edges and some running. Copyright 2025 Michael Xu, MIT; the code
+  they came with is partly Copyright 2023 Xue Bin Peng, BSD 3-Clause. `LICENSE-PARC.txt` is their licence file and must
+  stay with the recordings. We fitted them to our skeleton and cut them. The dataset page is tagged MIT but does not say
+  outright that this covers the recordings: **ask the author before selling anything with them**.
+  https://github.com/mshoe/PARC and https://huggingface.co/datasets/mxucg/PARC
 
 `materials/` holds the surfaces of buildings, each with an `asset.json` that names its author, page and changes. They come
 from Poly Haven (https://polyhaven.com) and ambientCG (https://ambientcg.com), all CC0 1.0, no credit required. The rugs,

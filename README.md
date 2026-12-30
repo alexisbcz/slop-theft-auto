@@ -140,4 +140,14 @@ It's early, and it's moving fast.
 
 ## License
 
-[MIT](LICENSE) for the code. Some assets keep [their own licences](engine/assets/README.md).
+[MIT](LICENSE) for our code. These projects made parts we use, under their own licences:
+
+| Project | What we use | Licence |
+| --- | --- | --- |
+| [HOLD](https://github.com/rai-opensource/hold), by the RAI Institute and Boston Dynamics | Walking, running and jumping, fitted to our mannequin and cut | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| [PARC](https://github.com/mshoe/PARC), by Michael Xu and others | Climbs, vaults and leaps, fitted to our mannequin and cut | [MIT, on a BSD 3-Clause base](engine/assets/LICENSE-PARC.txt) |
+| [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html), by Quaternius | The mannequin | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) | Textures for buildings | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| [Geist Mono](https://github.com/vercel/geist-font), by the Geist Project Authors | Letters on the screen | [SIL OFL 1.1](https://openfontlicense.org) |
+
+[More about each asset](engine/assets/README.md)
