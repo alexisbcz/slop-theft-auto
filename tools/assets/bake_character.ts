@@ -157,7 +157,7 @@ async function picture(cells: Cell[], which: number): Promise<Uint8Array> {
     }
     for (let row = 0; row < side; row++) image.set(small.subarray(row * side * 4, (row + 1) * side * 4), ((y + row) * SIZE + x) * 4);
   }
-  const levels = [image];
+  const levels: Uint8Array[] = [image];
   for (let side = SIZE; side > 1; side >>= 1) levels.push(shrink(levels.at(-1)!, side, [0, 0, side, side], 2, 2, sort));
   const bytes = new Uint8Array(await new Blob(levels as BlobPart[]).arrayBuffer());
   await Deno.writeFile(`${kept}.draft`, bytes);
