@@ -2,9 +2,10 @@ namespace people
 
 // Bone numbers, from the list that `tools/assets/bake_people.ts` prints.
 const NECK: u64 = 4
-const HEAD: u64 = 5
+pub const HEAD: u64 = 5
 /// Upper arm of each side; the forearm and hand follow it.
 const ARMS: [u64; 2] = [7, 26]
+pub const WRISTS: [u64; 2] = [9, 28]
 /// The bones of a hand and its fingers.
 const HAND_BONES: u64 = 16
 /// Thigh of each side; the shin, foot and toe follow it.
@@ -46,7 +47,10 @@ pub fn Motion.stand(m: Motion, pose: Pose, root: math.Vec3, facing: math.Quat, g
 }
 
 /// Bends a leg or an arm so that its end reaches `goal`, keeping the direction its middle joint points.
-pub fn Body.reach(mut b: Body, m: Motion, upper: u64, goal: math.Vec3) {
+pub fn Body.reach(mut b: Body, m: Motion, upper: u64, goal: math.Vec3) { b.reach_round(m, upper, goal, .None) }
+
+/// The same, with the middle joint pointing about along `way`.
+pub fn Body.reach_round(mut b: Body, m: Motion, upper: u64, goal: math.Vec3, way: Option<math.Vec3>) {
     let a = b.places[upper]
     let mid = b.places[upper + 1]
     let end = b.places[upper + 2]
@@ -59,6 +63,7 @@ pub fn Body.reach(mut b: Body, m: Motion, upper: u64, goal: math.Vec3) {
     let old = end.sub(a).normalize_or_zero()
     let bend = mid.sub(a).sub(old.scale(mid.sub(a).dot(old)))
     let out = math.Quat.from_rotation_arc(old, line).mul_vec3(bend).normalize_or_zero()
+    if way is .Some(k) { out = k.sub(line.scale(k.dot(line))).normalize_or_zero() }
     let along = (one * one + far * far - two * two) / (2.0 * far)
     let aside = std.f32.sqrt(std.num.max(one * one - along * along, 0.0))
     let new_mid = a.add(line.scale(along)).add(out.scale(aside))
@@ -76,6 +81,13 @@ pub fn Body.trail(mut b: Body, m: Motion, from: u64, to: u64) {
         let up = m.joints[j].parent.to_u64()
         b.places[j] = b.places[up].add(b.turns[up].mul_vec3(m.joints[j].offset))
     }
+}
+
+/// Bows the head: half of it in the neck.
+pub fn Body.nod(mut b: Body, m: Motion, side: math.Vec3, angle: f32) {
+    b.turns[NECK] = math.Quat.from_axis_angle(side, angle * 0.5).mul(b.turns[NECK])
+    b.turns[HEAD] = math.Quat.from_axis_angle(side, angle).mul(b.turns[HEAD])
+    b.trail(m, HEAD, HEAD + 1)
 }
 
 /// Turns a foot and its toe together.

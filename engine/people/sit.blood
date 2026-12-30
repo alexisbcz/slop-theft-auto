@@ -1,0 +1,128 @@
+namespace people
+
+// Sitting, and getting in and out of a seat. Whoever owns the seat says where hips, feet and hands are in each tick, so
+// a seat can move, tilt and be got into through a door. This finds the body for it.
+
+/// Where a sitting body is in this tick, all of it in the world.
+@derive(Copy)
+pub struct Sit {
+    /// The middle between the two hip joints.
+    pub hips: math.Vec3
+    /// Which way the hips face: z ahead, y up.
+    pub turn: math.Quat
+    /// How far the hips tip back, in radians.
+    pub back: f32 = 0.0
+    /// How the back bends from there: an axis in the world times an angle.
+    pub lean: math.Vec3 = math.Vec3.ZERO
+    /// How far the head bows from where the back would have it.
+    pub nod: f32 = 0.0
+    /// The ankles, left first, and how far the toes are lifted, in radians.
+    pub feet: [math.Vec3; 2]
+    pub toes: [f32; 2] = [0.0; 2]
+    pub hands: [Grasp; 2] = [Grasp {}; 2]
+    /// Where the feet of a standing person would be.
+    pub floor: math.Vec3
+}
+
+const SITTING: u64 = 2
+/// What moves the ankles, beside the ones in gait.blood.
+const SEAT: u64 = 4
+
+/// Ankles and hips of someone who stands, to start from when they sit down.
+pub fn Walker.ankle(w: Walker, side: u64) -> math.Vec3 {
+    if w.gait.body.places.len() > 0 { return w.gait.body.places[FEET[side]] }
+    w.out_there(v3(if side == 0 { 0.1 } else { -0.1 }, 0.09, 0.0))
+}
+
+/// How fast both ankles moved in the last tick.
+pub fn Walker.pace(w: Walker) -> [math.Vec3; 2] {
+    let out = [math.Vec3.ZERO; 2]
+    if w.gait.before.places.len() == 0 { return out }
+    for i in 0..2u64 { out[i] = w.gait.body.places[FEET[i]].sub(w.gait.before.places[FEET[i]]).scale(1.0 / TICK) }
+    out
+}
+
+pub fn Walker.hips(w: Walker) -> math.Vec3 { if w.gait.body.places.len() > 0 { w.gait.body.places[0] } else { w.at.add(v3(0.0, 0.93, 0.0)) } }
+
+/// Takes the walker off their feet, or keeps them there. Call it every tick, after the seat moved. The seat holds them;
+/// nothing bumps into them.
+pub fn Walker.sit(mut w: Walker, m: Motion, g: Ground, s: Sit) {
+    w.velocity = s.floor.sub(w.at).scale(1.0 / TICK)
+    if w.seat.is_none() { w.velocity = math.Vec3.ZERO }
+    w.seat = .Some(s)
+    w.at = s.floor
+    let ahead = s.turn.mul_vec3(math.Vec3.Z)
+    w.yaw = std.f32.atan2(ahead.x, ahead.z)
+    w.doing = .Sitting
+    w.push = math.Vec3.ZERO
+    w.goal = math.Vec3.ZERO
+    w.turning = 0.0
+    w.rise = 0.0
+    w.crouch = Spring {}
+    w.hop = .None
+    w.onto = .None
+    w.hold = .None
+    w.lean = Spring3 {}
+    if m.ready() { w.animate_sitting(m, g, s) }
+}
+
+/// Puts them back on their feet where they are.
+pub fn Walker.stand_up(mut w: Walker) {
+    if w.seat.is_none() { return }
+    w.seat = .None
+    w.velocity = math.Vec3.ZERO
+    w.doing = .Standing
+}
+
+pub fn Walker.animate_sitting(mut w: Walker, m: Motion, g: Ground, s: Sit) {
+    if w.gait.plain.len() == 0 {
+        let first = m.frame(0, 2, 0.0)
+        w.gait.plain = first.turns.clone()
+        w.gait.plain_hips = first.hips
+    }
+    if w.gait.style != SITTING {
+        w.gait.carry_over(s.hips, w.yaw)
+        // The way they stood stays the base of how they sit, so that nobody sits like a doll.
+        w.posed = w.gait.plain.clone()
+    }
+    w.gait.last_root = s.hips
+    w.gait.last_yaw = w.yaw
+    w.gait.yaw = w.yaw
+    w.gait.roam.settle(w.at, w.yaw)
+    let pose = Pose { hips: math.Vec3.ZERO, turns: w.posed.clone(), root: math.Vec3.ZERO, turn: 0.0, touch: 0, lean: s.lean }
+    pose.turns[0] = math.Quat.from_rotation_x(-s.back).mul(pose.turns[0]).normalize_or_identity()
+    w.join(mut pose, SITTING, false)
+    let aside = wrap(w.look - w.yaw)
+    w.gait.glance.follow(if aside.abs() < 2.4 { std.num.clamp(aside, -1.1, 1.1) * 0.7 } else { 0.0 }, 0.16)
+    w.gait.base = Spring { at: w.at.y }
+    w.gait.sink = Spring {}
+    w.gait.dip = Spring {}
+    w.low = Spring {}
+    let body = m.stand(pose, s.hips, s.turn, w.gait.glance.at, 0.0)
+
+    w.let_go()
+    let ahead = s.turn.mul_vec3(math.Vec3.Z)
+    let up = s.turn.mul_vec3(math.Vec3.Y)
+    let left = s.turn.mul_vec3(math.Vec3.X)
+    body.nod(m, left, s.nod)
+    for side in 0..2u64 {
+        let out = left.scale(if side == 0 { 0.16 } else { -0.16 })
+        body.reach_round(m, LEGS[side], s.feet[side], .Some(ahead.add(up.scale(0.6)).add(out)))
+        if s.toes[side] != 0.0 { body.tip(m, FEET[side], math.Quat.from_axis_angle(left, -s.toes[side])) }
+    }
+    // The seat says where the feet are, from the first moment on.
+    for side in 0..2u64 {
+        w.gait.feet[side].guide = SEAT
+        w.gait.feet[side].rest = Spring3 {}
+    }
+    w.settle_feet(m, g, mut body, SEAT)
+    w.grasps = s.hands
+    w.use_hands(m, mut body)
+    w.close_hands(m, mut body)
+    let undo = math.Quat.from_rotation_y(-w.yaw)
+    let now = [body.places[FEET[0]], body.places[FEET[1]], body.places[0]]
+    w.gait.feel = Feel { feet: [undo.mul_vec3(now[0].sub(w.at)), undo.mul_vec3(now[1].sub(w.at))], speeds: [math.Vec3.ZERO; 2], hips: math.Vec3.ZERO }
+    w.gait.were = now
+    w.gait.before = w.gait.body.clone()
+    w.gait.body = body
+}

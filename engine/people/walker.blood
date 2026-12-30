@@ -42,8 +42,10 @@ pub struct Wish {
     pub drop: bool = false
     pub aim: math.Vec3 = math.Vec3.ZERO
     /// Turns this way even when standing, and kilograms to carry.
-    face: Option<f32> = .None
+    pub face: Option<f32> = .None
     load: f32 = 0.0
+    /// What the hands do when they carry nothing, left first: a door handle, a button.
+    pub hands: [Grasp; 2] = [Grasp {}; 2]
 }
 
 @derive(Copy, Eq)
@@ -59,6 +61,7 @@ pub enum Doing {
     Landing
     Fallen
     Rising
+    Sitting
 }
 
 pub fn Doing.label(d: Doing) -> str {
@@ -74,6 +77,7 @@ pub fn Doing.label(d: Doing) -> str {
         .Landing => "LANDING"
         .Fallen => "FALLEN"
         .Rising => "GETTING UP"
+        .Sitting => "SITTING"
     }
 }
 
@@ -130,6 +134,10 @@ pub struct Walker {
     usual: Spring = Spring {}
     /// Where the recording would have the hands, seen by the walker.
     free_hands: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    /// Set by [[Walker.sit]] in every tick of sitting.
+    pub seat: Option<Sit> = .None
+    /// How they stood before they sat down.
+    posed: Vec<math.Quat> = []
     pub gait: Gait
 }
 
@@ -153,7 +161,7 @@ pub fn Walker.move_on(mut w: Walker, m: Motion, g: Ground, wish: Wish) {
     w.look = wish.look
     w.landed += TICK
     w.wanted = if wish.jump { 0.5 } else { w.wanted - TICK }
-    if w.fall.is_some() { return }
+    if w.fall.is_some() || w.seat.is_some() { return }
     if w.rising is .Some(r) {
         w.get_up(m, g, r, wish)
     } else if w.onto is .Some(o) {

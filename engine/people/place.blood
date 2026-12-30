@@ -98,12 +98,17 @@ pub fn Place.tick(mut p: Place, m: Motion, wishes: Vec<Wish>) {
         }
         before.push(p.walkers[k].at)
         let wish = wishes[k]
+        if p.walkers[k].seat.is_some() {
+            p.walkers[k].look = wish.look
+            continue
+        }
         if p.over_someone(k) {
             // Nobody runs across a person on the floor.
             wish.sprint = false
             wish.walk = true
         }
         wish = p.handle_things(k, wish)
+        if p.walkers[k].carry.is_none() { p.walkers[k].grasps = wish.hands }
         p.walkers[k].move_on(m, p.ground, wish)
         if p.walkers[k].landed < TICK * 0.5 && p.walkers[k].impact > LEGS_TAKE {
             let feet = p.walkers[k].at
@@ -125,6 +130,7 @@ pub fn Place.tick(mut p: Place, m: Motion, wishes: Vec<Wish>) {
             p.walkers[k].lie(m, p.ground, mut p.world, p.parts[k])
             continue
         }
+        if p.walkers[k].seat.is_some() { continue }
         p.feel(m, k, asked[k], pushers[k], felt[k])
         if p.walkers[k].fall.is_none() {
             p.grasp(k)
@@ -149,7 +155,7 @@ pub fn Place.over_someone(p: Place, k: u64) -> bool {
 /// The loose thing that a walker stands on or climbs, plus one, or 0.
 pub fn Place.under(p: Place, k: u64) -> u64 {
     let w = p.walkers[k]
-    if w.fall.is_some() { return 0 }
+    if w.fall.is_some() || w.seat.is_some() { return 0 }
     let at = w.at
     let high = w.at.y
     if w.onto is .Some(o) {
@@ -168,8 +174,8 @@ pub fn Walker.pusher(w: Walker, before: math.Vec3, held: u64) -> physics.Pusher 
     let out = physics.Pusher {
         at: before, velocity: math.Vec3.ZERO, radius: RADIUS, tall: TALL - w.crouch.at * (TALL - CROUCHED), mass: BODY_MASS, step: STEP, held, limbs: [],
     }
-    if w.fall.is_some() {
-        // The parts of the body are in the world themselves.
+    if w.fall.is_some() || w.seat.is_some() {
+        // The parts of the body are in the world themselves, and a seat holds whoever sits.
         out.at = v3(0.0, -1000.0, 0.0)
         return out
     }
@@ -181,6 +187,8 @@ pub fn Walker.pusher(w: Walker, before: math.Vec3, held: u64) -> physics.Pusher 
             (LEGS[side], LEGS[side] + 1, 0.08f32), (LEGS[side] + 1, LEGS[side] + 2, 0.055), (LEGS[side] + 2, LEGS[side] + 3, 0.05),
             (ARMS[side] + 1, ARMS[side] + 2, 0.045),
         ] {
+            // A hand that holds something does not push it away.
+            if a == ARMS[side] + 1 && w.grasps[side].on { continue }
             let from = w.gait.body.places[a]
             let to = w.gait.body.places[b]
             out.limbs.push(physics.Limb {
@@ -197,7 +205,7 @@ pub fn Walker.pusher(w: Walker, before: math.Vec3, held: u64) -> physics.Pusher 
 pub fn Place.bump_people(mut p: Place, m: Motion) {
     for i in 0..p.walkers.len() {
         for j in i + 1..p.walkers.len() {
-            if p.walkers[i].fall.is_some() || p.walkers[j].fall.is_some() { continue }
+            if p.walkers[i].fall.is_some() || p.walkers[j].fall.is_some() || p.walkers[i].seat.is_some() || p.walkers[j].seat.is_some() { continue }
             let d = p.walkers[j].at.sub(p.walkers[i].at)
             let far = std.f32.hypot(d.x, d.z)
             if far > 0.5 || d.y.abs() > 1.5 || far < 0.001 { continue }
