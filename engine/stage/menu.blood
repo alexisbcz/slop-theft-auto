@@ -8,17 +8,18 @@ const ARROWS: f32 = 130.0
 /// Rows on the controls page before the list of keys.
 const KEYS_FROM: u64 = 3
 
-pub fn Page.rows(p: Page) -> u64 {
-    match p {
+pub fn Session.rows(s: Session) -> u64 {
+    match s.page {
         .Closed => 0
-        .Main => 4
+        .Main => if s.tools.ready { 5 } else { 4 }
         .Picture => 6
         .Controls => KEYS_FROM + ACTION_COUNT + 1
+        .Tools => TOOL_ROWS
     }
 }
 
 /// Top of the first row.
-pub fn Page.top(p: Page) -> f32 { (SCREEN_HEIGHT - p.rows().to_f32() * ROW) * 0.5 + 30.0 }
+pub fn Session.top(s: Session) -> f32 { (SCREEN_HEIGHT - s.rows().to_f32() * ROW) * 0.5 + 30.0 }
 
 pub fn Session.menu(mut s: Session, raw: Raw) {
     if s.waiting is .Some(action) {
@@ -33,7 +34,7 @@ pub fn Session.menu(mut s: Session, raw: Raw) {
         }
         return
     }
-    let rows = s.page.rows()
+    let rows = s.rows()
     if s.pressed(raw, ARROW_DOWN) || s.pad(raw, PAD_DOWN) { s.row = (s.row + 1) % rows }
     if s.pressed(raw, ARROW_UP) || s.pad(raw, PAD_UP) { s.row = (s.row + rows - 1) % rows }
     let across: i32 = 0
@@ -42,7 +43,7 @@ pub fn Session.menu(mut s: Session, raw: Raw) {
     let chosen = s.pressed(raw, ENTER) || s.pressed(raw, SPACE) || s.pad(raw, BUTTON_JUMP)
 
     // The pointer takes the selection only when it moves, so it does not fight with the arrow keys.
-    let over = row_at(s.page, raw.pointer_x, raw.pointer_y)
+    let over = s.row_at(raw.pointer_x, raw.pointer_y)
     let moved = raw.pointer_x != s.before.pointer_x || raw.pointer_y != s.before.pointer_y
     let clicked = (raw.mouse & 1) != 0 && (s.before.mouse & 1) == 0
     if over is .Some(row) {
@@ -59,11 +60,11 @@ pub fn Session.menu(mut s: Session, raw: Raw) {
     }
 }
 
-priv fn row_at(page: Page, x: f32, y: f32) -> Option<u64> {
-    let top = page.top()
+priv fn Session.row_at(s: Session, x: f32, y: f32) -> Option<u64> {
+    let top = s.top()
     if y < top || x.abs() > MENU_WIDTH * 0.5 { return .None }
     let row = ((y - top) / ROW).to_u64()
-    if row < page.rows() { .Some(row) } else { .None }
+    if row < s.rows() { .Some(row) } else { .None }
 }
 
 /// Whether the selected row holds a value that goes up and down.
@@ -71,6 +72,7 @@ pub fn Session.steps(s: Session) -> bool {
     match s.page {
         .Picture => s.row < 5
         .Controls => s.row < KEYS_FROM
+        .Tools => s.row < TOOL_ROWS - 1
         _ => false
     }
 }
@@ -81,7 +83,7 @@ pub fn Session.choose(mut s: Session) {
             0 => s.go(.Closed)
             1 => s.go(.Picture)
             2 => s.go(.Controls)
-            _ => { s.quit = true }
+            _ => if s.row == 3 && s.tools.ready { s.go(.Tools) } else { s.quit = true }
         }
         .Controls => {
             if s.row < KEYS_FROM + ACTION_COUNT { s.waiting = .Some(s.row - KEYS_FROM) } else { s.go(.Main) }
@@ -91,6 +93,14 @@ pub fn Session.choose(mut s: Session) {
 }
 
 pub fn Session.step(mut s: Session, by: i32) {
+    if s.page == .Tools {
+        match s.row {
+            0 => { s.tools.show = turn(s.tools.show, by, 0, SHOW_ALL, 1) }
+            1 => { s.tools.view = turn(s.tools.view, by, 0, VIEWS.len().to_u32() - 1, 1) }
+            _ => { s.tools.without = s.tools.without ^ (1 << (s.row - 2).to_u32()) }
+        }
+        return
+    }
     let n = s.settings
     if s.page == .Picture {
         match s.row {
@@ -128,19 +138,23 @@ const INK: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
 pub fn Session.draw(s: Session, mut f: Frame) {
     f.quality = s.settings.quality()
     f.camera.fov = std.num.min(f.camera.fov * s.settings.view.to_f32() / 100.0, 110.0)
+    s.tools.leave_out(mut f)
+    s.tools.draw(mut f)
     if s.page == .Closed {
         if f.show_keys { s.draw_keys(mut f) }
         return
     }
     let middle = f.screen_width() * 0.5
     let left = middle - MENU_WIDTH * 0.5
-    let top = s.page.top()
-    let rows = s.page.rows()
-    f.panel(0.0, 0.0, f.screen_width(), SCREEN_HEIGHT, 0.0, Color.hex(0x0c0d10).alpha(0.62))
+    let top = s.top()
+    let rows = s.rows()
+    // On the developer page the picture stays clear, to see what a switch does.
+    if s.page != .Tools { f.panel(0.0, 0.0, f.screen_width(), SCREEN_HEIGHT, 0.0, Color.hex(0x0c0d10).alpha(0.62)) }
     f.panel(left - 34.0, top - 122.0, MENU_WIDTH + 68.0, rows.to_f32() * ROW + 156.0, 18.0, Color.hex(0x17181c).alpha(0.94))
     let title = match s.page {
         .Picture => "PICTURE"
         .Controls => "CONTROLS"
+        .Tools => "DEVELOPER"
         _ => "PAUSED"
     }
     f.text(title, left + 20.0, top - 92.0, 46.0, INK, .Left)
@@ -153,7 +167,7 @@ pub fn Session.draw(s: Session, mut f: Frame) {
         let value = s.row_value(row)
         if value.len() > 0 {
             f.text(value, middle + VALUE_X, y + 9.0, 27.0, ink, .Center)
-            if s.page == .Picture || row < KEYS_FROM {
+            if s.page != .Controls || row < KEYS_FROM {
                 f.text("<", middle + VALUE_X - ARROWS, y + 9.0, 27.0, ink.alpha(0.6), .Center)
                 f.text(">", middle + VALUE_X + ARROWS, y + 9.0, 27.0, ink.alpha(0.6), .Center)
             }
@@ -191,7 +205,8 @@ pub fn Session.draw_keys(s: Session, mut f: Frame) {
 
 pub fn Session.row_name(s: Session, row: u64) -> str {
     match s.page {
-        .Main => ["RESUME", "PICTURE", "CONTROLS", "QUIT"][row].clone()
+        .Main => if row == 3 && s.tools.ready { "DEVELOPER" } else { ["RESUME", "PICTURE", "CONTROLS", "QUIT", "QUIT"][row].clone() }
+        .Tools => if row < 2 { ["DISPLAY", "VIEW"][row].clone() } else if row - 2 < SWITCH_COUNT { SWITCHES[row - 2].clone() } else { "BACK" }
         .Picture => ["QUALITY", "DRAWING SIZE", "SHADOWS", "CONTACT SHADOWS", "FIELD OF VIEW", "BACK"][row].clone()
         _ => {
             if row < KEYS_FROM { return ["KEYBOARD", "MOUSE SPEED", "MOUSE UP / DOWN"][row].clone() }
@@ -210,6 +225,13 @@ pub fn Session.row_value(s: Session, row: u64) -> str {
             3 => level_name(n.contact)
             4 => "${n.view}%"
             _ => ""
+        }
+    }
+    if s.page == .Tools {
+        return match row {
+            0 => ["OFF", "FRAME RATE", "EVERYTHING"][s.tools.show.to_u64()].clone()
+            1 => VIEWS[s.tools.view.to_u64()].clone()
+            _ => if row - 2 >= SWITCH_COUNT { "" } else if s.tools.lacks(row - 2) { "LEFT OUT" } else { "ON" }
         }
     }
     if s.page != .Controls { return "" }

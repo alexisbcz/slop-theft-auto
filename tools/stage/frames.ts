@@ -1,7 +1,8 @@
 // Asks either host for images. Both give raw RGBA, one frame after another, plus packet checksums.
 import { existsSync } from "node:fs";
-import { checksum, Demo, IDLE, INPUT_BYTES } from "../../engine/host_web/demo.js";
+import { checksum, Demo, IDLE, INPUT_BYTES, TELL } from "../../engine/host_web/demo.js";
 import { Renderer } from "../../engine/host_web/renderer.js";
+import { toolState } from "../../engine/host_web/tools.js";
 import type { Target } from "./build.ts";
 import { readGraph, webShaders } from "./build.ts";
 import * as paths from "./paths.ts";
@@ -16,8 +17,13 @@ export interface Request {
   step: number;
   /** Below 1, draws fewer pixels and rebuilds the full size: with MetalFX on the Mac, a cubic filter on the web. */
   scale?: number;
+  /** Another build of the demo, for the Mac. */
+  library?: string;
   /** A saved input file to replay. */
   input?: string;
+  /** A developer view, by number, and what to leave out, one bit for each switch. See engine/stage/tools.blood. */
+  view?: number;
+  without?: number;
 }
 
 export interface Frame {
@@ -29,13 +35,14 @@ export interface Frame {
 
 export function hostArguments(r: Request): string[] {
   const list = [
-    "--library", paths.libraryFile(r.demo), "--graph", paths.graphFile, "--shaders", paths.shaderOut,
+    "--library", r.library ?? paths.libraryFile(r.demo), "--graph", paths.graphFile, "--shaders", paths.shaderOut,
     "--font", paths.fontFile, "--body", paths.bodyFile, "--motion", paths.motionFile, "--keys", paths.keysFile, "--materials", paths.materialFile,
      "--width", r.width, "--height", r.height, "--from", r.from, "--to", r.to, "--step", r.step,
   ].map(String);
   if (existsSync(paths.lightFile(r.demo))) list.push("--light", paths.lightFile(r.demo));
   if (r.scale) list.push("--scale", String(r.scale));
   if (r.input) list.push("--input", r.input);
+  if (r.view || r.without) list.push("--view", String(r.view ?? 0), "--leave-out", String(r.without ?? 0));
   return list;
 }
 
@@ -61,6 +68,20 @@ async function macFrames(r: Request): Promise<Frame[]> {
   });
 }
 
+/** Everything a web renderer needs for one demo. */
+export async function webAssets(name: string, demo: Demo, shaders: Record<string, string>) {
+  return {
+    graph: await readGraph(),
+    shaders,
+    font: await Deno.readFile(paths.fontFile),
+    mesh: demo.mesh(),
+    body: await Deno.readFile(paths.bodyFile),
+    model: demo.model(),
+    materials: await Deno.readFile(paths.materialFile),
+    light: demo.light() && await Deno.readFile(paths.lightFile(name)),
+  };
+}
+
 /** Draws with WebGPU without a browser. */
 export async function* webFrames(r: Request): AsyncGenerator<Frame> {
   const device = await (await navigator.gpu.requestAdapter())?.requestDevice();
@@ -68,16 +89,8 @@ export async function* webFrames(r: Request): AsyncGenerator<Frame> {
   let problem: string | undefined;
   device.addEventListener("uncapturederror", (e) => problem ??= (e as GPUUncapturedErrorEvent).error.message);
   const demo = await Demo.load(await Deno.readFile(paths.wasmFile(r.demo)), await Deno.readFile(paths.motionFile));
-  const renderer = await Renderer.create(device, {
-    graph: await readGraph(),
-    shaders: await webShaders(),
-    font: await Deno.readFile(paths.fontFile),
-    mesh: demo.mesh(),
-    body: await Deno.readFile(paths.bodyFile),
-    model: demo.model(),
-    materials: await Deno.readFile(paths.materialFile),
-    light: demo.light() && await Deno.readFile(paths.lightFile(r.demo)),
-  });
+  const renderer = await Renderer.create(device, await webAssets(r.demo, demo, await webShaders()));
+  if (r.view || r.without) demo.tell(TELL.tools, toolState(false, 0, r.view ?? 0, r.without ?? 0));
   renderer.resize(r.width, r.height, r.scale ?? 1);
   const inputs = r.input ? await Deno.readFile(r.input) : new Uint8Array();
   for (let tick = r.from; tick <= r.to; tick += r.step) {

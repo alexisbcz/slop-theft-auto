@@ -43,6 +43,16 @@ export function serve(port: number): Server {
       captured.resolve(new Uint8Array(await request.arrayBuffer()));
       return new Response("ok");
     }
+    // What a page with the developer tools open measured, for `./stage live`.
+    if (request.method === "POST" && url.pathname.startsWith("/measured/")) {
+      const text = await request.text();
+      const { demo } = JSON.parse(text);
+      const folder = paths.measured(typeof demo === "string" && /^\w+$/.test(demo) ? demo : "web");
+      await Deno.mkdir(folder, { recursive: true });
+      if (url.pathname === "/measured/live") await Deno.writeTextFile(join(folder, "live.json"), text);
+      else await Deno.writeTextFile(join(folder, "hitches.jsonl"), `${text}\n`, { append: true });
+      return new Response("ok");
+    }
     if (url.pathname === "/reload") {
       let page: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({

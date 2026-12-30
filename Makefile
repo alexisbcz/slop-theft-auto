@@ -4,12 +4,14 @@ DEMO ?= house
 SIZE ?= 1600x900
 TICK ?= 60
 SECONDS ?= 10
+# Used by profile: for example ARGS="--from 60 --save before"
+ARGS ?=
 
 BLOOD_VERSION := $(shell sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood)
 export PATH := $(HOME)/.blood/bin:$(PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup doctor demos run web shot video build test check clean
+.PHONY: help setup doctor demos run web shot video build profile live test check clean
 
 help: ## Show this list
 	@awk -F ':.*## ' '/^[a-z]+:.*## / { printf "  make %-8s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -45,6 +47,12 @@ video: ## Record a video (SECONDS=10)
 
 build: ## Build one demo for Mac and web
 	./stage build $(DEMO)
+
+profile: ## Measure a demo and say what to make faster (ARGS="--save before")
+	./stage profile $(DEMO) $(ARGS)
+
+live: ## What an open window measures right now
+	./stage live
 
 test: ## Check the types and run the Blood tests
 	blood check

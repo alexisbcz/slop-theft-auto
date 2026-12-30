@@ -1,4 +1,5 @@
 #import "window.h"
+#import "tools.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
@@ -55,6 +56,10 @@ static NSString *printed(uint16_t code) {
   double _last, _owed, _checked, _drawn;
   NSDate *_shaderDate;
   CGSize _size;
+#if STAGE_TOOLS
+  ToolOptions tools;
+  Watch *_watch;
+#endif
 }
 
 - (void)start {
@@ -67,6 +72,9 @@ static NSString *printed(uint16_t code) {
                                              name:NSWindowDidResignKeyNotification object:self.window];
   NSData *saved = settings ? [NSData dataWithContentsOfFile:settings] : nil;
   if (saved) [demo tell:TELL_SETTINGS bytes:saved];
+#if STAGE_TOOLS
+  if (tools.ready) [demo tell:TELL_TOOLS bytes:toolState(YES, tools.show, tools.view, 0)];
+#endif
   _metal = [CAMetalLayer layer];
   _metal.device = gpu.device;
   _metal.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -227,6 +235,14 @@ static NSString *printed(uint16_t code) {
       _metal.drawableSize = size;
       [gpu resizeTo:size.width by:size.height scale:MAX(_drawn, 0.34)];
     }
+#if STAGE_TOOLS
+    if (wish.measure != (gpu.meter != nil)) {
+      gpu.meter = wish.measure ? [[Meter alloc] initWithDevice:gpu.device] : nil;
+      _watch = wish.measure ? [[Watch alloc] initWithDemo:demo gpu:gpu title:self.window.title folder:tools.folder] : nil;
+    }
+    [_watch next:now];
+#endif
+    double start = CACurrentMediaTime();
     // Always whole 1/60 s ticks. After a long pause, skip the lost time instead of racing through it.
     _owed = MIN(_owed + (_last ? now - _last : 0), 0.1);
     _last = now;
@@ -235,9 +251,12 @@ static NSString *printed(uint16_t code) {
       [demo tick:(const uint8_t *)&input];
       _owed -= 1.0 / 60;
     }
+    double moved = CACurrentMediaTime();
     id<CAMetalDrawable> drawable = [_metal nextDrawable];
     if (!drawable) return;
+    double ready = CACurrentMediaTime();
     NSData *packet = [demo frameForWidth:gpu.renderWidth height:gpu.renderHeight];
+    double built = CACurrentMediaTime();
     id<MTLCommandBuffer> commands = [gpu.queue commandBuffer];
     id<MTLTexture> image = [gpu draw:packet.bytes length:packet.length into:commands];
     MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor new];
@@ -249,6 +268,17 @@ static NSString *printed(uint16_t code) {
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [encoder endEncoding];
     [commands presentDrawable:drawable];
+    FrameCost *cost = gpu.meter.frame;
+    if (cost) {
+      cost.tick = demo.ticks;
+      cost.move = (moved - start) * 1000;
+      cost.build = (built - ready) * 1000;
+      cost.record = (CACurrentMediaTime() - built) * 1000 - cost.wait;
+      cost.wait += (ready - moved) * 1000;
+    }
+#if STAGE_TOOLS
+    [_watch recorded:cost];
+#endif
     [commands commit];
   }
 }
@@ -267,7 +297,7 @@ static NSString *printed(uint16_t code) {
 @end
 
 void runWindow(Demo *demo, Gpu *gpu, NSString *title, NSUInteger width, NSUInteger height, double scale,
-               NSString *shaders, NSString *inputs, NSString *keys, NSString *settings) {
+               NSString *shaders, NSString *inputs, NSString *keys, NSString *settings, ToolOptions tools) {
   [NSApplication sharedApplication];
   NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
   NSWindow *window = [[NSWindow alloc]
@@ -286,6 +316,9 @@ void runWindow(Demo *demo, Gpu *gpu, NSString *title, NSUInteger width, NSUInteg
   view->scale = scale;
   view->shaders = shaders;
   view->settings = settings;
+#if STAGE_TOOLS
+  view->tools = tools;
+#endif
   NSData *json = [NSData dataWithContentsOfFile:keys];
   view->keyList = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil][@"keys"] : nil;
   if (!view->keyList) fail(@"cannot read %@", keys);

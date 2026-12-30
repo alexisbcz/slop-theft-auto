@@ -1,5 +1,7 @@
 #import "gpu.h"
+#import "tools.h"
 #import <MetalFX/MetalFX.h>
+#import <QuartzCore/QuartzCore.h>
 
 // Frames the CPU may prepare while the GPU is still drawing older ones.
 enum { SLOTS = 3 };
@@ -380,7 +382,11 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
   for (NSUInteger i = 0; i < names.count; i++) total += sizes[i];
   if (total != length) fail(@"the frame packet has the wrong length");
 
+  double before = _meter ? CACurrentMediaTime() : 0;
   dispatch_semaphore_wait(_free, DISPATCH_TIME_FOREVER);
+  if (_meter) [_meter begin:commands packet:packet waited:CACurrentMediaTime() - before];
+  _meter.frame.width = (uint32_t)_renderWidth;
+  _meter.frame.height = (uint32_t)_renderHeight;
   _slot = (_slot + 1) % SLOTS;
   dispatch_semaphore_t done = _free;
   [commands addCompletedHandler:^(id<MTLCommandBuffer> b) { dispatch_semaphore_signal(done); }];
@@ -395,6 +401,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
     uint32_t window = 22 + [pass[@"mirror"] unsignedIntValue] * 4;
     if (pass[@"mirror"] && !word(packet, window + 2)) continue;
     if ([pass[@"when"] isEqual:@"lit"] && !word(packet, 21)) continue;
+    if (pass[@"view"] && word(packet, 31) != [pass[@"view"] unsignedIntValue]) continue;
     NSDictionary *color = pass[@"color"], *depth = pass[@"depth"];
     if ([pass[@"name"] isEqual:@"overlay"] && _scaler) {
       _scaler.colorTexture = _textures[@"image"];
@@ -422,6 +429,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
       d.depthAttachment.storeAction =
           d.depthAttachment.texture.sampleCount > 1 ? MTLStoreActionDontCare : MTLStoreActionStore;
     }
+    PassCost *cost = [_meter pass:pass[@"name"] in:d];
     id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:d];
     encoder.label = pass[@"name"];
     // Only the part of the screen that the mirror covers.
@@ -443,6 +451,7 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
         uint32_t first = firsts[kind].unsignedIntValue;
         for (uint32_t i = first; i < first + layers[kind].unsignedIntValue; i++) {
           const uint8_t *one = draws + i * bytes(@"draw");
+          [cost drew:word(one, 1) copies:word(one, 3)];
           [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:word(one, 1) indexType:MTLIndexTypeUInt32
                              indexBuffer:_modelIndices indexBufferOffset:word(one, 0) * 4ul instanceCount:word(one, 3)
                               baseVertex:0 baseInstance:word(one, 2)];
@@ -451,12 +460,15 @@ static uint32_t word(const uint8_t *bytes, size_t index) {
       }
       NSUInteger count = counts[kind].unsignedIntegerValue;
       if ([kind isEqual:@"fullscreen"]) {
+        [cost drew:3 copies:1];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
       } else if (count && _indices[kind]) {
+        [cost drew:(uint32_t)_indices[kind].length / 4 copies:(uint32_t)count];
         [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indices[kind].length / 4
                              indexType:MTLIndexTypeUInt32 indexBuffer:_indices[kind] indexBufferOffset:0
                          instanceCount:count];
       } else if (count) {
+        [cost drew:6 copies:(uint32_t)count];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:count];
       }
     }

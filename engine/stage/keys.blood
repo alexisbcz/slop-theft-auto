@@ -23,6 +23,8 @@ pub const ESCAPE: u32 = 42
 pub const SHIFT_LEFT: u32 = 45
 pub const SEMICOLON: u32 = 51
 pub const COMMA: u32 = 52
+pub const BACKQUOTE: u32 = 61
+pub const LESS: u32 = 62
 
 pub const KEY_COUNT: u64 = 63
 /// Bytes per key in the list of names a host sends.

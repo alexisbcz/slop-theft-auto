@@ -121,7 +121,7 @@ typedef struct {
   uint32_t words[3];
   memcpy(words, bytes, sizeof words);
   _settings = [NSData dataWithBytes:bytes + 12 length:n - 12];
-  return (Wish){.capture = words[0] & 1, .quit = (words[0] & 2) != 0, .scale = words[1] / 100.0, .revision = words[2]};
+  return (Wish){.capture = words[0] & 1, .quit = (words[0] & 2) != 0, .measure = (words[0] & 4) != 0, .scale = words[1] / 100.0, .revision = words[2]};
 }
 
 - (void)tick:(const uint8_t *)input {

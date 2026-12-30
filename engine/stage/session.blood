@@ -10,9 +10,12 @@ pub struct Start {
 /// What a host tells a session, by number.
 const TELL_NAMES: u32 = 1
 const TELL_SETTINGS: u32 = 2
+const TELL_TOOLS: u32 = 3
+const TELL_MEASURED: u32 = 4
 
 const WISH_CAPTURE: u32 = 1
 const WISH_QUIT: u32 = 2
+const WISH_MEASURE: u32 = 4
 
 @derive(Copy, Eq)
 pub enum Page {
@@ -20,6 +23,7 @@ pub enum Page {
     Main
     Picture
     Controls
+    Tools
 }
 
 /// Everything around a demo that is the same in all of them: the menu, the settings and the player's keys.
@@ -36,6 +40,7 @@ pub struct Session {
     revision: u32
     before: Raw
     ticks: u64
+    tools: Tools
 }
 
 pub fn Session.new() -> Session {
@@ -49,18 +54,21 @@ pub fn Session.new() -> Session {
         revision: 0,
         before: Raw.decode([]),
         ticks: 0,
+        tools: Tools.new(),
     }
 }
 
 pub fn Session.tell(mut s: Session, kind: u32, bytes: [u8]) {
     if kind == TELL_NAMES { s.names = KeyNames.decode(bytes) }
     if kind == TELL_SETTINGS { s.settings = Settings.decode(bytes) }
+    if kind == TELL_TOOLS { s.tools.set(bytes) }
+    if kind == TELL_MEASURED { s.tools.seen = Measured.decode(bytes) }
 }
 
 /// What the host should do: flags, picture scale in percent, settings revision, then the settings to save.
 pub fn Session.wish(s: Session) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
-    out.push_u32_le((if s.page == .Closed { WISH_CAPTURE } else { 0 }) | (if s.quit { WISH_QUIT } else { 0 }))
+    out.push_u32_le((if s.page == .Closed { WISH_CAPTURE } else { 0 }) | (if s.quit { WISH_QUIT } else { 0 }) | (if s.tools.show != SHOW_NOTHING { WISH_MEASURE } else { 0 }))
     out.push_u32_le(s.settings.scale)
     out.push_u32_le(s.revision)
     out.push_bytes(s.settings.encode())
@@ -75,6 +83,8 @@ pub fn Session.tick(mut s: Session, record: [u8]) -> Option<Input> {
     let raw = Raw.decode(record)
     let was = s.page
     s.ticks += 1
+    // The key above Tab. Keyboards from Europe have it in either of two places.
+    if s.tools.ready && s.waiting.is_none() && (s.pressed(raw, BACKQUOTE) || s.pressed(raw, LESS)) { s.tools.show = (s.tools.show + 1) % (SHOW_ALL + 1) }
     if s.pressed(raw, ESCAPE) || s.pad(raw, PAD_MENU) {
         s.escape()
     } else if s.page != .Closed {
@@ -118,7 +128,7 @@ pub fn Session.go(mut s: Session, page: Page) {
 pub fn Session.escape(mut s: Session) {
     if s.waiting.is_some() {
         s.waiting = .None
-    } else if s.page == .Closed || s.page == .Picture || s.page == .Controls {
+    } else if s.page == .Closed || s.page != .Main {
         s.go(.Main)
     } else {
         s.go(.Closed)

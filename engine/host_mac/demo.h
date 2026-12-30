@@ -2,11 +2,13 @@
 #import <Foundation/Foundation.h>
 
 enum { INPUT_BYTES = 64 };
-enum { TELL_NAMES = 1, TELL_SETTINGS = 2 };
+enum { TELL_NAMES = 1, TELL_SETTINGS = 2, TELL_TOOLS = 3, TELL_MEASURED = 4 };
 
 /// What the demo wants from its host, as written by engine/stage/session.blood.
 typedef struct {
   BOOL capture, quit;
+  /// The developer tools want to know what pictures cost.
+  BOOL measure;
   double scale;
   uint32_t revision;
 } Wish;

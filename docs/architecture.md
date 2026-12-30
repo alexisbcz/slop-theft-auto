@@ -20,9 +20,9 @@ functions, written in the demo's `exports.blood`:
 | `stage_abi()` | Version of this table |
 | `stage_mesh(out)` | The one mesh that every shape is made from |
 | `stage_open(seed, motion)` | Starts a demo, gives back a handle. `motion` is `engine/assets/people.motion` |
-| `stage_tell(handle, kind, bytes)` | Key names (1) or saved settings (2) |
+| `stage_tell(handle, kind, bytes)` | Key names (1), saved settings (2), the state of the developer tools (3) or what a host measured (4) |
 | `stage_tick(handle, input)` | One step of 1/60 s. Input is the 64 bytes of `engine/stage/input.blood` |
-| `stage_wish(handle, out)` | What the host should do: hold the pointer, quit, change the drawing size, save the settings |
+| `stage_wish(handle, out)` | What the host should do: hold the pointer, quit, measure, change the drawing size, save the settings |
 | `stage_frame(handle, width, height, out)` | Writes a packet. A negative result is the size it needs |
 | `stage_close(handle)` | Ends the demo |
 | `stage_light(out)` | Optional: what `tools/light` needs to work out indoor light |
@@ -101,7 +101,7 @@ Little endian, in this order:
 
 | Part | Size | Holds |
 | --- | --- | --- |
-| Header | 128 | `0x46415453`, version, shape count, glyph count, tick, total size, people count, sign count, placement count, eleven draw counts, lamp count, whether worked-out light is on, the rectangles of two mirrors on the screen, two unused |
+| Header | 128 | `0x46415453`, version, shape count, glyph count, tick, total size, people count, sign count, placement count, eleven draw counts, lamp count, whether worked-out light is on, the rectangles of two mirrors on the screen, one unused, the developer view (0 for the normal picture) |
 | Globals | 656 | Matrices, eye, light, sky, fog. Same order as `Globals` in `common.wgsl` |
 | Shapes | 64 each | Centre and radius, rotation, half size, colour and flags |
 | Glyphs | 48 each | Position and size, colour, character. Character 0 is a filled panel |
@@ -128,8 +128,9 @@ Text positions use a screen that is always 1080 units tall.
    when they are not in view. Like `scene`, they write the depth of all models first, so that hidden surfaces cost little.
 6. `scene`: the lit picture, with 4 samples per pixel.
 7. `bright`, `bloom_across`, `bloom_down`, `glow`: soft shine around bulbs and bright windows, with worked-out light only.
-8. `enlarge`: only when the scene is drawn smaller than the window. The Mac uses MetalFX in its place.
-9. `overlay`: text and panels, at full size.
+8. `view_overdraw`, `view_triangles`, `view_lamps`: pictures for developers, only when asked for. See `docs/performance.md`.
+9. `enlarge`: only when the scene is drawn smaller than the window. The Mac uses MetalFX in its place.
+10. `overlay`: text and panels, at full size.
 
 ## Changing the shared parts
 

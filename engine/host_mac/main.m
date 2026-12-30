@@ -8,9 +8,17 @@
 //   --window               play live. --save-input FILE keeps what you pressed, --settings FILE the menu choices
 //   --from A --to B --step N   otherwise: write ticks A..B, every Nth, to stdout as raw RGBA
 //   --input FILE           replay a saved input file
+//   --tools N              offer the developer tools and start with this much of them: 0 none, 1 frame rate, 2 all
+//   --view N               start with a developer view (0)
+//   --measured DIR         where a window writes what it measures
+//   --profile FILE         measure the ticks A..B instead of writing them, --repeat N times, for each of --variants;
+//                          --dump DIR keeps the packets and the model
+//   --spin SECONDS         work without the graphics card, over and over
+//   --capture FILE         save tick A for Xcode; needs MTL_CAPTURE_ENABLED=1
 //   --hashes FILE          write one checksum per packet, to compare with the web build
 #import "demo.h"
 #import "gpu.h"
+#import "tools.h"
 #import "window.h"
 
 static NSString *option(NSString *name) { return [NSUserDefaults.standardUserDefaults stringForKey:name]; }
@@ -105,10 +113,31 @@ int main(int argc, const char **argv) {
                                 materials:required(@"materials")
                                     light:option(@"light") ? contents(@"light") : nil];
     if (option(@"window")) {
+      ToolOptions tools = {.ready = option(@"tools") != nil, .show = number(@"tools", 0), .view = number(@"view", 0), .folder = option(@"measured")};
       runWindow(demo, gpu, option(@"title") ?: @"stage", width, height, scale, option(@"shaders"), option(@"save-input"),
-                required(@"keys"), option(@"settings"));
+                required(@"keys"), option(@"settings"), tools);
     } else {
       [gpu resizeTo:width by:height scale:scale];
+#if STAGE_TOOLS
+      if (option(@"tools") || option(@"view")) [demo tell:TELL_TOOLS bytes:toolState(NO, number(@"tools", 0), number(@"view", 0), number(@"leave-out", 0))];
+      uint64_t from = number(@"from", 0), to = number(@"to", from);
+      NSData *inputs = option(@"input") ? contents(@"input") : nil;
+      if (option(@"profile")) {
+        profile(demo, gpu, option(@"profile"), option(@"dump"), from, to, MAX(1, number(@"step", 1)), inputs, MAX(1, number(@"repeat", 5)),
+                [option(@"variants") ?: @"0" componentsSeparatedByString:@","]);
+        return 0;
+      }
+      if (option(@"spin")) {
+        spin(demo, gpu.renderWidth, gpu.renderHeight, from, to, inputs, number(@"spin", 5));
+        return 0;
+      }
+      if (option(@"capture")) {
+        static const uint8_t idle[INPUT_BYTES] = {0};
+        while (demo.ticks < from) [demo tick:(demo.ticks + 1) * INPUT_BYTES <= inputs.length ? (const uint8_t *)inputs.bytes + demo.ticks * INPUT_BYTES : idle];
+        capture(demo, gpu, option(@"capture"));
+        return 0;
+      }
+#endif
       writeFrames(demo, gpu, width, height);
     }
   }

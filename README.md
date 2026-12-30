@@ -97,6 +97,8 @@ Then run `make doctor` to check everything again.
 | Draw one picture | `make shot DEMO=stairs TICK=60` |
 | Record a video | `make video DEMO=stairs SECONDS=10` |
 | Build for Mac and web | `make build DEMO=stairs` |
+| Find out what is slow | `make profile DEMO=stairs` |
+| Read what an open window measures | `make live` |
 | Check types and run the tests | `make test` |
 | Run every check before main | `make check` |
 | Delete what was built | `make clean` |
@@ -201,7 +203,7 @@ No. It's an independent project, with no code or assets from their games.
 
 ## Docs
 
-[Working in this repo](AGENTS.md) · [How the engine works](docs/architecture.md) · [Making buildings](docs/buildings.md) · [Indoor light](docs/lighting.md) · [Assets and their licences](engine/assets/README.md)
+[Working in this repo](AGENTS.md) · [How the engine works](docs/architecture.md) · [Making buildings](docs/buildings.md) · [Indoor light](docs/lighting.md) · [Finding what is slow](docs/performance.md) · [Assets and their licences](engine/assets/README.md)
 
 ## License
 

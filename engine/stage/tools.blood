@@ -1,0 +1,306 @@
+namespace stage
+
+// Tools for whoever builds the game: what each picture costs, views that show why, and switches that leave things out
+// to see what they cost. A host built without them never sends TELL_TOOLS, and then none of this can be reached.
+// Hosts measure, this file draws, so the display is the same on the Mac and on the web.
+
+/// How much of the display is shown.
+pub const SHOW_NOTHING: u32 = 0
+pub const SHOW_RATE: u32 = 1
+pub const SHOW_ALL: u32 = 2
+
+/// A view replaces the finished picture. The numbers are the "view" of the passes in `graph.json`.
+const VIEWS: [str; 4] = ["NORMAL", "OVERDRAW", "TRIANGLES", "LAMPS"]
+const VIEW_HELP: [str; 4] = [
+    "",
+    "OVERDRAW: brighter means more surfaces behind each other. Blue is glass, which is shaded every time.",
+    "TRIANGLES: where the colours turn to noise, triangles are smaller than they need to be.",
+    "LAMPS: how many lamps each point has to add up. Blue 1, green 4, yellow 8, red 16 or more.",
+]
+
+/// What can be left out, by bit. `./stage profile` reads these names from here. Append, never renumber.
+const SWITCHES: [str; 9] = ["MIRRORS", "LAMPS", "SHADOWS", "CONTACT SHADOWS", "PEOPLE", "MODELS", "GLASS", "SHAPES", "WORKED-OUT LIGHT"]
+const SWITCH_COUNT: u64 = 9
+/// Rows on the developer page: display, view, the switches and the way back.
+const TOOL_ROWS: u64 = 12
+
+pub struct Tools {
+    /// Whether the host was built with the tools.
+    ready: bool
+    show: u32
+    view: u32
+    /// One bit for each of [[SWITCHES]] that is left out.
+    without: u32
+    seen: Option<Measured>
+}
+
+pub fn Tools.new() -> Tools { Tools { ready: false, show: SHOW_NOTHING, view: 0, without: 0, seen: .None } }
+
+/// From a host: whether the tools can be reached, what is shown, the view and the switches.
+pub fn Tools.set(mut t: Tools, b: [u8]) {
+    if b.len() != 16 { return }
+    t.ready = read_u32(b, 0) != 0
+    t.show = std.num.min(read_u32(b, 4), SHOW_ALL)
+    t.view = std.num.min(read_u32(b, 8), VIEWS.len().to_u32() - 1)
+    t.without = read_u32(b, 12)
+}
+
+pub fn Tools.lacks(t: Tools, i: u64) -> bool { (t.without >> i.to_u32()) & 1 != 0 }
+
+/// Time that one pass took on the graphics card.
+struct PassTime {
+    name: str
+    /// Milliseconds for corners and for pixels.
+    corners: f32
+    pixels: f32
+    triangles: u32
+}
+
+/// What a host measured. The bytes are written by `host_mac/tools.m` and `host_web/tools.js`:
+/// how many passes and recent pictures follow, 16 numbers, 8 counts, then 28 bytes for each pass and 4 for each picture.
+struct Measured {
+    /// Milliseconds: between pictures, the slowest of a hundred, the slowest one, what there is time for.
+    frame: f32
+    slow: f32
+    worst: f32
+    budget: f32
+    gpu: f32
+    /// Milliseconds of the main program: moving the demo, describing the picture, recording it, and waiting.
+    tick: f32
+    build: f32
+    record: f32
+    wait: f32
+    /// Megabytes.
+    gpu_memory: f32
+    memory: f32
+    /// Percent of one processor core that this program keeps busy.
+    processor: f32
+    /// Percent of the whole computer that is busy, or below 0 when unknown.
+    computer: f32
+    /// 0 cool to 3 critical, or below 0 when unknown.
+    heat: f32
+    hitches: f32
+    /// Whether the times of the passes are known.
+    detailed: f32
+    triangles: u32
+    draws: u32
+    copies: u32
+    lamps: u32
+    people: u32
+    shapes: u32
+    width: u32
+    height: u32
+    passes: Vec<PassTime>
+    recent: Vec<f32>
+}
+
+const NUMBERS: u64 = 16
+const COUNTS: u64 = 8
+const PASS_BYTES: u64 = 28
+const PASS_NAME: u64 = 16
+
+fn Measured.decode(b: [u8]) -> Option<Measured> {
+    let head = 8 + (NUMBERS + COUNTS) * 4
+    if b.len() < head { return .None }
+    let (passes, recent) = (read_u32(b, 0).to_u64(), read_u32(b, 4).to_u64())
+    if passes > 64 || recent > 1024 || b.len() != head + passes * PASS_BYTES + recent * 4 { return .None }
+    let n = [read_f32(b, 8 + i * 4) for i in 0..NUMBERS]
+    let c = [read_u32(b, 8 + (NUMBERS + i) * 4) for i in 0..COUNTS]
+    let m = Measured {
+        frame: n[0], slow: n[1], worst: n[2], budget: n[3], gpu: n[4], tick: n[5], build: n[6], record: n[7], wait: n[8],
+        gpu_memory: n[9], memory: n[10], processor: n[11], computer: n[12], heat: n[13], hitches: n[14], detailed: n[15],
+        triangles: c[0], draws: c[1], copies: c[2], lamps: c[3], people: c[4], shapes: c[5], width: c[6], height: c[7],
+        passes: [], recent: [],
+    }
+    for i in 0..passes {
+        let at = head + i * PASS_BYTES
+        let name = ""
+        for k in 0..PASS_NAME { if b[at + k] != 0 { std.text.push_scalar(mut name, b[at + k].to_u32()) } }
+        m.passes.push(PassTime { name, corners: read_f32(b, at + 16), pixels: read_f32(b, at + 20), triangles: read_u32(b, at + 24) })
+    }
+    for i in 0..recent { m.recent.push(read_f32(b, head + passes * PASS_BYTES + i * 4)) }
+    .Some(move m)
+}
+
+/// Takes out of a finished picture what is switched off.
+pub fn Tools.leave_out(t: Tools, mut f: Frame) {
+    f.view = t.view
+    if t.without == 0 { return }
+    if t.lacks(0) {
+        f.mirror = .None
+        f.other_mirror = .None
+    }
+    if t.lacks(1) { f.lamps = [] }
+    if t.lacks(2) {
+        f.quality.shadows = 0
+        f.sunless = true
+    }
+    if t.lacks(3) { f.quality.contact = 0 }
+    if t.lacks(4) { f.people = [] }
+    if t.lacks(5) || t.lacks(6) {
+        let left: Vec<Placement> = []
+        for c in f.placed.copies {
+            let glass = f.placed.parts[c.part.index.to_u64()].layer == .Glass
+            if !(if glass { t.lacks(6) } else { t.lacks(5) }) { left.push(c) }
+        }
+        f.placed.copies = move left
+    }
+    if t.lacks(7) { f.shapes = [] }
+    if t.lacks(8) { f.lit = false }
+}
+
+const GOOD: Color = Color { r: 0.30, g: 0.85, b: 0.45 }
+const FAIR: Color = Color { r: 1.0, g: 0.72, b: 0.12 }
+const BAD: Color = Color { r: 1.0, g: 0.20, b: 0.14 }
+const COOL: Color = Color { r: 0.25, g: 0.55, b: 1.0 }
+
+/// Green while a time fits into one picture, then yellow, then red.
+fn verdict(ms: f32, budget: f32) -> Color { if ms <= budget * 1.1 { GOOD } else if ms <= budget * 2.1 { FAIR } else { BAD } }
+
+/// The display in the top right corner.
+pub fn Tools.draw(t: Tools, mut f: Frame) {
+    if t.view > 0 {
+        let help = VIEW_HELP[t.view.to_u64()]
+        f.panel(20.0, 20.0, text_width(help, 18.0) + 32.0, 42.0, 10.0, Color.hex(0x0c0d10).alpha(0.88))
+        f.text(help, 36.0, 28.0, 18.0, INK, .Left)
+    }
+    if t.show == SHOW_NOTHING { return }
+    let right = f.screen_width() - 20.0
+    let .Some(m) = t.seen else {
+        f.panel(right - 190.0, 20.0, 190.0, 42.0, 10.0, Color.hex(0x0c0d10).alpha(0.88))
+        f.text("measuring", right - 95.0, 28.0, 18.0, INK, .Center)
+        return
+    }
+    let rate = if m.frame > 0.0 { 1000.0 / m.frame } else { 0.0 }
+    let paint = verdict(m.frame, m.budget)
+    if t.show == SHOW_RATE {
+        f.panel(right - 330.0, 20.0, 330.0, 50.0, 10.0, Color.hex(0x0c0d10).alpha(0.88))
+        f.text("${rounded(rate)} FPS", right - 314.0, 27.0, 26.0, paint, .Left)
+        f.text("${tenths(m.frame)} ms", right - 16.0, 32.0, 20.0, INK.alpha(0.8), .Right)
+        return
+    }
+    let page = Sheet { x: right - 470.0, y: 34.0, wide: 440.0 }
+    let rows = std.num.min(m.passes.len(), MOST_PASSES)
+    let extra = (if m.computer > 70.0 { 1.0f32 } else { 0.0 }) + (if m.heat > 1.0 { 1.0f32 } else { 0.0 })
+    let tall = 540.0 + (if rows > 0 { rows.to_f32() * LINE + 34.0 } else { 0.0 }) + extra * LINE
+    f.panel(right - 490.0, 20.0, 490.0, tall, 14.0, Color.hex(0x0c0d10).alpha(0.90))
+    f.text("${rounded(rate)} FPS", page.x, page.y, 40.0, paint, .Left)
+    f.text("${tenths(m.frame)} ms", page.x + page.wide, page.y + 2.0, 24.0, INK, .Right)
+    f.text("budget ${tenths(m.budget)}", page.x + page.wide, page.y + 32.0, 16.0, INK.alpha(0.6), .Right)
+    page.y += 62.0
+    page.graph(mut f, m)
+    page.line(mut f, "slowest 1 in 100", "${tenths(m.slow)} ms", INK.alpha(0.8))
+    page.line(mut f, "slowest", "${tenths(m.worst)} ms", INK.alpha(0.8))
+    page.line(mut f, "hitches", "${rounded(m.hitches)}", if m.hitches > 0.0 { FAIR } else { INK.alpha(0.8) })
+    page.y += 8.0
+    let cpu = m.tick + m.build + m.record
+    page.bar(mut f, "GPU", m.gpu, m.budget, verdict(m.gpu, m.budget))
+    page.bar(mut f, "CPU", cpu, m.budget, verdict(cpu, m.budget))
+    page.line(mut f, "  tick, picture, record", "${tenths(m.tick)} ${tenths(m.build)} ${tenths(m.record)}", INK.alpha(0.6))
+    page.line(mut f, "held back by", m.held_back(), if m.gpu > m.budget || cpu > m.budget { FAIR } else { GOOD })
+    if rows > 0 {
+        page.y += 8.0
+        f.text("GPU PASSES", page.x, page.y, 15.0, INK.alpha(0.5), .Left)
+        page.y += 26.0
+        for i in m.heaviest(rows) {
+            let p = m.passes[i]
+            page.bar(mut f, p.name, p.corners + p.pixels, m.budget, if p.corners > p.pixels { FAIR } else { COOL })
+        }
+    }
+    page.y += 8.0
+    page.line(mut f, "triangles", grouped(m.triangles), INK.alpha(0.8))
+    page.line(mut f, "draws, copies", "${grouped(m.draws)}, ${grouped(m.copies)}", INK.alpha(0.8))
+    page.line(mut f, "lamps, people, shapes", "${m.lamps}, ${m.people}, ${m.shapes}", INK.alpha(0.8))
+    page.line(mut f, "drawn at", "${m.width} x ${m.height}", INK.alpha(0.8))
+    // Browsers do not say what the GPU holds.
+    let card = if m.gpu_memory > 0.0 { "${grouped(rounded(m.gpu_memory))} MB" } else { "unknown" }
+    page.line(mut f, "GPU memory", card, INK.alpha(0.8))
+    page.line(mut f, "program memory", "${grouped(rounded(m.memory))} MB", INK.alpha(0.8))
+    page.line(mut f, "CPU use, of one core", "${rounded(m.processor)}%", INK.alpha(0.8))
+    if m.computer > 70.0 { page.line(mut f, "computer busy, don't trust times", "${rounded(m.computer)}%", BAD) }
+    if m.heat > 1.0 { page.line(mut f, "too hot, slowed down", if m.heat > 2.0 { "critical" } else { "serious" }, BAD) }
+}
+
+const LINE: f32 = 24.0
+const MOST_PASSES: u64 = 8
+
+/// Where the next line of the display goes.
+@derive(Copy)
+struct Sheet { x: f32, y: f32, wide: f32 }
+
+fn Sheet.line(mut s: Sheet, mut f: Frame, name: str, value: str, ink: Color) {
+    f.text(name, s.x, s.y, 17.0, INK.alpha(0.6), .Left)
+    f.text(value, s.x + s.wide, s.y, 17.0, ink, .Right)
+    s.y += LINE
+}
+
+/// A time with a bar behind it. A full bar is all the time there is.
+fn Sheet.bar(mut s: Sheet, mut f: Frame, name: str, ms: f32, budget: f32, ink: Color) {
+    let share = if budget > 0.0 { std.f32.clamp(ms / budget, 0.0, 1.0) } else { 0.0 }
+    f.panel(s.x + 200.0, s.y + 5.0, 150.0, 13.0, 3.0, INK.alpha(0.10))
+    if share > 0.01 { f.panel(s.x + 200.0, s.y + 5.0, 150.0 * share, 13.0, std.f32.min(75.0 * share, 3.0), ink) }
+    f.text(name, s.x, s.y, 17.0, INK.alpha(0.86), .Left)
+    f.text("${tenths(ms)}", s.x + s.wide, s.y, 17.0, INK, .Right)
+    s.y += LINE
+}
+
+/// One bar for each recent picture. The line is what there is time for.
+fn Sheet.graph(mut s: Sheet, mut f: Frame, m: Measured) {
+    let tall: f32 = 72.0
+    let most = std.f32.max(m.budget * 3.0, 1.0)
+    let room = s.wide / std.num.max(m.recent.len(), 1).to_f32()
+    for i in 0..m.recent.len() {
+        let h = std.f32.clamp(m.recent[i] / most, 0.01, 1.0) * tall
+        f.panel(s.x + i.to_f32() * room, s.y + tall - h, std.f32.max(room - 1.0, 1.0), h, 0.0, verdict(m.recent[i], m.budget).alpha(0.85))
+    }
+    f.panel(s.x, s.y + tall * (1.0 - m.budget / most), s.wide, 1.5, 0.0, INK.alpha(0.55))
+    s.y += tall + 12.0
+}
+
+/// The one thing to look at first.
+fn Measured.held_back(m: Measured) -> str {
+    let cpu = m.tick + m.build + m.record
+    if m.gpu <= m.budget && cpu <= m.budget { return "nothing" }
+    if m.gpu >= cpu {
+        let top = m.heaviest(1)
+        return if top.is_empty() { "GPU" } else { "GPU: ${m.passes[top[0]].name}" }
+    }
+    if m.tick >= m.build && m.tick >= m.record { "CPU: tick" } else if m.build >= m.record { "CPU: picture" } else { "CPU: record" }
+}
+
+/// The passes that take longest, the longest first.
+fn Measured.heaviest(m: Measured, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let taken: Vec<bool> = Vec.filled(m.passes.len(), false)
+    for _ in 0..std.num.min(count, m.passes.len()) {
+        let best: Option<u64> = .None
+        for i in 0..m.passes.len() {
+            if taken[i] { continue }
+            if best is .Some(b) && m.passes[i].cost() <= m.passes[b].cost() { continue }
+            best = .Some(i)
+        }
+        if best is .Some(b) {
+            taken[b] = true
+            out.push(b)
+        }
+    }
+    out
+}
+
+fn PassTime.cost(p: PassTime) -> f32 { p.corners + p.pixels }
+
+/// A host's number may be anything, and must never stop the demo.
+fn rounded(x: f32) -> u32 { if x > 0.0 && x < 4e9 { (x + 0.5).to_u32() } else { 0 } }
+
+fn tenths(x: f32) -> str {
+    let n = rounded(std.f32.min(x, 1e6) * 10.0)
+    "${n / 10}.${n % 10}"
+}
+
+/// 1234567 as 1,234,567.
+fn grouped(n: u32) -> str {
+    if n < 1000 { return "$n" }
+    let low = n % 1000
+    let zeros = if low < 10 { "00" } else if low < 100 { "0" } else { "" }
+    "${grouped(n / 1000)},$zeros$low"
+}

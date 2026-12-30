@@ -2,7 +2,7 @@
 
 const ABI_VERSION = 2;
 export const INPUT_BYTES = 64;
-export const TELL = { names: 1, settings: 2 };
+export const TELL = { names: 1, settings: 2, tools: 3, measured: 4 };
 export const IDLE = new Uint8Array(INPUT_BYTES);
 
 export class Demo {
@@ -73,7 +73,7 @@ export class Demo {
   wish() {
     const bytes = this.#receive((p, n) => this.x.stage_wish(this.handle, p, n));
     const [flags, scale, revision] = new Uint32Array(bytes.buffer, 0, 3);
-    return { capture: (flags & 1) !== 0, quit: (flags & 2) !== 0, scale: scale / 100, revision, settings: bytes.subarray(12) };
+    return { capture: (flags & 1) !== 0, quit: (flags & 2) !== 0, measure: (flags & 4) !== 0, scale: scale / 100, revision, settings: bytes.subarray(12) };
   }
 
   tick(input = IDLE) {

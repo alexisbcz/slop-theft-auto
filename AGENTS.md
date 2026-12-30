@@ -25,7 +25,9 @@ the web (WebGPU). It is not a game yet. Code is Blood wherever Blood can do the 
 3. Mac and web must show the same picture. MetalFX is an extra for the Mac and never the only way to get a look.
 4. Look at your work before calling it done: `./stage sheet NAME` puts many moments in one picture.
 5. `./stage check` must pass before anything goes on main.
-6. Commits are one line in Conventional Commits form, `feat(demos): summary`, with no body and no attribution.
+6. Measure before and after anything meant to be faster, or that adds a pass, lamps or many triangles:
+   `./stage profile NAME --save before`, then `--against before`. See `docs/performance.md`.
+7. Commits are one line in Conventional Commits form, `feat(demos): summary`, with no body and no attribution.
 
 ## Working beside other agents
 
@@ -50,5 +52,6 @@ Ship small and often. Ship a change to `engine/` on its own, before the demo tha
 ./stage run NAME        # play it; saving a file updates the open window
 ./stage web NAME        # the same in a browser
 ./stage record NAME     # make a video
+./stage profile NAME    # what it costs and what to make faster
 ./stage                 # everything else
 ```

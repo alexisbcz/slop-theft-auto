@@ -21,7 +21,10 @@ async function start() {
   if (!navigator.gpu) throw new Error("This browser has no WebGPU.");
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error("WebGPU found no graphics card.");
-  const device = await adapter.requestDevice();
+  // The developer tools. `&plain` leaves them out, `&tools=2` opens them.
+  const tools = query.has("plain") ? undefined : await import("./tools.js");
+  const clocks = tools && adapter.features.has("timestamp-query") ? ["timestamp-query"] : [];
+  const device = await adapter.requestDevice({ requiredFeatures: clocks });
   device.onuncapturederror = (e) => show(e.error);
   const json = (path) => fetch(path, { cache: "no-store" }).then((r) => r.json());
   const [graph, shaders, keys, font, body, motion, materials, wasm] = await Promise.all([
@@ -39,7 +42,7 @@ async function start() {
   const light = demo.light() && await bytes(`/light/${name}.light`);
   const renderer = await Renderer.create(device, { graph, shaders, font, body, materials, light, mesh: demo.mesh(), model: demo.model() });
   if (query.has("capture")) return capture(demo, renderer);
-  play(demo, renderer, device, new Controls(canvas, keys.keys));
+  play(demo, renderer, device, new Controls(canvas, keys.keys), tools);
 }
 
 /** Draws one tick at an exact size and sends the pixels to the tools, for `./stage compare --browser`. */
@@ -52,7 +55,7 @@ async function capture(demo, renderer) {
   document.title = "captured";
 }
 
-function play(demo, renderer, device, controls) {
+function play(demo, renderer, device, controls, tools) {
   const context = canvas.getContext("webgpu");
   const format = "rgba8unorm";
   context.configure({ device, format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -63,6 +66,8 @@ function play(demo, renderer, device, controls) {
   const saved = localStorage.getItem(place);
   if (saved) demo.tell(TELL.settings, Uint8Array.from(saved.split(","), Number));
   let revision = 0;
+  if (tools) demo.tell(TELL.tools, tools.toolState(true, Number(query.get("tools") ?? 0), Number(query.get("view") ?? 0), 0));
+  let watch;
 
   let last = 0;
   let owed = 0;
@@ -79,16 +84,30 @@ function play(demo, renderer, device, controls) {
       const height = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
       if (canvas.width !== width || canvas.height !== height) [canvas.width, canvas.height] = [width, height];
       renderer.resize(width, height, wish.scale);
+      if (tools && wish.measure !== Boolean(renderer.meter)) {
+        renderer.meter = wish.measure ? new tools.Meter(device) : undefined;
+        watch = wish.measure ? new tools.Watch(demo, name) : undefined;
+      }
+      watch?.next(now);
+      const begun = performance.now();
       owed = Math.min(owed + (last ? (now - last) / 1000 : 0), 0.1);
       last = now;
       while (owed >= 1 / 60 - 1e-4) {
         demo.tick(controls.record());
         owed -= 1 / 60;
       }
+      const moved = performance.now();
+      const packet = demo.frame(renderer.renderWidth, renderer.renderHeight);
+      const built = performance.now();
       const encoder = device.createCommandEncoder();
-      const image = renderer.draw(demo.frame(renderer.renderWidth, renderer.renderHeight), encoder);
+      const image = renderer.draw(packet, encoder);
       encoder.copyTextureToTexture({ texture: image }, { texture: context.getCurrentTexture() }, [width, height]);
       device.queue.submit([encoder.finish()]);
+      if (watch) {
+        const [move, build, record] = [moved - begun, built - moved, performance.now() - built];
+        watch.recorded(Object.assign(renderer.meter.frame, { tick: demo.ticks, move, build, record }));
+        renderer.meter.finish().catch(() => {});
+      }
       requestAnimationFrame(step);
     } catch (error) {
       show(error);

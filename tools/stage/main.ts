@@ -1,4 +1,5 @@
-import { join } from "node:path/posix";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path/posix";
 import * as agents from "./agents.ts";
 import { build, buildMac, buildShaders, buildWeb, type Target, webShaders } from "./build.ts";
 import { lateDerivatives } from "./derivatives.ts";
@@ -7,6 +8,7 @@ import { frames, hostArguments } from "./frames.ts";
 import { readPng, writePng, writeSheet, writeVideo } from "./images.ts";
 import { INPUT_BYTES } from "../../engine/host_web/demo.js";
 import * as paths from "./paths.ts";
+import { compareReports, print, processor, profile, switches } from "./profile.ts";
 import { serve } from "./serve.ts";
 import { modified, Problem, run, watch } from "./shell.ts";
 
@@ -17,17 +19,31 @@ Play
       --scale 0.5         draw fewer pixels and let MetalFX rebuild them
       --save FILE         keep what you pressed, to replay in a video
   web DEMO              the same in the browser
+      --tools             open the developer tools at once. Any window has them: the key above Tab, or the menu
+      --no-tools          leave them out of the build
 
 Look
   shot DEMO             one picture           --tick 60
   sheet DEMO            many moments at once  --from 0 --to 300 --step 20
   record DEMO           a video               --seconds 10 --input FILE --fps 60 --smooth --master
+      --view NAME         normal, overdraw, triangles or lamps
+      --without LIST      leave out mirrors, lamps, shadows, ... (separate them with commas)
       common options:     --size 1920x1080 --web --scale 0.5 --out FILE
 
 Check
   check                 everything that must hold before work goes on main
   compare DEMO          Mac against web       --ticks 0,60,240 --browser
   golden DEMO           against the saved pictures; --update saves new ones
+
+Speed
+  profile DEMO          what it costs, what each thing in it costs, and where to look first
+      --from 60 --to 1560 --step 300 --repeat 5 --size 1920x1080 --web --input FILE
+      --json              for scripts and agents
+      --save NAME         keep the report; --against NAME compares with it
+      --budget 16.6       fail when a moment takes longer
+      --cpu               which functions keep the CPU busy
+  live [DEMO]           what an open window measures right now, and its latest hitches; --json
+  capture DEMO          one picture for Xcode, with every step on the GPU  --tick 60
 
 Make
   new NAME              a new demo folder
@@ -39,7 +55,7 @@ Work side by side
   agent sync | list | done NAME`;
 
 const GOLDEN = { width: 640, height: 360, ticks: [0, 90, 240] };
-const FLAGS = new Set(["web", "browser", "update", "master", "smooth"]);
+const FLAGS = new Set(["web", "browser", "update", "master", "smooth", "tools", "no-tools", "json", "cpu"]);
 
 const words: string[] = [];
 const options: Record<string, string> = {};
@@ -76,17 +92,35 @@ function size(otherwise: string): [number, number] {
 }
 
 const output = (folder: string, file: string) => options.out ?? join(paths.out, folder, file);
-const shared = () => ({ scale: options.scale ? number("scale", 1) : undefined, input: options.input });
+let looks: { view?: number; without?: number } = {};
+const shared = () => ({ scale: options.scale ? number("scale", 1) : undefined, input: options.input, ...looks });
+
+/** Numbers for `--view` and `--without`. */
+async function toolChoice(): Promise<{ view?: number; without?: number }> {
+  const all = await switches();
+  const views = ["normal", "overdraw", "triangles", "lamps"];
+  const pick = (list: string[], name: string) => {
+    const i = list.indexOf(name.trim().toLowerCase());
+    if (i < 0) throw new Problem(`"${name}" is not one of: ${list.join(", ")}`);
+    return i;
+  };
+  return {
+    view: options.view === undefined ? undefined : pick(views, options.view),
+    without: options.without?.split(",").reduce((bits, name) => bits | (1 << pick(all, name)), 0),
+  };
+}
 
 async function runWindow(name: string) {
-  await build([name], ["mac"]);
+  const tools = !options["no-tools"];
+  await build([name], ["mac"], tools);
   const [width, height] = size("1280x720");
   const args = hostArguments({ demo: name, width, height, from: 0, to: 0, step: 1, ...shared() });
   await Deno.mkdir(join(paths.out, "settings"), { recursive: true });
   args.push("--settings", join(paths.out, "settings", name));
   if (options.save) args.push("--save-input", options.save);
+  if (tools) args.push("--tools", options.tools ? "2" : "0", "--measured", paths.measured(name));
   console.log(`Opening ${name}. Close its window to stop.`);
-  const host = new Deno.Command(paths.hostFile, { args: [...args, "--window", "--title", name] }).spawn();
+  const host = new Deno.Command(tools ? paths.hostFile : paths.plainHostFile, { args: [...args, "--window", "--title", name] }).spawn();
   void rebuildOnSave(name, () => buildMac(name));
   const { success } = await host.status;
   Deno.exit(success ? 0 : 1);
@@ -117,11 +151,12 @@ async function rebuildOnSave(name: string, library: () => Promise<void>, done = 
 async function runWeb(name: string) {
   await build([name], ["web"]);
   const server = serve(number("port", 8420));
-  console.log(`${server.url}/?demo=${name}`);
+  console.log(`${server.url}/?demo=${name}${options["no-tools"] ? "&plain" : options.tools ? "&tools=2" : ""}`);
   await rebuildOnSave(name, () => buildWeb(name), server.reload);
 }
 
 async function shot(name: string) {
+  looks = await toolChoice();
   await build([name], [target]);
   const [width, height] = size("1920x1080");
   const tick = number("tick", 60);
@@ -240,6 +275,76 @@ async function check() {
   });
 }
 
+async function runProfile(name: string) {
+  await build([name], [target]);
+  const from = number("from", options.cpu ? 600 : 60);
+  const to = number("to", options.cpu ? from + 600 : options.from ? from : 1560);
+  const o = {
+    demo: name, target, size: size("1920x1080"), from, to, step: Math.max(1, number("step", 300)), repeat: Math.max(1, number("repeat", 5)),
+    budget: number("budget", 16.6), scale: options.scale ? number("scale", 1) : undefined, input: options.input,
+  };
+  if (options.cpu) {
+    if (target === "web") throw new Problem("--cpu works for the Mac; in Chrome, use its Performance panel");
+    const busy = (await processor(o)).filter((f) => f.with_callees_percent >= 1);
+    if (options.json) return console.log(JSON.stringify(busy, null, 2));
+    console.log("\n  alone   with what it calls   function");
+    for (const f of busy.toSorted((a, b) => b.alone_percent - a.alone_percent).slice(0, 25)) {
+      console.log(`  ${f.alone_percent.toFixed(1).padStart(4)}%  ${f.with_callees_percent.toFixed(1).padStart(12)}%         ${f.name}`);
+    }
+    return;
+  }
+  const report = await profile(o);
+  const text = JSON.stringify(report, null, 2);
+  await Deno.mkdir(paths.measured(name), { recursive: true });
+  // Read the older one first: both may have the same name.
+  const old = options.against === undefined ? undefined : await Deno.readTextFile(paths.report(name, options.against)).catch(() => {
+    throw new Problem(`no report named ${options.against}. Make one with ./stage profile ${name} --save ${options.against}`);
+  });
+  for (const title of ["last", options.save]) if (title) await Deno.writeTextFile(paths.report(name, title), text);
+  if (options.json) console.log(text);
+  else print(report);
+  if (old && !options.json) compareReports(JSON.parse(old), report);
+  const slowest = Math.max(report.worst.gpu_ms, report.worst.cpu_ms);
+  if (options.budget && slowest > o.budget) throw new Problem(`${name} takes ${slowest} ms at tick ${report.worst.tick}; the budget is ${o.budget} ms`);
+}
+
+/** What an open window measures. It writes while its developer tools are shown. */
+async function live() {
+  const folder = join(paths.out, "measured");
+  const names = rest.length ? [demo()] : paths.demos();
+  const found = names.map((name) => join(folder, name, "live.json")).filter((f) => existsSync(f));
+  const files = await Promise.all(found.map(async (file) => ({ file, at: await modified(file) })));
+  const newest = files.sort((a, b) => b.at - a.at)[0];
+  if (!newest) throw new Problem("nothing was measured yet: open a demo and press the key above Tab, or use --tools");
+  const now = JSON.parse(await Deno.readTextFile(newest.file));
+  const lines = await Deno.readTextFile(newest.file.replace("live.json", "hitches.jsonl")).catch(() => "");
+  const hitches = lines.trim().split("\n").filter(Boolean).slice(-5).map((line) => JSON.parse(line));
+  const seconds = Math.round((Date.now() - newest.at) / 1000);
+  if (options.json) return console.log(JSON.stringify({ seconds_ago: seconds, now, hitches }, null, 2));
+  const heavy = now.passes.toSorted((a: Cost, b: Cost) => b.corners_ms + b.pixels_ms - a.corners_ms - a.pixels_ms).slice(0, 5);
+  console.log(`${now.demo} on ${now.host}, tick ${now.tick}, ${seconds} s ago${seconds > 5 ? " (closed or hidden since)" : ""}`);
+  console.log(`  ${now.fps.toFixed(0)} FPS, ${now.frame_ms.toFixed(1)} ms a picture, slowest 1 in 100: ${now.slow_ms.toFixed(1)} ms, ${now.hitches} hitches`);
+  console.log(`  GPU ${now.gpu_ms.toFixed(1)} ms, CPU ${(now.cpu_ms.tick + now.cpu_ms.build + now.cpu_ms.record).toFixed(1)} ms`);
+  console.log(`  ${heavy.map((p: Cost & { name: string }) => `${p.name} ${(p.corners_ms + p.pixels_ms).toFixed(1)}`).join(", ")}`);
+  for (const h of hitches) console.log(`  hitch at tick ${h.tick}: ${h.frame_ms.toFixed(0)} ms (GPU ${h.gpu_ms.toFixed(0)}, waiting ${h.cpu_ms.wait.toFixed(0)})`);
+  const input = newest.file.replace("live.json", "last.input");
+  if (now.host === "mac" && hitches.length && existsSync(input)) console.log(`  look closer: ./stage profile ${now.demo} --input ${input} --from ${hitches.at(-1).tick}`);
+}
+
+type Cost = { corners_ms: number; pixels_ms: number };
+
+async function captureForXcode(name: string) {
+  await build([name], ["mac"]);
+  const [width, height] = size("1920x1080");
+  const tick = number("tick", 60);
+  const file = output("measured", `${name}-${tick}.gputrace`);
+  await Deno.mkdir(dirname(file), { recursive: true });
+  const args = [...hostArguments({ demo: name, width, height, from: tick, to: tick, step: 1, ...shared() }), "--capture", file];
+  const r = await new Deno.Command(paths.hostFile, { args, env: { MTL_CAPTURE_ENABLED: "1" } }).output();
+  if (!r.success) throw new Problem(new TextDecoder().decode(r.stderr));
+  console.log(`${file}\nOpen it with Xcode.`);
+}
+
 /** A folder holding a floor, one block that moves, and a test. */
 async function create(name: string) {
   if (!/^[a-z][a-z0-9_]*$/.test(name ?? "")) throw new Problem("use lower-case letters, digits and _ for the name");
@@ -274,6 +379,9 @@ const commands: Record<string, () => Promise<unknown>> = {
   sheet: () => sheet(demo()),
   record: () => record(demo()),
   check,
+  profile: () => runProfile(demo()),
+  live,
+  capture: () => captureForXcode(demo()),
   new: () => create(rest[0]),
   build: () => build(rest.length ? rest : paths.demos(), ["mac", "web"]),
   agent: () => agent(rest),

@@ -178,6 +178,45 @@
       ]
     },
     {
+      "name": "view_overdraw",
+      "about": "This pass and the next two are pictures for developers, see engine/stage/tools.blood. They run only when asked for.",
+      "view": 1,
+      "color": { "texture": "image", "clear": [0, 0, 0, 1] },
+      "draws": [
+        { "draw": "shapes", "shader": "tools", "vertex": "vs_tools_shape", "fragment": "fs_overdraw", "cull": "back", "blend": "premultiplied", "bind": ["globals", "shapes", "vertices"] },
+        { "draw": "people", "shader": "tools", "vertex": "vs_tools_person", "fragment": "fs_overdraw", "cull": "back", "blend": "premultiplied", "bind": ["globals", "people", "bones", "skin"] },
+        { "draw": "solid", "shader": "tools", "vertex": "vs_tools_model", "fragment": "fs_overdraw", "cull": "back", "blend": "premultiplied", "bind": ["globals", "placements", "model"] },
+        { "draw": "mirrors", "shader": "tools", "vertex": "vs_tools_model", "fragment": "fs_overdraw", "cull": "back", "blend": "premultiplied", "bind": ["globals", "placements", "model"] },
+        { "draw": "glass", "shader": "tools", "vertex": "vs_tools_model", "fragment": "fs_overdraw_glass", "cull": "none", "blend": "premultiplied", "bind": ["globals", "placements", "model"] }
+      ]
+    },
+    {
+      "name": "view_triangles",
+      "about": "Every triangle in its own colour.",
+      "view": 2,
+      "color": { "texture": "image", "clear": [0, 0, 0, 1] },
+      "depth": { "texture": "depth_map", "clear": 0},
+      "draws": [
+        { "draw": "shapes", "shader": "tools", "vertex": "vs_tools_shape", "fragment": "fs_triangles", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices"] },
+        { "draw": "people", "shader": "tools", "vertex": "vs_tools_person", "fragment": "fs_triangles", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin"] },
+        { "draw": "solid", "shader": "tools", "vertex": "vs_tools_model", "fragment": "fs_triangles", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model"] },
+        { "draw": "mirrors", "shader": "tools", "vertex": "vs_tools_model", "fragment": "fs_triangles", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model"] }
+      ]
+    },
+    {
+      "name": "view_lamps",
+      "about": "How many lamps reach each point.",
+      "view": 3,
+      "color": { "texture": "image", "clear": [0, 0, 0, 1] },
+      "depth": { "texture": "depth_map", "clear": 0},
+      "draws": [
+        { "draw": "shapes", "shader": "tools", "vertex": "vs_tools_shape", "fragment": "fs_lamps", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "lamps"] },
+        { "draw": "people", "shader": "tools", "vertex": "vs_tools_person", "fragment": "fs_lamps", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps"] },
+        { "draw": "solid", "shader": "tools", "vertex": "vs_tools_model", "fragment": "fs_lamps", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "lamps"] },
+        { "draw": "mirrors", "shader": "tools", "vertex": "vs_tools_model", "fragment": "fs_lamps", "cull": "back", "depth": "greater", "bind": ["globals", "placements", "model", "lamps"] }
+      ]
+    },
+    {
       "name": "enlarge",
       "about": "Runs only when the scene was drawn smaller than the output. The Mac uses MetalFX in its place.",
       "color": { "texture": "output", "clear": [0, 0, 0, 1] },

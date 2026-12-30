@@ -7,6 +7,8 @@ export class Renderer {
   /** Size the scene is drawn at. Smaller than the output when `resize` is given a scale. */
   renderWidth = 0;
   renderHeight = 0;
+  /** Measures every pass while it is set, see tools.js. */
+  meter;
 
   /** `assets` is { graph, shaders: {name: wgsl} } and the bytes { font, mesh, body, materials } and maybe { model, light }. */
   static async create(device, assets) {
@@ -272,14 +274,24 @@ export class Renderer {
     const amounts = { shapes, glyphs, people, signs };
     if (at !== packet.length) throw new Error("the frame packet has the wrong length");
 
+    this.meter?.begin({ shapes, glyphs, people, signs, lamps, copies: placements, width: this.renderWidth, height: this.renderHeight });
     for (const pass of this.graph.passes) {
+      if (pass.view !== undefined && head.getUint32(124, true) !== pass.view) continue;
       if (pass.name === "enlarge" && !this.enlarged) continue;
       if (pass.mirror !== undefined && !windows[pass.mirror][2]) continue;
       if (pass.when === "lit" && !lit) continue;
       const { color, depth } = pass;
       const view = (name) => this.textures[name].createView();
+      const { cost, clocks } = this.meter?.pass(pass.name) ?? {};
+      const count = (indices, copies) => {
+        if (!cost) return;
+        cost.triangles += indices / 3 * copies;
+        cost.copies += copies;
+        cost.draws++;
+      };
       const encoded = encoder.beginRenderPass({
         label: pass.name,
+        timestampWrites: clocks,
         colorAttachments: color
           ? [{
             view: view(color.texture),
@@ -306,23 +318,28 @@ export class Renderer {
           encoded.setIndexBuffer(this.modelIndices, "uint32");
           const first = firsts[draw.draw];
           for (let i = first; i < first + layers[draw.draw]; i++) {
-            const [from, count, instance, copies] = [0, 4, 8, 12].map((o) => draws.getUint32(i * layout.draw + o, true));
-            encoded.drawIndexed(count, copies, from, 0, instance);
+            const [from, indices, instance, copies] = [0, 4, 8, 12].map((o) => draws.getUint32(i * layout.draw + o, true));
+            count(indices, copies);
+            encoded.drawIndexed(indices, copies, from, 0, instance);
           }
         } else if (draw.draw === "fullscreen") {
+          count(3, 1);
           encoded.draw(3);
         } else if (amounts[draw.draw]) {
           const mesh = this.meshes[draw.draw];
           if (mesh) {
             encoded.setIndexBuffer(mesh.indices, "uint32");
+            count(mesh.count, amounts[draw.draw]);
             encoded.drawIndexed(mesh.count, amounts[draw.draw]);
           } else {
+            count(6, amounts[draw.draw]);
             encoded.draw(6, amounts[draw.draw]);
           }
         }
       }
       encoded.end();
     }
+    this.meter?.end(encoder);
     return this.textures.output;
   }
 

@@ -126,3 +126,98 @@ test "a lamp behind the camera is left out unless its light reaches the picture"
     f.lamps[0].reach = 9.0
     assert f.encode(0, 1280, 720).len() == plain + LAMP_BYTES
 }
+
+/// What a host sends: 2 passes and 3 pictures.
+priv fn measured() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(2)
+    b.push_u32_le(3)
+    for x in [20.0f32, 34.0, 50.0, 16.7, 18.0, 0.4, 2.1, 0.5, 14.0, 1240.0, 410.0, 35.0, 20.0, 0.0, 2.0, 1.0] { b.push_u32_le(x.to_bits()) }
+    for n in [1234567u32, 812, 5210, 14, 1, 0, 1920, 1080] { b.push_u32_le(n) }
+    for (name, ms) in [("shadow", 2.0f32), ("mirror", 9.0)] {
+        b.push_str(name)
+        for _ in name.len()..PASS_NAME { b.push_byte(0) }
+        for x in [0.5f32, ms] { b.push_u32_le(x.to_bits()) }
+        b.push_u32_le(1000)
+    }
+    for x in [16.7f32, 20.0, 50.0] { b.push_u32_le(x.to_bits()) }
+    b
+}
+
+priv fn tools_state(ready: u32, show: u32, view: u32, without: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for n in [ready, show, view, without] { b.push_u32_le(n) }
+    b
+}
+
+test "the developer tools stay out of reach until a host offers them" {
+    let s = Session.new()
+    s.press(BACKQUOTE)
+    assert s.tools.show == SHOW_NOTHING && s.rows() == 0
+    s.press(ESCAPE)
+    assert s.rows() == 4 && s.row_name(3) == "QUIT"
+    s.tell(TELL_TOOLS, tools_state(1, 0, 0, 0))
+    assert s.rows() == 5 && s.row_name(3) == "DEVELOPER" && s.row_name(4) == "QUIT"
+    s.press(BACKQUOTE)
+    assert s.tools.show == SHOW_RATE && read_u32(s.wish(), 0) & WISH_MEASURE != 0
+}
+
+test "every row of the developer page changes something and nothing else" {
+    let s = Session.new()
+    s.tell(TELL_TOOLS, tools_state(1, 0, 0, 0))
+    s.press(ESCAPE)
+    for _ in 0..3u64 { s.press(ARROW_DOWN) }
+    s.press(ENTER)
+    assert s.page == .Tools
+    for _ in 0..TOOL_ROWS - 1 {
+        s.press(ARROW_RIGHT)
+        s.press(ARROW_DOWN)
+    }
+    assert s.tools.show == 1 && s.tools.view == 1 && s.tools.without == (1 << SWITCH_COUNT.to_u32()) - 1
+    assert s.settings == Settings {} && s.revision == 0
+    s.press(ENTER)
+    assert s.page == .Main
+}
+
+test "what a host measured is shown, and damaged numbers are not" {
+    let s = Session.new()
+    s.tell(TELL_TOOLS, tools_state(1, 2, 0, 0))
+    s.tell(TELL_MEASURED, measured())
+    let f = Frame.new(1.777)
+    s.draw(mut f)
+    assert f.glyphs.len() > 100
+    let .Some(m) = s.tools.seen else {
+        assert false
+        return
+    }
+    assert m.passes[1].name == "mirror" && m.held_back() == "GPU: mirror" && m.recent.len() == 3
+    assert grouped(1234567) == "1,234,567" && grouped(1002) == "1,002" && tenths(16.66) == "16.7"
+    assert rounded(-5.0) == 0 && rounded(std.f32.sqrt(-1.0)) == 0
+    s.tell(TELL_MEASURED, [1, 2, 3])
+    assert s.tools.seen.is_none()
+}
+
+priv fn lamp_and_ball() -> Frame {
+    let f = Frame.new(1.777)
+    f.add(Shape.sphere(math.Vec3.ZERO, 1.0, Color.hex(0xffffff)))
+    f.lamps.push(Lamp { position: math.Vec3.Y, reach: 9.0, color: Color { r: 1.0, g: 1.0, b: 1.0 } })
+    f.lit = true
+    f
+}
+
+test "a switch leaves its part out, and without any the picture is the same" {
+    let s = Session.new()
+    let plain = lamp_and_ball()
+    s.draw(mut plain)
+    s.tell(TELL_TOOLS, tools_state(1, 0, 0, 0))
+    let same = lamp_and_ball()
+    s.draw(mut same)
+    let (a, b) = (plain.encode(0, 640, 360), same.encode(0, 640, 360))
+    assert a.len() == b.len()
+    for i in 0..a.len() { assert a.byte(i) == b.byte(i) }
+    s.tell(TELL_TOOLS, tools_state(1, 0, 2, 258))
+    let bare = lamp_and_ball()
+    s.draw(mut bare)
+    assert bare.lamps.is_empty() && bare.shapes.len() == 1 && !bare.lit
+    assert read_u32(bare.encode(0, 640, 360), 124) == 2
+}

@@ -14,15 +14,25 @@ export const shaderSource = join(root, "engine/render/shaders");
 export const shaderOut = join(out, "shaders");
 export const hostFile = join(out, "host_mac");
 
+/** The same without the developer tools. */
+export const plainHostFile = join(out, "host_mac_plain");
+
 export const lightTool = join(out, "light_tool");
 
 export const demoFolder = (name: string) => join(root, "demos", name);
 export const libraryFile = (name: string) => join(out, "demos", `${name}.dylib`);
+/** The same with the names of all functions, for `./stage profile --cpu`. */
+export const namedFile = (name: string) => join(out, "demos", `${name}.named.dylib`);
 export const wasmFile = (name: string) => join(out, "demos", `${name}.wasm`);
 export const goldenFile = (name: string, tick: number) => join(demoFolder(name), "golden", `${tick}.png`);
 
 /** The light of a demo, when it asks for any. */
 export const lightFile = (name: string) => join(out, "light", `${name}.light`);
+
+/** What a running demo measured: live.json, hitches.jsonl and last.input. */
+export const measured = (name: string) => join(out, "measured", name);
+/** Reports of `./stage profile`. */
+export const report = (name: string, title: string) => join(out, "measured", name, `${title}.json`);
 
 /** Every demo folder, in alphabetical order. */
 export function demos(): string[] {

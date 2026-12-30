@@ -2,11 +2,15 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+@class Meter;
+
 @interface Gpu : NSObject
 @property(readonly) id<MTLDevice> device;
 @property(readonly) id<MTLCommandQueue> queue;
 /// Size the scene is drawn at. Smaller than the output only when MetalFX is on.
 @property(readonly) NSUInteger renderWidth, renderHeight;
+/// Measures every pass while it is set, see tools.h.
+@property Meter *meter;
 
 /// `scale` below 1 draws fewer pixels and lets MetalFX rebuild the full size.
 - (instancetype)initWithGraph:(NSString *)graph
