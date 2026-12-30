@@ -1,0 +1,464 @@
+namespace vehicles
+
+const TICK: f32 = 1.0 / 60.0
+/// Tyres and springs are too quick for whole ticks.
+const SPLIT: u64 = 8
+const STEP: f32 = TICK / 8.0
+const GRAVITY: f32 = 9.81
+/// `physics` pulls things down in four parts of a tick, after it was told the push of the wheels. A car that stands still
+/// therefore goes up and down by a hair in each tick, and seems to fall this fast at the end of it.
+const SEEMS_TO_FALL: f32 = GRAVITY * TICK * 0.375
+/// `physics` slows everything down a little in place of air. A car has its own air, so this gives it back.
+const AIR_BACK: f32 = 1.0008338
+const AIR_BACK_SPIN: f32 = 1.0050150
+
+/// What the driver does.
+@derive(Copy)
+pub struct Controls {
+    /// 0 to 1.
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    /// From -1, left, to 1, right.
+    pub steer: f32 = 0.0
+    pub handbrake: f32 = 0.0
+    /// Wants to go backwards. The gear only changes once the car nearly stands.
+    pub reverse: bool = false
+}
+
+/// One car in a [[physics.World]]. Each tick call [[Car.before]], then tick the world, then call [[Car.after]].
+pub struct Car {
+    pub spec: Spec
+    /// The origin of car space in the world, and which way it is turned.
+    pub at: math.Vec3
+    pub turn: math.Quat
+    /// Speed of the centre of mass, and how fast the car turns.
+    pub velocity: math.Vec3
+    pub spin: math.Vec3
+    pub controls: Controls
+    /// Angle of the middle of the front axle in radians, positive to the left.
+    pub steering: f32
+    pub motor: Motor
+    pub wheels: [Wheel; 4]
+    pub doors: [Door; 6]
+    pub panes: [Glass; 6]
+    pub shards: Vec<Shard>
+    /// Who sits where: a number that the caller chooses, or 0. In the order of [[Spec.seats]].
+    pub seats: [u64; 5]
+    /// The sudden change of speed in the last tick, from bumping into things.
+    pub knock: math.Vec3
+    /// Stands still and costs nearly nothing until something wakes it.
+    pub parked: bool
+    /// Numbers of its things in the world.
+    pub body: u64
+    pub cabin: u64
+    /// What marks all of its things in the world.
+    pub group: u32
+    /// Centre of mass in car space, and how hard it is to turn the car, with the inverse.
+    centre: math.Vec3
+    inertia: math.Mat3
+    turns: math.Mat3
+    still: f32
+    /// How firmly the brakes were on when it was parked.
+    held: f32
+    chance: u32
+}
+
+/// Puts a car into the world. Every car needs its own `group`, which nothing else in the world uses.
+pub fn Car.new(mut w: physics.World, spec: Spec, at: math.Vec3, yaw: f32, group: u32) -> Car {
+    let turn = math.Quat.from_rotation_y(yaw)
+    let pose = Pose { at, turn }
+    let numbers: [u64; 2] = [0, 0]
+    for i in 0..2u64 {
+        let s = spec.shells[i]
+        let t = physics.Thing.box(pose.point(s.middle()), s.high.sub(s.low), s.mass).turned(turn).feels(0.35, 0.0)
+        // Its parts never bump into each other.
+        numbers[i] = w.add(t.belongs(group, i.to_u32(), 0xffff_ffff))
+    }
+    let weld = w.joints.len()
+    w.tie(numbers[1], numbers[0], math.Vec3.ZERO, math.Vec3.ZERO)
+    w.things[numbers[0]].hangs = false
+    w.joints[weld].in_b = spec.shells[1].middle().sub(spec.shells[0].middle())
+    w.joints[weld].strength = 400000.0
+    w.joints[weld].quick = 30.0
+
+    let mass = spec.mass()
+    let centre = spec.shells[0].middle().scale(spec.shells[0].mass / mass).add(spec.shells[1].middle().scale(spec.shells[1].mass / mass))
+    let inertia = math.Mat3.ZERO
+    for s in spec.shells {
+        let own = math.Mat3.from_diagonal(box_inertia(s.high.sub(s.low), s.mass))
+        inertia = plus(plus(inertia, own), far_inertia(s.middle().sub(centre), s.mass))
+    }
+    let doors: [Door; 6] = [Door {}; 6]
+    for i in 0..6u64 { if spec.has(i) { doors[i] = add_door(mut w, spec, pose, numbers[0], group, i) } }
+    let wheels: [Wheel; 4] = [Wheel { press: spec.drops, grounded: true }; 4]
+    Car {
+        spec, at, turn,
+        velocity: math.Vec3.ZERO, spin: math.Vec3.ZERO, controls: Controls {}, steering: 0.0,
+        motor: Motor { spin: spec.idle / PER_MINUTE },
+        wheels, doors, panes: [Glass {}; 6], shards: [], seats: [0; 5],
+        knock: math.Vec3.ZERO, parked: false, body: numbers[0], cabin: numbers[1], group,
+        centre, inertia, turns: inertia.try_inverse() ?? math.Mat3.IDENTITY,
+        still: 0.0, held: 0.0, chance: group * 7919 + 1,
+    }
+}
+
+pub fn Car.ahead(c: Car) -> math.Vec3 { c.turn.mul_vec3(math.Vec3.Z) }
+
+pub fn Car.up(c: Car) -> math.Vec3 { c.turn.mul_vec3(math.Vec3.Y) }
+
+/// Metres per second along the car, negative backwards.
+pub fn Car.speed(c: Car) -> f32 { c.velocity.dot(c.ahead()) }
+
+pub fn Car.centre_of_mass(c: Car) -> math.Vec3 { c.pose().point(c.centre) }
+
+/// Speed of a point of the car, given in the world.
+pub fn Car.speed_at(c: Car, p: math.Vec3) -> math.Vec3 { c.velocity.add(c.spin.cross(p.sub(c.centre_of_mass()))) }
+
+pub fn Car.reversing(c: Car) -> bool { c.motor.gear < 0 }
+
+/// Turns one stick into pedals, the way games do it: back brakes first, and reverses once the car stands.
+pub fn Car.pedals(c: Car, ahead: f32, steer: f32, handbrake: bool) -> Controls {
+    let speed = c.speed()
+    let out = Controls { steer, handbrake: if handbrake { 1.0 } else { 0.0 }, reverse: c.reversing() }
+    if ahead > 0.0 && speed > -1.0 {
+        out.throttle = ahead
+        out.reverse = false
+    } else if ahead < 0.0 && speed < 1.0 {
+        out.throttle = -ahead
+        out.reverse = true
+    } else if ahead != 0.0 {
+        out.brake = ahead.abs()
+    } else if speed.abs() < 0.8 {
+        // Nobody lets a car roll away.
+        out.brake = 0.4
+    }
+    out
+}
+
+/// The first half of a tick: engine, tyres, springs and air decide how the car wants to move.
+pub fn Car.before(mut c: Car, mut w: physics.World, controls: Controls) {
+    c.controls = controls
+    if c.parked && !c.wakes(w) { return }
+    for i in [c.body, c.cabin] { w.things[i].wake() }
+    c.parked = false
+    c.gather(w)
+    c.rouse(mut w)
+    c.hold_doors(mut w)
+    c.steer_wheels()
+    c.motor.choose(c.spec, c.speed(), controls.throttle, controls.reverse, TICK)
+
+    // The world is looked at once; within the tick only the springs move on.
+    let near = solid(w, c.at, 3.0, c.group)
+    let pose = c.pose()
+    let up = c.up()
+    let ways: [math.Vec3; 4] = [math.Vec3.Z; 4]
+    let ground: [math.Vec3; 4] = [math.Vec3.ZERO; 4]
+    let standing: f32 = 0.0
+    for i in 0..4u64 {
+        let k = c.wheels[i]
+        ways[i] = c.turn.mul_vec3(math.Quat.from_rotation_y(k.steer).mul_vec3(math.Vec3.Z))
+        let lift = k.find_ground(w, near, c.spec, pose.point(c.spec.hub(i)), up, ways[i])
+        k.press = lift + c.spec.drops
+        if k.on > 0 && w.things[k.on - 1].mass > 0.0 {
+            let t = w.things[k.on - 1]
+            ground[i] = t.speed_at(k.touch.sub(t.at))
+        }
+        standing += k.load
+        k.load = 0.0
+        k.force = math.Vec3.ZERO
+        c.wheels[i] = k
+    }
+
+    let middle = c.centre_of_mass()
+    let mass = c.spec.mass()
+    let share = std.num.clamp(standing / (mass * GRAVITY), 0.0, 1.0)
+    let sinks = v3(0.0, SEEMS_TO_FALL * share, 0.0)
+    let v = c.velocity.add(sinks)
+    let spin = c.spin
+    let loads: [f32; 4] = [0.0; 4]
+    for _ in 0..SPLIT {
+        // Air pushes against the middle.
+        let push = v.scale(-0.6 * c.spec.drag * v.length()).add(v3(0.0, -GRAVITY * mass, 0.0))
+        let twist = math.Vec3.ZERO
+        let pressed: [f32; 4] = [0.0; 4]
+        for i in 0..4u64 { pressed[i] = std.num.max(c.wheels[i].press, 0.0) }
+        let pulls: [Pull; 4] = [Pull { ahead: 0.0, left: 0.0, stiff: 0.0 }; 4]
+        for i in 0..4u64 {
+            let k = c.wheels[i]
+            let arm = k.touch.sub(middle)
+            let speed = v.add(spin.cross(arm)).sub(ground[i])
+            let axle = c.spec.axle(i)
+            let steep = std.num.max(k.way.dot(up), 0.5)
+            let rising = -speed.dot(k.way) / steep
+            let load: f32 = 0.0
+            if k.press > 0.0 {
+                let other = pressed[if i % 2 == 0 { i + 1 } else { i - 1 }]
+                load = c.spring(i, k.press, rising) + axle.roll_bar * (pressed[i] - other)
+                load = std.num.clamp(load, 0.0, 45000.0) / steep
+            }
+            k.press += rising * STEP
+            k.grounded = load > 0.0
+            k.load = load
+            let left = up.cross(ways[i])
+            let ahead = left.cross(k.way).normalize_or_zero()
+            let aside = k.way.cross(ahead)
+            let pull = k.bend(c.spec.grip, c.spec.wheel_radius, speed.dot(ahead), speed.dot(aside), STEP)
+            let force = k.way.scale(load).add(ahead.scale(pull.ahead)).add(aside.scale(pull.left))
+            push = push.add(force)
+            twist = twist.add(arm.cross(force))
+            k.force = k.force.add(force.scale(1.0 / SPLIT.to_f32()))
+            loads[i] += load / SPLIT.to_f32()
+            pulls[i] = pull
+            c.wheels[i] = k
+        }
+        c.drive(pulls)
+        v = v.add(push.scale(STEP / mass))
+        spin = spin.add(c.eased(twist).scale(STEP))
+    }
+    for i in 0..4u64 {
+        let k = c.wheels[i]
+        k.load = loads[i]
+        k.angle = wrap(k.angle + k.spin * TICK)
+        // Down a hole the wheel follows as quickly as its spring pushes it.
+        let rise = std.num.clamp(k.press - c.spec.drops, -c.spec.drops, c.spec.rises + 0.02)
+        k.rise = std.num.max(rise, k.rise - 2.5 * TICK)
+        c.wheels[i] = k
+        // Whatever carries the wheel feels it.
+        if k.on > 0 && k.grounded && w.things[k.on - 1].mass > 0.0 {
+            let n = k.on - 1
+            w.things[n].wake()
+            w.things[n].push(k.force.scale(-TICK), k.touch.sub(w.things[n].at))
+        }
+    }
+    // The world adds its own pull downwards.
+    c.velocity = v.sub(sinks).add(v3(0.0, GRAVITY * TICK, 0.0))
+    c.spin = spin
+    c.spread(mut w, AIR_BACK, AIR_BACK_SPIN)
+    c.velocity.y -= GRAVITY * TICK
+}
+
+/// The second half: what the world did to the car, to its doors and to its glass.
+pub fn Car.after(mut c: Car, mut w: physics.World) {
+    c.move_shards()
+    c.wind_panes()
+    c.knock = math.Vec3.ZERO
+    if c.parked { return }
+    let wanted = c.velocity
+    let turning = c.spin
+    c.gather(w)
+    c.knock = c.velocity.sub(wanted)
+    c.spread(mut w, 1.0, 1.0)
+    let bumped = c.knock.length()
+    if bumped > 2.0 { c.suffer(mut w, c.spin.sub(turning)) }
+    c.swing_doors(mut w)
+    c.rest(mut w)
+}
+
+/// Wakes what the car is about to reach. `physics` takes a sleeping thing for a wall until something slow touches it, and
+/// a fast car would crash into a cardboard box.
+priv fn Car.rouse(c: Car, mut w: physics.World) {
+    let speed = c.velocity.length()
+    if speed < 0.3 { return }
+    for i in 0..w.things.len() {
+        let t = w.things[i]
+        if t.asleep && !t.gone && t.at.distance(c.at) < 4.0 + t.reach() + speed * TICK * 2.0 { w.things[i].wake() }
+    }
+}
+
+/// What one spring and its damper push with, in newtons.
+priv fn Car.spring(c: Car, wheel: u64, press: f32, rising: f32) -> f32 {
+    let s = c.spec
+    let a = s.axle(wheel)
+    let reach = s.wheelbase()
+    let front = 0.5 + (c.centre.z - (s.front.z + s.rear.z) * 0.5) / reach
+    let rests = s.mass() * GRAVITY * 0.5 * (if wheel < 2 { front } else { 1.0 - front })
+    let force = rests + a.spring * (press - s.drops)
+    // The rubber stop at the end, and the soft first centimetre of the tyre.
+    let past = press - (s.drops + s.rises - 0.02)
+    if past > 0.0 { force += 160000.0 * past }
+    let damp = std.num.clamp(rising * (if rising > 0.0 { a.squeeze } else { a.stretch }), -4500.0, 4500.0)
+    (force + damp) * std.num.min(press / 0.01, 1.0)
+}
+
+/// Turns the four wheels: engine, brakes, and what the road does to them.
+priv fn Car.drive(mut c: Car, pulls: [Pull; 4]) {
+    let s = c.spec
+    let r = s.wheel_radius
+    let ratio = c.motor.ratio(s)
+    let turns = (c.wheels[0].spin + c.wheels[1].spin) * 0.5 * ratio
+    let torque = c.motor.run(s, c.controls.throttle, turns, STEP)
+    let each = torque * ratio * 0.5 * (if torque > 0.0 { PASSES } else { 1.0 })
+    // While the clutch holds, the wheels have the weight of the engine to turn as well.
+    let shared = if c.motor.locked { s.engine_inertia * ratio * ratio } else { 0.0 }
+    let heavy: [f32; 4] = [0.0; 4]
+    let gains: [f32; 4] = [0.0; 4]
+    for i in 0..4u64 {
+        // The tyre answers so quickly that its answer has to be foreseen.
+        heavy[i] = s.wheel_inertia + STEP * r * r * pulls[i].stiff
+        gains[i] = STEP * (-pulls[i].ahead * r + (if i < 2 { each } else { 0.0 })) / heavy[i]
+    }
+    // An open differential: both front wheels get the same torque.
+    let both = (gains[0] + gains[1]) / (1.0 + shared * 0.25 * (1.0 / heavy[0] + 1.0 / heavy[1]))
+    for i in 0..2u64 { gains[i] -= shared * 0.25 * both / heavy[i] }
+    for i in 0..4u64 {
+        let k = c.wheels[i]
+        let a = s.axle(i)
+        let fast = k.spin + gains[i]
+        // The anti-lock keeps a braked wheel near the slip where it grips best.
+        if s.abs && c.controls.brake > 0.0 && c.velocity.length() > 2.0 {
+            let room = 0.95 + k.bent_x * (if k.spin < 0.0 { -1.0 } else { 1.0 }) / BEST_AHEAD
+            // More than this could only lock it.
+            let most = std.num.clamp(1.1 * s.grip * k.load * r / a.brake, 0.05, 1.0)
+            k.ease = std.num.clamp(k.ease + std.num.clamp(room * 12.0, -30.0, 8.0) * STEP, 0.05, most)
+        } else {
+            k.ease = 1.0
+        }
+        let brake = a.brake * c.controls.brake * k.ease + a.handbrake * c.controls.handbrake + 0.012 * k.load * r
+        let stops = brake * STEP / (heavy[i] + (if i < 2 { shared * 0.5 } else { 0.0 }))
+        k.spin = if fast.abs() <= stops { 0.0 } else if fast > 0.0 { fast - stops } else { fast + stops }
+        c.wheels[i] = k
+    }
+}
+
+/// The angle that full steering gives at this speed. Faster, the hands turn less: to about what the tyres can use.
+pub fn Car.steers(c: Car) -> f32 {
+    let speed = c.speed()
+    std.num.min(c.spec.steer, c.spec.wheelbase() * 8.5 / std.num.max(speed * speed, 1.0) + 0.085)
+}
+
+/// The wheels follow the driver's hands.
+priv fn Car.steer_wheels(mut c: Car) {
+    let s = c.spec
+    let wanted = -c.controls.steer * c.steers()
+    let quick: f32 = if wanted.abs() < c.steering.abs() { 2.4 } else { 1.5 }
+    c.steering += std.num.clamp(wanted - c.steering, -quick * TICK, quick * TICK)
+    // The inner wheel rolls on a smaller circle, so it turns more.
+    let tan = std.f32.tan(c.steering)
+    for i in 0..2u64 {
+        let half = s.front.track * (if i == 0 { 0.5 } else { -0.5 })
+        c.wheels[i].steer = std.f32.atan2(tan * s.wheelbase(), s.wheelbase() - half * tan)
+    }
+}
+
+/// Reads how the car moves from its two solid boxes, as if they were one.
+priv fn Car.gather(mut c: Car, w: physics.World) {
+    let body = w.things[c.body]
+    c.turn = body.turn
+    c.at = body.at.sub(c.turn.mul_vec3(c.spec.shells[0].middle()))
+    let middle = c.centre_of_mass()
+    let back = c.turn.conjugate()
+    let push = math.Vec3.ZERO
+    let twist = math.Vec3.ZERO
+    for i in 0..2u64 {
+        let t = w.things[if i == 0 { c.body } else { c.cabin }]
+        let s = c.spec.shells[i]
+        let own = t.velocity.scale(s.mass)
+        push = push.add(own)
+        twist = twist.add(back.mul_vec3(c.pose().point(s.middle()).sub(middle).cross(own)))
+            .add(box_inertia(s.high.sub(s.low), s.mass).mul(back.mul_vec3(t.spin)))
+    }
+    c.velocity = push.scale(1.0 / c.spec.mass())
+    c.spin = c.turn.mul_vec3(c.turns.mul_vec3(twist))
+}
+
+/// Gives both boxes the place and the speed that they have as parts of one car.
+priv fn Car.spread(c: Car, mut w: physics.World, more: f32, more_spin: f32) {
+    let middle = c.centre_of_mass()
+    for i in 0..2u64 {
+        let n = if i == 0 { c.body } else { c.cabin }
+        let at = c.pose().point(c.spec.shells[i].middle())
+        w.things[n].at = at
+        w.things[n].turn = c.turn
+        w.things[n].velocity = c.velocity.add(c.spin.cross(at.sub(middle))).scale(more)
+        w.things[n].spin = c.spin.scale(more_spin)
+    }
+}
+
+/// How a twist, given in the world, changes the spin of the car.
+priv fn Car.eased(c: Car, twist: math.Vec3) -> math.Vec3 { c.turn.mul_vec3(c.turns.mul_vec3(c.turn.conjugate().mul_vec3(twist))) }
+
+/// A car that stands still for a second goes to sleep.
+priv fn Car.rest(mut c: Car, mut w: physics.World) {
+    let slow = std.num.min(c.velocity.length(), c.velocity.add(v3(0.0, SEEMS_TO_FALL, 0.0)).length())
+    let on_wheels: u64 = 0
+    for k in c.wheels { if k.grounded { on_wheels += 1 } }
+    // One that lies on its roof never gets quite as still.
+    let calm = slow < (if on_wheels > 2 { 0.03 } else { 0.06 }) && c.spin.length() < 0.03
+    if !calm || c.controls.throttle != 0.0 || c.controls.steer != 0.0 || !c.doors_rest() {
+        c.still = 0.0
+        return
+    }
+    c.still += TICK
+    if c.still < 1.0 { return }
+    c.parked = true
+    c.held = c.controls.brake + c.controls.handbrake
+    c.velocity = math.Vec3.ZERO
+    c.spin = math.Vec3.ZERO
+    for i in 0..4u64 { c.wheels[i].spin = 0.0 }
+    c.spread(mut w, 1.0, 1.0)
+    for n in [c.body, c.cabin] { w.things[n].asleep = true }
+    // An open door would sink on its hinge while nobody looks after it.
+    for i in 0..6u64 {
+        if c.doors[i].latched { continue }
+        c.place_door(mut w, i)
+        w.things[c.doors[i].thing].asleep = true
+    }
+}
+
+priv fn Car.wakes(mut c: Car, w: physics.World) -> bool {
+    let touched = !w.things[c.body].asleep || !w.things[c.cabin].asleep
+    for d in c.doors { touched = touched || (!d.latched && !w.things[d.thing].asleep) }
+    let k = c.controls
+    if touched || k.throttle != 0.0 || k.steer != 0.0 || k.brake + k.handbrake < c.held || !c.doors_rest() {
+        c.still = 0.0
+        return true
+    }
+    // The engine goes on idling.
+    c.motor.run(c.spec, 0.0, 0.0, TICK)
+    false
+}
+
+/// Pushes the car at a place in the world, in newton seconds.
+pub fn Car.push(mut c: Car, mut w: physics.World, impulse: math.Vec3, at: math.Vec3) {
+    c.parked = false
+    c.still = 0.0
+    c.velocity = c.velocity.add(impulse.scale(1.0 / c.spec.mass()))
+    c.spin = c.spin.add(c.eased(at.sub(c.centre_of_mass()).cross(impulse)))
+    c.spread(mut w, 1.0, 1.0)
+    for n in [c.body, c.cabin] { w.things[n].wake() }
+}
+
+/// Moves the car somewhere else, standing still.
+pub fn Car.put(mut c: Car, mut w: physics.World, at: math.Vec3, turn: math.Quat) {
+    c.at = at
+    c.turn = turn
+    c.velocity = math.Vec3.ZERO
+    c.spin = math.Vec3.ZERO
+    c.push(mut w, math.Vec3.ZERO, at)
+    for i in 0..4u64 { c.wheels[i] = Wheel { press: c.spec.drops } }
+    for i in 0..6u64 { if c.spec.has(i) { c.place_door(mut w, i) } }
+}
+
+priv fn box_inertia(size: math.Vec3, mass: f32) -> math.Vec3 {
+    let k = mass / 12.0
+    v3(k * (size.y * size.y + size.z * size.z), k * (size.x * size.x + size.z * size.z), k * (size.x * size.x + size.y * size.y))
+}
+
+/// What a weight at `r` from the middle adds.
+priv fn far_inertia(r: math.Vec3, mass: f32) -> math.Mat3 {
+    let d = r.dot(r)
+    math.Mat3.from_cols(
+        v3(d - r.x * r.x, -r.x * r.y, -r.x * r.z).scale(mass),
+        v3(-r.x * r.y, d - r.y * r.y, -r.y * r.z).scale(mass),
+        v3(-r.x * r.z, -r.y * r.z, d - r.z * r.z).scale(mass),
+    )
+}
+
+priv fn plus(a: math.Mat3, b: math.Mat3) -> math.Mat3 {
+    math.Mat3.from_cols(a.x_axis.add(b.x_axis), a.y_axis.add(b.y_axis), a.z_axis.add(b.z_axis))
+}
+
+priv fn wrap(a: f32) -> f32 {
+    let turn = 2.0 * std.f32.PI
+    a - std.f32.floor(a / turn + 0.5) * turn
+}

@@ -1,0 +1,114 @@
+namespace vehicles
+
+/// One wheel: how far it is pushed up, how fast it turns and what its tyre does.
+@derive(Copy)
+pub struct Wheel {
+    /// How far the ground pushes it up from its lowest place, in metres.
+    pub press: f32 = 0.0
+    /// Height of the hub above where it rests, for drawing.
+    pub rise: f32 = 0.0
+    /// Radians per second, positive when it rolls ahead, and how far it has turned.
+    pub spin: f32 = 0.0
+    pub angle: f32 = 0.0
+    /// Radians, positive to the left.
+    pub steer: f32 = 0.0
+    pub grounded: bool = false
+    /// Where it touches, and which way the surface pushes there.
+    pub touch: math.Vec3 = math.Vec3.ZERO
+    pub way: math.Vec3 = math.Vec3.Y
+    /// The thing it stands on, plus one, or 0 for the floor.
+    pub on: u64 = 0
+    /// Newtons: straight out of the ground, and along it.
+    pub load: f32 = 0.0
+    pub force: math.Vec3 = math.Vec3.ZERO
+    /// How much of its grip it uses. Above 1 it slides.
+    pub slide: f32 = 0.0
+    /// How far the rubber is bent, ahead and to the left, as a share of the length it takes to build up.
+    bent_x: f32 = 0.0
+    bent_y: f32 = 0.0
+    /// What the anti-lock leaves of the brake.
+    ease: f32 = 1.0
+}
+
+/// Metres a tyre rolls before it pushes fully.
+const BUILD_UP: f32 = 0.30
+/// Slip at which a tyre grips best: along its way, and sideways (the tangent of the angle).
+const BEST_AHEAD: f32 = 0.11
+const BEST_ASIDE: f32 = 0.125
+/// Seconds: how much the rubber of a slow car resists being bent quickly. It lets a stopped car come to rest.
+const DULL: f32 = 0.10
+/// A tyre holds a little less sideways than along its way.
+const ASIDE: f32 = 0.93
+/// The load at which a tyre has the grip that is written on it.
+const USUAL_LOAD: f32 = 2800.0
+
+/// Share of the best grip for a slip, where 1 is the best slip. Beyond it a sliding tyre keeps 80 %.
+pub fn grip_curve(slip: f32) -> f32 { std.f32.sin(1.42 * std.f32.atan(1.99 * slip)) }
+
+/// More weight gives more grip, but less than in proportion.
+priv fn hold_of(grip: f32, load: f32) -> f32 { load * grip * std.num.clamp(1.0 - 0.10 * (load / USUAL_LOAD - 1.0), 0.65, 1.1) }
+
+/// What a tyre gives back for the way it slips.
+@derive(Copy)
+priv struct Pull {
+    /// Newtons ahead and to the left.
+    ahead: f32
+    left: f32
+    /// Newtons gained for each metre per second that the wheel turns faster.
+    stiff: f32
+}
+
+/// Bends the rubber for `dt` seconds. `fast` and `aside` are the speeds of the car at the tyre, ahead and to the left.
+/// Both ways share one limit, so a wheel that spins or locks has little left for the side.
+pub fn Wheel.bend(mut w: Wheel, grip: f32, radius: f32, fast: f32, aside: f32, dt: f32) -> Pull {
+    // Stiffer when slow, or a car that stops would spring back.
+    let long = BUILD_UP * std.num.min(0.25 + fast.abs() * 0.15, 1.0)
+    let rolls = 1.0 + dt * fast.abs() / long
+    let x = (w.bent_x + dt * (w.spin * radius - fast) / long) / rolls
+    let y = (w.bent_y - dt * aside / long) / rolls
+    let dull = DULL / (1.0 + 0.5 * fast.abs())
+    let felt_x = (x + (x - w.bent_x) * dull / dt) / BEST_AHEAD
+    let felt_y = (y + (y - w.bent_y) * dull / dt) / BEST_ASIDE
+    // It cannot be bent without end.
+    let most = std.num.max(std.f32.hypot(x / BEST_AHEAD, y / BEST_ASIDE) / 12.0, 1.0)
+    w.bent_x = x / most
+    w.bent_y = y / most
+    let slip = std.f32.hypot(felt_x, felt_y)
+    w.slide = slip
+    let each = hold_of(grip, w.load) * grip_curve(slip) / std.num.max(slip, 0.0001)
+    Pull { ahead: each * felt_x, left: each * felt_y * ASIDE, stiff: each / BEST_AHEAD * (dt + dull) / long / rolls }
+}
+
+/// Meets the ground as a round thing: looks down at several places along the tyre and stands on what holds it highest,
+/// so it climbs a kerb in an arc and not in a jump. `hub` is where the wheel rests in the world, `up` and `ahead` are
+/// its own directions. Gives back how much higher the hub has to be.
+pub fn Wheel.find_ground(mut w: Wheel, world: physics.World, among: Vec<u64>, s: Spec, hub: math.Vec3, up: math.Vec3, ahead: math.Vec3) -> f32 {
+    let r = s.wheel_radius
+    let over = s.rises + 0.12
+    let top = hub.add(up.scale(over))
+    let down = up.neg()
+    let lift: f32 = -1.0
+    w.grounded = false
+    if cast(world, among, top, down, over + r * 1.5 + s.drops) is .Some(h) {
+        let steep = std.num.max(h.way.dot(up), 0.5)
+        lift = over - h.far + r / steep
+        w.way = h.way
+        w.touch = top.sub(up.scale(h.far))
+        w.on = h.on
+    }
+    for i in 0..8u64 {
+        let aside = r * ([-0.95f32, -0.75, -0.5, -0.25, 0.25, 0.5, 0.75, 0.95])[i]
+        let deep = std.f32.sqrt(r * r - aside * aside)
+        let from = top.add(ahead.scale(aside))
+        let .Some(h) = cast(world, among, from, down, over + deep + s.drops) else { continue }
+        let high = over - h.far + deep
+        // A flat road is better described by the middle, so an edge has to be a little higher to count.
+        if high > lift + 0.003 {
+            lift = high
+            w.way = up.scale(deep).sub(ahead.scale(aside)).scale(1.0 / r)
+            w.touch = from.sub(up.scale(h.far))
+            w.on = h.on
+        }
+    }
+    lift
+}

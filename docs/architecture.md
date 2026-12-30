@@ -79,6 +79,22 @@ them calls `Place.tick` once per tick with one `Wish` per walker, instead of `Wa
   keep some strength: arms reach for the ground, the head is kept up, the legs hold and then give way. Once it lies still,
   a recording of someone getting up from the front or the back takes over.
 
+## Cars
+
+`engine/vehicles` drives a car through `engine/physics` from outside. Each tick call `Car.before(world, controls)`, tick the
+world (or the `people.Place` that holds it), then call `Car.after(world)`.
+
+- All numbers of a car are in `spec.blood`, in car space: metres, x left, y up, z ahead, origin on the ground between the axles.
+- `Car.part(name)` carries a part of the model from the closed car in car space to the world. Drawing needs nothing else.
+- Wheels look down at the ground in nine places, so kerbs are climbed in an arc. Tyres share one grip limit for both ways.
+- The car is two solid boxes in the world. A door, the bonnet or the boot becomes a third one only while it is unlatched.
+- **Sitting** (`engine/people/sit.blood`): `Walker.sit` takes hips, back, feet and hands from the caller each tick, after the
+  world moved. `demos/drive/ride.blood` uses it to get in and out. `Wish.hands` gives the hands of someone who stands
+  something to hold, and they bend down for it.
+- **Lights and plates** (`engine/car_signs`): switches in, brightness of each bulb and lamps out. Plates are put together
+  from parts, so any number costs only copies. `car_shape.Pose.glow` lights the lenses of the model.
+- A lamp lights models only. With `on_shapes` plain shapes and people get its light too.
+
 ## The packet, version 5
 
 Little endian, in this order:
@@ -94,7 +110,7 @@ Little endian, in this order:
 | Signs | 64 each | Characters painted in the world |
 | Placements | 48 each | Copies of model parts: position, rotation, tint, seed |
 | Draws | 16 each | First index, index count, first copy, copies. One list for each view: solid parts for the camera, the sun and the far sun, glass, mirrors, then solid parts, mirrors and glass inside each of the two reflections. Copies outside a view are left out of its list |
-| Lamps | 48 each | Position and reach, colour and size, shadow, group |
+| Lamps | 48 each | Position and reach, colour and size, shadow, group, beam, aim |
 
 Detailed models travel separately, once: a demo may offer `stage_model(out)`, which holds every vertex and index that its
 placements refer to. `docs/buildings.md` shows how to make them.

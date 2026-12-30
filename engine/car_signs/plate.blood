@@ -1,0 +1,457 @@
+namespace car_signs
+
+// Plates after the decree of 9 February 2009, annexes 1 to 6. Drawings here use millimetres from the lower left corner.
+// A finished plate has its middle at the origin, x to the reader's right, y up, and its face towards +z.
+
+@derive(Copy, Eq)
+pub enum Format {
+    /// 520 x 110, on nearly every car.
+    Long
+    /// 275 x 200, two lines, for cars with a high recess at the back.
+    Square
+    /// 210 x 130, two lines, for motorcycles.
+    Motorcycle
+}
+
+@derive(Copy, Eq)
+pub enum Style {
+    /// Clear plastic or thin metal with flat print.
+    Flat
+    /// Pressed aluminium: raised characters and a raised rim.
+    Embossed
+}
+
+/// Everything about a plate except its number.
+@derive(Copy)
+pub struct PlateLook {
+    pub format: Format = .Long
+    pub style: Style = .Embossed
+    /// Yellow ground, as at the back of cars before 2007. For old numbers.
+    pub yellow: bool = false
+    /// Two digits, or 2A and 2B. 99 is what the decree itself prints on its examples and names no place.
+    pub department: [u8; 2] = [57, 57]
+    /// Multiplies every colour, for dirt.
+    pub clean: f32 = 1.0
+    /// Beyond this many metres the finest print is left out, because it would only shimmer.
+    pub distance: f32 = 0.0
+}
+
+/// Measurements of one format.
+@derive(Copy)
+priv struct Plan {
+    size: math.Vec2
+    corner: f32
+    /// Width and height of the blue bands, from the edge of the plate.
+    band: math.Vec2
+    letters: Type
+    small: Type
+    dash: math.Vec2
+    /// Size of the ring of stars and of one star, and how far its middle lies above the middle of the band.
+    ring: f32
+    star: f32
+    ring_up: f32
+    f: Type
+    /// Top of the F, below the middle of the band.
+    f_down: f32
+    logo: math.Vec2
+}
+
+/// Bare edge around the printed face.
+const RIM: f32 = 5.0
+const THICK: f32 = 1.2
+/// How far pressed characters stand out.
+const RAISED: f32 = 1.3
+const FAR: f32 = 9.0
+
+pub const SHEET: stage.Color = stage.Color { r: 0.80, g: 0.81, b: 0.80 }
+const YELLOW: stage.Color = stage.Color { r: 0.88, g: 0.52, b: 0.015 }
+const BLUE: stage.Color = stage.Color { r: 0.002, g: 0.040, b: 0.28 }
+const GOLD: stage.Color = stage.Color { r: 1.0, g: 0.60, b: 0.0 }
+const BLACK: stage.Color = stage.Color { r: 0.010, g: 0.010, b: 0.011 }
+const METAL: stage.Color = stage.Color { r: 0.30, g: 0.31, b: 0.32 }
+const GREY: stage.Color = stage.Color { r: 0.20, g: 0.23, b: 0.26 }
+
+// Rows of `engine/render/shaders/street_materials.wgsl`.
+/// Sheeting that sends light back to where it came from.
+const FILM: u32 = 36
+const GLOSS: u32 = 41
+
+priv fn plan(f: Format) -> Plan {
+    let car = Plan {
+        size: building.v2(520.0, 110.0),
+        corner: 9.0,
+        band: building.v2(50.0, 110.0),
+        letters: Type { height: 75.0, width: 42.0, stroke: 11.0 },
+        small: Type { height: 32.0, width: 16.0, stroke: 5.0 },
+        dash: building.v2(15.0, 10.0),
+        ring: 30.0,
+        star: 5.0,
+        ring_up: 20.0,
+        f: Type { height: 20.0, width: 12.0, stroke: 4.0 },
+        f_down: 12.0,
+        logo: building.v2(38.0, 42.0),
+    }
+    match f {
+        .Long => car
+        .Square => Plan { size: building.v2(275.0, 200.0), band: building.v2(50.0, 105.0), letters: Type { width: 37.0, ..car.letters }, ..car }
+        .Motorcycle => Plan {
+            size: building.v2(210.0, 130.0),
+            corner: 8.0,
+            band: building.v2(35.0, 67.0),
+            letters: Type { height: 45.0, width: 22.0, stroke: 7.0 },
+            small: Type { height: 22.0, width: 10.5, stroke: 3.0 },
+            dash: building.v2(10.0, 6.0),
+            ring: 19.5,
+            star: 3.0,
+            ring_up: 14.25,
+            f: Type { height: 13.0, width: 9.0, stroke: 2.8 },
+            f_down: 6.5,
+            logo: building.v2(23.0, 26.0),
+        }
+    }
+}
+
+/// Middle of the seven characters of a number and of the two dashes, after the drawings in annexes 2 to 4.
+priv fn places(f: Format) -> (Vec<math.Vec2>, Vec<math.Vec2>) {
+    match f {
+        .Long => ([building.v2(85.0, 55.0), building.v2(134.0, 55.0), building.v2(210.0, 55.0), building.v2(260.0, 55.0), building.v2(310.0, 55.0), building.v2(386.0, 55.0), building.v2(435.0, 55.0)], [building.v2(171.5, 55.0), building.v2(348.5, 55.0)])
+        .Square => ([building.v2(91.0, 145.0), building.v2(137.0, 145.0), building.v2(29.0, 50.0), building.v2(74.5, 50.0), building.v2(120.0, 50.0), building.v2(201.0, 50.0), building.v2(246.5, 50.0)], [building.v2(205.0, 145.0), building.v2(160.5, 50.0)])
+        .Motorcycle => ([building.v2(81.0, 95.0), building.v2(107.0, 95.0), building.v2(33.0, 35.0), building.v2(60.0, 35.0), building.v2(87.0, 35.0), building.v2(151.0, 35.0), building.v2(178.0, 35.0)], [building.v2(158.0, 95.0), building.v2(120.0, 35.0)])
+    }
+}
+
+/// A character that is ready to be placed.
+@derive(Copy)
+priv struct Cut {
+    code: u32
+    flat: stage.PartId
+    raised: stage.PartId
+    /// The white slope round a pressed character.
+    skirt: stage.PartId
+}
+
+/// All parts of the plates of one format.
+priv struct Set {
+    format: Format
+    letters: Vec<Cut>
+    digits: Vec<Cut>
+    /// Sheets, flat and with a raised rim.
+    sheet: stage.PartId
+    pressed: stage.PartId
+    back: stage.PartId
+    left_band: stage.PartId
+    right_band: stage.PartId
+    stars: stage.PartId
+    f: stage.PartId
+    logo: stage.PartId
+    mark: stage.PartId
+    dash: Cut
+    approval: stage.PartId
+}
+
+/// The parts that every plate is put together from. Make it once, when the model is made; after that any number of
+/// plates with any numbers costs only copies.
+pub struct PlateKit {
+    sets: Vec<Set>
+    rivet: stage.PartId
+}
+
+const CHARACTERS: str = "0123456789ABCDEFGHJKLMNPQRSTVWXYZ"
+
+pub fn PlateKit.new(mut model: stage.Model, formats: [Format]) -> PlateKit {
+    let rivet = building.Maker.new(FILM)
+    let axis = building.Frame { x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }
+    rivet.lathe(axis, [mm2(4.6, 0.0), mm2(4.4, 0.7), mm2(3.4, 1.35), mm2(1.8, 1.7), mm2(0.0, 1.8)], 20)
+    let kit = PlateKit { sets: [], rivet: model.add(rivet.mesh, .Solid) }
+    for f in formats { kit.sets.push(Set.new(mut model, f)) }
+    kit
+}
+
+priv fn Set.new(mut model: stage.Model, format: Format) -> Set {
+    let p = plan(format)
+    let outline = rounded(p.size, p.corner, 0.0)
+    let letters: Vec<Cut> = []
+    let digits: Vec<Cut> = []
+    for ch in CHARACTERS.chars() {
+        let c: u32 = ch
+        letters.push(cut(mut model, c, ink(c, p.letters)))
+        if c <= 66 { digits.push(cut(mut model, c, ink(c, p.small))) }
+    }
+    let back = building.Maker.new(GLOSS)
+    back.polygon(scaled(outline), building.Frame {}, false)
+    back.wall(scaled(outline), building.Frame {}, 0.0, THICK * 0.001)
+    let sheet = building.Maker.new(FILM)
+    sheet.polygon(scaled(outline), level(THICK), true)
+    // The rim is a rounded bead between the edge and the printed face.
+    let pressed = building.Maker.new(FILM)
+    let steps: [(f32, f32); 6] = [(0.0, 0.0), (0.7, 0.9), (1.7, 1.3), (2.9, 1.3), (3.9, 0.8), (4.6, 0.0)]
+    for i in 0..5u64 {
+        let (a, b) = (steps[i], steps[i + 1])
+        band(mut pressed, rounded(p.size, p.corner, a.0), a.1 + THICK, rounded(p.size, p.corner, b.0), b.1 + THICK)
+    }
+    pressed.polygon(scaled(rounded(p.size, p.corner, 4.6)), level(THICK), true)
+    // The bands stand at the upper corners; on two lines they stop half way down.
+    let face = rounded(p.size, p.corner, RIM)
+    let floor = p.size.y - p.band.y
+    let left = cut_off(cut_off(face, 0, p.band.x, true), 1, floor, false)
+    let right = cut_off(cut_off(face, 0, p.size.x - p.band.x, false), 1, floor, false)
+    // Middles of the bands. The decree measures the emblem and the F from there.
+    let middle = p.size.y - (if format == .Long { p.size.y } else { p.band.y + RIM }) * 0.5
+    let left_x = (p.band.x + RIM) * 0.5
+    let right_x = p.size.x - left_x
+    let stars = building.Maker.new(FILM)
+    for i in 0..12u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 0.5235988)
+        stars.polygon(scaled(star(building.v2(left_x + s * p.ring * 0.5, middle + p.ring_up + c * p.ring * 0.5), p.star)), level(THICK + 0.2), true)
+    }
+    let f = building.Maker.new(FILM)
+    print(mut f, ink(70, p.f), building.v2(left_x - p.f.width * 0.5, middle - p.f_down - p.f.height), THICK + 0.2)
+    // A neutral stand-in for the logo of a region, which would be a trademark: a white field with two grey waves.
+    let logo = building.Maker.new(FILM)
+    let logo_middle = building.v2(right_x, middle + (p.size.y - RIM - middle) * 0.5)
+    let field = p.logo.scale(0.5)
+    logo.polygon(scaled(building.rectangle(logo_middle.sub(field), logo_middle.add(field))), level(THICK + 0.2), true)
+    let mark = building.Maker.new(FILM)
+    for row in [-1.0f32, 1.0] { mark.polygon(scaled(wave(logo_middle.add(building.v2(0.0, row * p.logo.y * 0.13)), p.logo.x * 0.62, p.logo.y * 0.13)), level(THICK + 0.3), true) }
+    let approval = building.Maker.new(GLOSS)
+    let tiny = Type { height: 3.6, width: 2.2, stroke: 0.55 }
+    let x = if format == .Long { p.size.x - p.band.x - 28.0 } else { p.size.x - p.band.x - 27.0 }
+    let y = if format == .Long { RIM + 1.4 } else { floor + 1.5 }
+    for ch in "TPPR 0000".chars() {
+        let c: u32 = ch
+        if c != 32 { print(mut approval, ink(c, tiny), building.v2(x, y), THICK + 0.12) }
+        x += 2.8
+    }
+    let dash = Ink { width: p.dash.x, outline: building.rectangle(math.Vec2.ZERO, p.dash), holes: [] }
+    Set {
+        format,
+        letters,
+        digits,
+        sheet: model.add(sheet.mesh, .Solid),
+        pressed: model.add(pressed.mesh, .Solid),
+        back: model.add(back.mesh, .Solid),
+        left_band: add_flat(mut model, left, THICK + 0.1),
+        right_band: add_flat(mut model, right, THICK + 0.1),
+        stars: model.add(stars.mesh, .Solid),
+        f: model.add(f.mesh, .Solid),
+        logo: model.add(logo.mesh, .Solid),
+        mark: model.add(mark.mesh, .Solid),
+        dash: cut(mut model, 45, dash),
+        approval: model.add(approval.mesh, .Solid),
+    }
+}
+
+/// The copies that show one plate. `text` is a number of either register; `at` is the middle of its back, `turn` its
+/// direction. Turned by nothing it faces +z, as at the front of a car.
+pub fn PlateKit.plate(kit: PlateKit, text: str, look: PlateLook, at: math.Vec3, turn: math.Quat) -> Vec<stage.Placement> {
+    let out: Vec<stage.Placement> = []
+    for s in kit.sets {
+        if s.format != look.format { continue }
+        let p = plan(s.format)
+        let hang = Hang { at, turn, middle: p.size.scale(0.5), clean: look.clean }
+        let near = look.distance < FAR
+        let raised = look.style == .Embossed
+        let ground = if look.yellow { YELLOW } else { SHEET }
+        let corner = math.Vec2.ZERO
+        out.push(hang.flush(s.back, corner, METAL))
+        out.push(hang.flush(if raised { s.pressed } else { s.sheet }, corner, ground))
+        out.push(hang.flush(s.left_band, corner, BLUE))
+        out.push(hang.flush(s.f, corner, SHEET))
+        if near {
+            out.push(hang.flush(s.stars, corner, GOLD))
+            out.push(hang.flush(s.approval, corner, BLACK))
+        }
+        // Rivets must have the colour of the ground they sit on. Fitters put them where there is room.
+        let holes = if s.format == .Long { [building.v2(171.5, 87.0), building.v2(348.5, 87.0)] } else { [building.v2(p.size.x * 0.5 - 12.0, p.size.y * 0.5), building.v2(p.size.x * 0.5 + 12.0, p.size.y * 0.5)] }
+        if is_siv_number(text) {
+            out.push(hang.flush(s.right_band, corner, BLUE))
+            out.push(hang.flush(s.logo, corner, SHEET))
+            if near { out.push(hang.flush(s.mark, corner, GREY)) }
+            s.department(mut out, hang, look.department)
+            let (middles, dashes) = places(s.format)
+            for i in 0..7u64 {
+                let c = text.byte(match i { 0 | 1 => i, 2 | 3 | 4 => i + 1, _ => i + 2 }).to_u32()
+                s.character(mut out, hang, c, middles[i], raised, ground)
+            }
+            for d in dashes { s.dash.place(mut out, hang, d.sub(p.dash.scale(0.5)), raised, ground) }
+        } else {
+            holes = s.old_number(mut out, hang, text, raised, ground)
+        }
+        if near {
+            for h in holes { out.push(hang.lifted(kit.rivet, h, ground, THICK)) }
+        }
+    }
+    out
+}
+
+/// Where a plate hangs and what is measured from its lower left corner.
+@derive(Copy)
+priv struct Hang {
+    at: math.Vec3
+    turn: math.Quat
+    middle: math.Vec2
+    clean: f32
+}
+
+priv fn Hang.flush(h: Hang, part: stage.PartId, corner: math.Vec2, tint: stage.Color) -> stage.Placement { h.lifted(part, corner, tint, 0.0) }
+
+priv fn Hang.lifted(h: Hang, part: stage.PartId, corner: math.Vec2, tint: stage.Color, up: f32) -> stage.Placement {
+    let from = corner.sub(h.middle).scale(0.001)
+    let k = h.clean
+    stage.Placement {
+        part,
+        position: h.at.add(h.turn.mul_vec3(building.v3(from.x, from.y, up * 0.001))),
+        rotation: h.turn,
+        tint: stage.Color { r: tint.r * k, g: tint.g * k, b: tint.b * k },
+    }
+}
+
+priv fn Set.character(s: Set, mut out: Vec<stage.Placement>, h: Hang, code: u32, middle: math.Vec2, raised: bool, ground: stage.Color) {
+    let t = plan(s.format).letters
+    for c in s.letters {
+        if c.code == code { c.place(mut out, h, middle.sub(building.v2(width_of(code, t), t.height).scale(0.5)), raised, ground) }
+    }
+}
+
+priv fn Cut.place(c: Cut, mut out: Vec<stage.Placement>, h: Hang, corner: math.Vec2, raised: bool, ground: stage.Color) {
+    out.push(h.flush(if raised { c.raised } else { c.flat }, corner, BLACK))
+    if raised { out.push(h.flush(c.skirt, corner, ground)) }
+}
+
+priv fn Set.department(s: Set, mut out: Vec<stage.Placement>, h: Hang, name: [u8; 2]) {
+    let p = plan(s.format)
+    let middle = p.size.x - (p.band.x + RIM) * 0.5
+    let foot = if s.format == .Long { RIM + 5.5 } else { p.size.y - p.band.y + 4.0 }
+    let half = p.small.width * 0.5 + p.small.stroke * 0.32
+    for i in 0..2u64 {
+        let code = name[i].to_u32()
+        let x = middle + (if i == 0 { -half } else { half }) - width_of(code, p.small) * 0.5
+        for c in s.digits { if c.code == code { out.push(h.lifted(c.flat, building.v2(x, foot), SHEET, 0.12)) } }
+    }
+}
+
+/// Digits, letters and department of the old register, in the middle of what the left band leaves. Gives back the
+/// middles of the two spaces, where there is room for rivets.
+priv fn Set.old_number(s: Set, mut out: Vec<stage.Placement>, h: Hang, text: str, raised: bool, ground: stage.Color) -> [math.Vec2; 2] {
+    let p = plan(s.format)
+    let t = p.letters
+    let spaces = [p.size.scale(0.5), p.size.scale(0.5)]
+    let met: u64 = 0
+    let gap = t.stroke * 0.7
+    let space = t.width * 0.5
+    let long: f32 = -gap
+    for ch in text.chars() {
+        let c: u32 = ch
+        long += if c == 32 { space } else { width_of(c, t) + gap }
+    }
+    let x = (p.band.x + p.size.x - long) * 0.5
+    for ch in text.chars() {
+        let c: u32 = ch
+        if c == 32 {
+            if met < 2 { spaces[met] = building.v2(x + (space - gap) * 0.5, p.size.y * 0.5) }
+            met += 1
+            x += space
+        } else {
+            let w = width_of(c, t)
+            s.character(mut out, h, c, building.v2(x + w * 0.5, p.size.y * 0.5), raised, ground)
+            x += w + gap
+        }
+    }
+    spaces
+}
+
+// ---- Shapes ----
+
+priv fn mm2(x: f32, y: f32) -> math.Vec2 { building.v2(x * 0.001, y * 0.001) }
+
+priv fn scaled(outline: [math.Vec2]) -> Vec<math.Vec2> { [q.scale(0.001) for q in outline] }
+
+/// The plane `z` millimetres in front of the back of a plate.
+priv fn level(z: f32) -> building.Frame { building.Frame.at(building.v3(0.0, 0.0, z * 0.001)) }
+
+/// The outline of a plate, `inset` millimetres inside its edge. Always the same number of points.
+priv fn rounded(size: math.Vec2, corner: f32, inset: f32) -> Vec<math.Vec2> {
+    let quarter: f32 = 1.5707964
+    let out: Vec<math.Vec2> = []
+    let r = corner - inset
+    for (x, y, from) in [(size.x - corner, corner, -quarter), (size.x - corner, size.y - corner, 0.0f32), (corner, size.y - corner, quarter), (corner, corner, quarter * 2.0)] {
+        for q in building.arc(building.v2(x, y), r, from, from + quarter, 8) { out.push(q) }
+    }
+    out
+}
+
+/// Keeps the part of an outline below (or above) a level line across `axis`.
+priv fn cut_off(outline: [math.Vec2], axis: u32, line: f32, below: bool) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()])
+        let (da, db) = (if axis == 0 { a.x - line } else { a.y - line }, if axis == 0 { b.x - line } else { b.y - line })
+        if !below {
+            da = -da
+            db = -db
+        }
+        if da <= 0.0 { out.push(a) }
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) { out.push(a.lerp(b, da / (da - db))) }
+    }
+    out
+}
+
+priv fn star(middle: math.Vec2, width: f32) -> Vec<math.Vec2> {
+    // A five-pointed star is as wide as 1.902 times the circle through its points.
+    let r = width / 1.902
+    let out: Vec<math.Vec2> = []
+    for i in 0..10u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * -0.62831855)
+        out.push(middle.add(building.v2(s, c).scale(if i % 2 == 0 { r } else { r * 0.382 })))
+    }
+    out
+}
+
+priv fn wave(middle: math.Vec2, width: f32, height: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..=16u64 {
+        let t = i.to_f32() / 16.0
+        out.push(middle.add(building.v2((t - 0.5) * width, std.f32.sin(t * 6.2831855) * height * 0.45 - height * 0.5)))
+    }
+    for i in 0..=16u64 {
+        let t = 1.0 - i.to_f32() / 16.0
+        out.push(middle.add(building.v2((t - 0.5) * width, std.f32.sin(t * 6.2831855) * height * 0.45 + height * 0.5)))
+    }
+    out
+}
+
+priv fn add_flat(mut model: stage.Model, outline: [math.Vec2], z: f32) -> stage.PartId {
+    let m = building.Maker.new(FILM)
+    m.polygon(scaled(outline), level(z), true)
+    model.add(m.mesh, .Solid)
+}
+
+priv fn print(mut m: building.Maker, drawn: Ink, corner: math.Vec2, z: f32) {
+    let outline = [q.add(corner).scale(0.001) for q in drawn.outline]
+    let holes: Vec<Vec<math.Vec2>> = [[q.add(corner).scale(0.001) for q in h] for h in drawn.holes]
+    m.polygon_with_holes(outline, holes, level(z), true)
+}
+
+/// The three parts of one character: flat print, the raised black face, and the slope down from it.
+priv fn cut(mut model: stage.Model, code: u32, drawn: Ink) -> Cut {
+    let flat = building.Maker.new(GLOSS)
+    print(mut flat, drawn, math.Vec2.ZERO, THICK + 0.12)
+    let raised = building.Maker.new(GLOSS)
+    print(mut raised, drawn, math.Vec2.ZERO, THICK + RAISED)
+    let skirt = building.Maker.new(FILM)
+    band(mut skirt, grown(drawn.outline, 1.2), THICK, drawn.outline, THICK + RAISED)
+    for h in drawn.holes { band(mut skirt, grown(h, 1.2), THICK, h, THICK + RAISED) }
+    Cut { code, flat: model.add(flat.mesh, .Solid), raised: model.add(raised.mesh, .Solid), skirt: model.add(skirt.mesh, .Solid) }
+}
+
+/// A sloping strip between two outlines with the same points. The first is on the right-hand side of the second.
+priv fn band(mut m: building.Maker, a: [math.Vec2], az: f32, b: [math.Vec2], bz: f32) {
+    let n = a.len()
+    for i in 0..n {
+        let j = (i + 1) % n
+        if a[i].distance_sq(a[j]) < 1e-8 && b[i].distance_sq(b[j]) < 1e-8 { continue }
+        m.quad(raise(a[i], az), raise(a[j], az), raise(b[j], bz), raise(b[i], bz))
+    }
+}
+
+priv fn raise(q: math.Vec2, z: f32) -> math.Vec3 { building.v3(q.x, q.y, z).scale(0.001) }

@@ -1,0 +1,175 @@
+namespace car_shape
+
+/// Something that turns about a line. `open` is the angle, in radians, when it is fully open.
+@derive(Copy)
+pub struct Hinge {
+    pub point: math.Vec3
+    pub axis: math.Vec3
+    pub open: f32
+}
+
+/// A place and a direction.
+@derive(Copy)
+pub struct Spot {
+    pub position: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+}
+
+/// How the car stands right now. Sides are in the order front left, front right, rear left, rear right.
+@derive(Copy)
+pub struct Pose {
+    /// 0 is shut, 1 is fully open.
+    pub doors: [f32; 4] = [0.0; 4]
+    pub windows: [f32; 4] = [0.0; 4]
+    pub bonnet: f32 = 0.0
+    pub boot: f32 = 0.0
+    /// Angle of the front wheels, in radians, positive to the left.
+    pub steer: [f32; 2] = [0.0; 2]
+    /// Angle of the steering wheel, positive to the left.
+    pub steering_wheel: f32 = 0.0
+    /// How far each wheel has rolled, in radians, and how far the springs hold it above its usual place, in metres.
+    pub roll: [f32; 4] = [0.0; 4]
+    pub lift: [f32; 4] = [0.0; 4]
+    /// One bit for each part, by its number in [[PART_NAMES]], that is not there, like broken glass.
+    pub gone: u32 = 0
+    /// Where the car is seen from. Parts far from it are drawn with fewer triangles.
+    pub eye: Option<math.Vec3> = .None
+    /// What comes out of each lamp, in the order of [[LAMPS]], as a tint of the glowing material. Black is off.
+    pub glow: [stage.Color; 8] = [stage.Color { r: 0.0, g: 0.0, b: 0.0 }; 8]
+}
+
+/// One mesh. A part has one for its own colours, one for what is painted and one for glass.
+@derive(Copy)
+struct Piece {
+    id: stage.PartId
+    /// The same with fewer triangles, or the same mesh again where it has few.
+    light: stage.PartId
+    part: u32
+    /// Takes the colour of the car.
+    painted: bool
+}
+
+/// The car's meshes, once they are in a model.
+pub struct Car {
+    pieces: Vec<Piece>
+    /// The lit face of each lamp, a hair in front of the dark one.
+    glows: Vec<stage.PartId>
+}
+
+/// Puts every mesh of the car into `model`. Do it once, then call [[Car.place]] for every car and every picture.
+pub fn Car.load(mut model: stage.Model) -> Car {
+    let r = Reader { bytes: unpacked(MESH), at: 0 }
+    let count = r.word()
+    let pieces: Vec<Piece> = []
+    let faces: Vec<stage.Mesh> = []
+    for _ in LAMPS { faces.push(stage.Mesh { vertices: [], indices: [] }) }
+    let groups: Vec<stage.Mesh> = []
+    for _ in 0..PART_NAMES.len() * KINDS { groups.push(stage.Mesh { vertices: [], indices: [] }) }
+    for _ in 0..count { r.piece(mut groups, mut faces) }
+    for i in 0..groups.len() {
+        if groups[i].indices.len() == 0 { continue }
+        let part = (i / KINDS).to_u32()
+        let layer = if i % KINDS == GLASS { stage.Layer.Glass } else { stage.Layer.Solid }
+        let id = model.add(groups[i], layer)
+        let light = if grain(part) > 0.0 { model.add(lighter(groups[i], grain(part)), layer) } else { id }
+        pieces.push(Piece { id, light, part, painted: i % KINDS == PAINTED })
+    }
+    let glows: Vec<stage.PartId> = []
+    for i in 0..faces.len() { glows.push(model.add(faces[i], .Solid)) }
+    Car { pieces, glows }
+}
+
+/// Adds one car to `out`, standing on the ground at `at`.
+pub fn Car.place(c: Car, at: Spot, pose: Pose, paint: stage.Color, mut out: Vec<stage.Placement>) {
+    let spots = pose.spots().map { s => at.then(s) }
+    let cabin = at.point(math.Vec3.new(0.0, 0.8, 0.0))
+    let far = pose.farther(cabin, FAR_CABIN)
+    // From inside, the wheels are out of sight.
+    let within = match pose.eye { .Some(e) => e.distance(cabin) < 1.6 && at.rotation.conjugate().mul_vec3(e.sub(cabin)).x.abs() < 0.75, .None => false }
+    for p in c.pieces {
+        if (pose.gone >> p.part) & 1 != 0 { continue }
+        let color = if p.painted { paint } else { stage.Color { r: 1.0, g: 1.0, b: 1.0 } }
+        if p.part == WHEEL {
+            for i in 0..4u64 {
+                let s = at.then(pose.wheel(i))
+                let light = within || pose.farther(s.position, FAR_WHEEL)
+                out.push(stage.Placement { part: if light { p.light } else { p.id }, position: s.position, rotation: s.rotation, tint: color })
+            }
+        } else {
+            let s = spots[p.part.to_u64()]
+            out.push(stage.Placement { part: if far { p.light } else { p.id }, position: s.position, rotation: s.rotation, tint: color })
+        }
+    }
+    for i in 0..LAMPS.len() {
+        let light = pose.glow[i]
+        if light.r + light.g + light.b < 0.01 { continue }
+        out.push(stage.Placement { part: c.glows[i], position: at.position, rotation: at.rotation, tint: light })
+    }
+}
+
+fn Pose.farther(p: Pose, from: math.Vec3, limit: f32) -> bool {
+    match p.eye { .Some(e) => e.distance(from) > limit, .None => false }
+}
+
+/// Number of a part by its name in `car.json`, to change or hide a lamp or a plate.
+pub fn part(name: str) -> Option<u32> {
+    for i in 0..PART_NAMES.len() {
+        if PART_NAMES[i] == name { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Where `inner`, given in the space of `s`, is in the space around it.
+pub fn Spot.then(s: Spot, inner: Spot) -> Spot {
+    Spot { position: s.point(inner.position), rotation: s.rotation.mul(inner.rotation) }
+}
+
+pub fn Spot.point(s: Spot, p: math.Vec3) -> math.Vec3 { s.position.add(s.rotation.mul_vec3(p)) }
+
+/// The movement of a hinged part that is open by `share`, 0 to 1.
+pub fn Hinge.at(h: Hinge, share: f32) -> Spot {
+    let rotation = math.Quat.from_axis_angle(h.axis, h.open * share)
+    Spot { position: h.point.sub(rotation.mul_vec3(h.point)), rotation }
+}
+
+/// Where wheel `i` is. All four are the same mesh, whose outer side points left.
+pub fn Pose.wheel(p: Pose, i: u64) -> Spot {
+    let right = i % 2 == 1
+    let turn = if i < 2 { p.steer[i] } else { 0.0 } + if right { 3.1415927 } else { 0.0 }
+    let roll = if right { -p.roll[i] } else { p.roll[i] }
+    let rotation = math.Quat.from_rotation_y(turn).mul(math.Quat.from_rotation_x(roll))
+    Spot { position: WHEELS[i].add(math.Vec3.new(0.0, p.lift[i], 0.0)), rotation }
+}
+
+const STEERING_WHEEL: u32 = 3
+const DOOR: u64 = 7
+/// The first of the four side windows, and the other two panes.
+pub const WINDOW: u64 = 11
+pub const WINDSCREEN: u64 = 15
+pub const WINDOW_BACK: u64 = 16
+const BONNET_PART: u64 = 17
+const BOOT_PART: u64 = 18
+const WHEEL: u32 = 19
+const REVERSE: u64 = 29
+pub const PLATE_FRONT: u64 = 30
+pub const PLATE_REAR: u64 = 31
+/// The lamps that can be lit. They follow each other in [[PART_NAMES]], from this one on.
+const FIRST_LAMP: u32 = 21
+pub const LAMPS: [str; 8] = ["headlight_l", "headlight_r", "tail_l", "tail_r", "indicator_fl", "indicator_fr", "indicator_rl", "indicator_rr"]
+/// The bumper under the headlights belongs to the same part of the model, but does not shine.
+const HEADLIGHT_LOW: f32 = 0.56
+
+/// The movement of every part from where it was modelled, in the order of [[PART_NAMES]].
+pub fn Pose.spots(p: Pose) -> Vec<Spot> {
+    let out: Vec<Spot> = Vec.filled(PART_NAMES.len(), Spot { position: math.Vec3.ZERO })
+    out[STEERING_WHEEL.to_u64()] = Hinge { point: STEERING_CENTER, axis: STEERING_AXIS, open: 1.0 }.at(-p.steering_wheel)
+    for i in 0..4u64 {
+        let door = DOORS[i].at(p.doors[i])
+        out[DOOR + i] = door
+        out[WINDOW + i] = door.then(WINDOWS[i].at(p.windows[i]))
+    }
+    out[BONNET_PART] = BONNET.at(p.bonnet)
+    let boot = BOOT.at(p.boot)
+    for part in [BOOT_PART, WINDOW_BACK, REVERSE, PLATE_REAR] { out[part] = boot }
+    out
+}

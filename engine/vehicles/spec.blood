@@ -1,0 +1,240 @@
+namespace vehicles
+
+// Car space: metres, x to the left, y up, z ahead. The origin is on the ground, halfway between the axles.
+
+/// A solid box of the car, for bumping into things.
+@derive(Copy)
+pub struct Shell {
+    pub low: math.Vec3
+    pub high: math.Vec3
+    pub mass: f32
+}
+
+/// A door, the bonnet or the boot lid. The axis is chosen so that opening is always a positive turn about it.
+@derive(Copy)
+pub struct Hinge {
+    pub at: math.Vec3
+    /// Along one of the axes of the car.
+    pub axis: math.Vec3
+    /// The widest angle, in radians.
+    pub open: f32
+    /// The panel when closed.
+    pub middle: math.Vec3
+    pub size: math.Vec3
+    pub mass: f32
+    /// Two angles at which it stays by itself, the wider one last, and how strongly, in newton metres.
+    pub stays: [f32; 2]
+    pub check: f32
+    /// Friction anywhere else.
+    pub rub: f32
+    /// Gas struts, in newton metres, once it is a little open.
+    pub lift: f32 = 0.0
+    /// How hard a hand opens or closes it.
+    pub hand: f32
+    /// A sudden change of speed that springs the latch.
+    pub springs: f32
+    /// Where a hand takes hold of it from outside.
+    pub handle: math.Vec3
+}
+
+/// A pane. Closed and whole, in car space.
+@derive(Copy)
+pub struct Pane {
+    /// The number of the door it sits in, or [[FIXED]].
+    pub door: u64
+    pub middle: math.Vec3
+    pub size: math.Vec3
+    pub turn: math.Quat = math.Quat.IDENTITY
+    /// Outwards.
+    pub way: math.Vec3
+    /// How far it goes down, or 0.
+    pub drop: f32 = 0.0
+    /// The knocks that crack it and break it, as a change of speed.
+    pub cracks: f32
+    pub breaks: f32
+}
+
+pub const FIXED: u64 = 99
+
+@derive(Copy)
+pub struct Axle {
+    pub z: f32
+    /// Between the middles of the two wheels.
+    pub track: f32
+    /// Newtons per metre, and newton seconds per metre going up and down.
+    pub spring: f32
+    pub squeeze: f32
+    pub stretch: f32
+    /// What ties the left wheel to the right one, in newtons per metre between them.
+    pub roll_bar: f32
+    /// Newton metres on each wheel.
+    pub brake: f32
+    pub handbrake: f32
+}
+
+/// Every number of a car, in one place.
+@derive(Copy)
+pub struct Spec {
+    pub length: f32
+    pub width: f32
+    pub height: f32
+    /// Low and long, then the cabin with the tail. Their weights add up to the whole car.
+    pub shells: [Shell; 2]
+    pub front: Axle
+    pub rear: Axle
+    pub wheel_radius: f32
+    pub wheel_width: f32
+    /// Kilograms times square metres, for one wheel.
+    pub wheel_inertia: f32
+    /// Room for a wheel to go up and down from where it rests.
+    pub rises: f32
+    pub drops: f32
+    /// The widest steering angle of the middle of the axle, in radians, and how many times more the steering wheel turns.
+    pub steer: f32
+    pub steer_ratio: f32
+    pub grip: f32
+    pub abs: bool
+    /// Newton metres at every thousand revs per minute, from 0.
+    pub torque: [f32; 8]
+    pub idle: f32
+    pub redline: f32
+    /// Ratios of the gears times the final drive.
+    pub gears: [f32; 5]
+    pub back_gear: f32
+    pub engine_inertia: f32
+    /// Drag coefficient times frontal area.
+    pub drag: f32
+    /// In the order of [[DOOR_FL]] and so on.
+    pub hinges: [Hinge; 6]
+    /// How many of the first four hinges are there: 2 for a three-door car, else 4.
+    pub side_doors: u64
+    pub panes: [Pane; 6]
+    /// Where hips go: front left, front right, then the back seat from left to right.
+    pub seats: [math.Vec3; 5]
+    /// Middle of the steering wheel, and the way its column points, towards the driver.
+    pub column: math.Vec3
+    pub column_way: math.Vec3
+}
+
+pub const DOOR_FL: u64 = 0
+pub const DOOR_FR: u64 = 1
+pub const DOOR_RL: u64 = 2
+pub const DOOR_RR: u64 = 3
+pub const BONNET: u64 = 4
+pub const BOOT: u64 = 5
+
+/// Panes 0 to 3 are the windows of the side doors with the same numbers.
+pub const WINDSCREEN: u64 = 4
+pub const WINDOW_BACK: u64 = 5
+
+/// A big five-door hatchback with front-wheel drive. The places are measured on the model in `engine/assets/car`.
+pub fn Spec.hatchback() -> Spec {
+    Spec {
+        length: 4.76,
+        width: 1.74,
+        height: 1.42,
+        shells: [
+            Shell { low: v3(-0.86, 0.17, -1.45), high: v3(0.86, 0.84, 2.34), mass: 1130.0 },
+            Shell { low: v3(-0.79, 0.36, -2.30), high: v3(0.79, 1.41, 0.50), mass: 200.0 },
+        ],
+        front: Axle { z: 1.336, track: 1.511, spring: 29000.0, squeeze: 1970.0, stretch: 3800.0, roll_bar: 12700.0, brake: 2580.0, handbrake: 0.0 },
+        rear: Axle { z: -1.336, track: 1.497, spring: 25500.0, squeeze: 1620.0, stretch: 3120.0, roll_bar: 15000.0, brake: 1350.0, handbrake: 2080.0 },
+        wheel_radius: 0.3285,
+        wheel_width: 0.223,
+        wheel_inertia: 1.1,
+        rises: 0.08,
+        drops: 0.10,
+        steer: 0.60,
+        steer_ratio: 15.0,
+        grip: 1.05,
+        abs: true,
+        torque: [70.0, 134.0, 202.0, 210.0, 203.0, 178.0, 137.0, 49.0],
+        idle: 850.0,
+        redline: 6300.0,
+        gears: [14.2, 7.9, 5.3, 3.95, 3.15],
+        back_gear: 13.4,
+        engine_inertia: 0.13,
+        drag: 0.68,
+        hinges: [
+            side_door(1.0, v3(0.8167, 0.87, 0.807), 1.10, v3(0.885, 0.865, -0.13), 1.13, 21.0),
+            side_door(-1.0, v3(0.8167, 0.87, 0.807), 1.10, v3(0.885, 0.865, -0.13), 1.13, 21.0),
+            side_door(1.0, v3(0.835, 0.87, -0.2345), 0.96, v3(0.875, 0.87, -1.05), 1.08, 18.0),
+            side_door(-1.0, v3(0.835, 0.87, -0.2345), 0.96, v3(0.875, 0.87, -1.05), 1.08, 18.0),
+            Hinge {
+                at: v3(0.0, 0.9728, 0.8779), axis: v3(-1.0, 0.0, 0.0), open: 0.9076,
+                middle: v3(0.0, 0.87, 1.52), size: v3(1.46, 0.05, 1.32), mass: 17.0,
+                // The stay that is put under it.
+                stays: [0.88, 0.88], check: 170.0, rub: 5.0, hand: 200.0, springs: 8.0,
+                handle: v3(0.0, 0.73, 2.21),
+            },
+            Hinge {
+                at: v3(0.0, 1.3908, -1.1845), axis: v3(1.0, 0.0, 0.0), open: 1.2566,
+                middle: v3(0.0, 1.0, -1.98), size: v3(1.30, 0.80, 0.10), mass: 19.0,
+                stays: [1.22, 1.22], check: 60.0, rub: 10.0, lift: 175.0, hand: 330.0, springs: 8.0,
+                handle: v3(0.0, 0.64, -2.29),
+            },
+        ],
+        side_doors: 4,
+        panes: [
+            side_pane(0, 1.0, 0.17, 0.88),
+            side_pane(1, -1.0, 0.17, 0.88),
+            side_pane(2, 1.0, -0.58, 0.50),
+            side_pane(3, -1.0, -0.58, 0.50),
+            Pane {
+                door: FIXED, middle: v3(0.0, 1.18, 0.64), size: v3(1.36, 0.012, 0.80), turn: math.Quat.from_rotation_x(0.54),
+                way: v3(0.0, 0.857, 0.514), cracks: 4.0, breaks: 8.0,
+            },
+            Pane {
+                door: BOOT, middle: v3(0.0, 1.22, -1.66), size: v3(1.20, 0.86, 0.012), turn: math.Quat.from_rotation_x(1.21),
+                way: v3(0.0, 0.937, -0.35), cracks: 5.0, breaks: 6.5,
+            },
+        ],
+        seats: [v3(0.40, 0.50, -0.13), v3(-0.40, 0.50, -0.13), v3(0.40, 0.53, -0.93), v3(0.0, 0.53, -0.93), v3(-0.40, 0.53, -0.93)],
+        column: v3(0.3704, 0.8421, 0.4006),
+        column_way: v3(0.0, 0.342, -0.9397),
+    }
+}
+
+/// A door on the left (`side` 1) or the right (-1), hinged at its front edge. Places are given for the left one.
+priv fn side_door(side: f32, hinge: math.Vec3, long: f32, handle: math.Vec3, open: f32, mass: f32) -> Hinge {
+    Hinge {
+        at: v3(hinge.x * side, hinge.y, hinge.z),
+        axis: v3(0.0, -side, 0.0),
+        open,
+        middle: v3(0.80 * side, 0.87, hinge.z - long * 0.5),
+        size: v3(0.08, 1.04, long),
+        mass,
+        stays: [0.62, open - 0.03],
+        check: 30.0,
+        rub: 3.0,
+        hand: 45.0,
+        springs: 13.0,
+        handle: v3(handle.x * side, handle.y, handle.z),
+    }
+}
+
+priv fn side_pane(door: u64, side: f32, z: f32, long: f32) -> Pane {
+    Pane {
+        door, middle: v3(0.71 * side, 1.16, z), size: v3(0.012, 0.42, long), turn: math.Quat.from_rotation_z(0.44 * side),
+        way: v3(0.905 * side, 0.425, 0.0), drop: 0.44, cracks: 4.5, breaks: 5.5,
+    }
+}
+
+pub fn Spec.mass(s: Spec) -> f32 { s.shells[0].mass + s.shells[1].mass }
+
+pub fn Spec.wheelbase(s: Spec) -> f32 { s.front.z - s.rear.z }
+
+/// Front left, front right, rear left, rear right.
+pub fn Spec.axle(s: Spec, wheel: u64) -> Axle { if wheel < 2 { s.front } else { s.rear } }
+
+pub fn Spec.hub(s: Spec, wheel: u64) -> math.Vec3 {
+    let a = s.axle(wheel)
+    v3(a.track * (if wheel % 2 == 0 { 0.5 } else { -0.5 }), s.wheel_radius, a.z)
+}
+
+/// Whether this door is there at all.
+pub fn Spec.has(s: Spec, door: u64) -> bool { door >= BONNET || door < s.side_doors }
+
+pub fn Shell.middle(s: Shell) -> math.Vec3 { s.low.lerp(s.high, 0.5) }
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }

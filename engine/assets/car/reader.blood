@@ -1,0 +1,125 @@
+namespace car_shape
+
+/// The one row of `engine/render/shaders/materials.wgsl` used here that needs its weave.
+const CLOTH: u32 = 11
+/// Smooth paint.
+const ENAMEL: u32 = 41
+/// The one that sends out light.
+const GLOW: u32 = 22
+
+/// Each part becomes up to three meshes: its own colours, the colour of the car, and glass.
+const KINDS: u64 = 3
+const PAINTED: u64 = 1
+const GLASS: u64 = 2
+
+/// Takes apart what `tools/assets/bake_car.ts` wrote.
+struct Reader {
+    bytes: Vec<u8>
+    at: u64
+}
+
+/// 5 characters hold 4 bytes: digits of base 85 from `%`, lowest first. `z` stands for the backslash.
+fn unpacked(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 5 * 4)
+    for i in 0..text.len() / 5 {
+        let n: u64 = 0
+        for k in 0..5u64 {
+            let c = text.byte(i * 5 + 4 - k)
+            n = n * 85 + if c == 122 { 55 } else { c.to_u64() - 37 }
+        }
+        for k in 0..4u32 { out.push(((n >> (k * 8)) & 255).to_u8()) }
+    }
+    out
+}
+
+fn Reader.byte(mut r: Reader) -> u32 {
+    r.at += 1
+    r.bytes[r.at - 1].to_u32()
+}
+
+fn Reader.short(mut r: Reader) -> u32 {
+    let low = r.byte()
+    low | (r.byte() << 8)
+}
+
+fn Reader.word(mut r: Reader) -> u32 {
+    let low = r.short()
+    low | (r.short() << 16)
+}
+
+fn Reader.vector(mut r: Reader) -> math.Vec3 {
+    let x = std.f32.from_bits(r.word())
+    let y = std.f32.from_bits(r.word())
+    math.Vec3 { x, y, z: std.f32.from_bits(r.word()) }
+}
+
+/// One number from -1 to 1.
+fn Reader.signed(mut r: Reader) -> f32 {
+    let b = r.byte()
+    if b > 127 { (b.to_f32() - 256.0) / 127.0 } else { b.to_f32() / 127.0 }
+}
+
+/// A direction folded onto a square.
+fn Reader.direction(mut r: Reader) -> math.Vec3 {
+    let x = r.signed()
+    let y = r.signed()
+    let z = 1.0 - x.abs() - y.abs()
+    if z >= 0.0 { return math.Vec3 { x, y, z }.normalize_or_zero() }
+    let fold_x = (1.0 - y.abs()) * if x < 0.0 { -1.0 } else { 1.0 }
+    let fold_y = (1.0 - x.abs()) * if y < 0.0 { -1.0 } else { 1.0 }
+    math.Vec3 { x: fold_x, y: fold_y, z }.normalize_or_zero()
+}
+
+/// Reads one mesh and adds it to the others of its part that can be drawn together with it.
+fn Reader.piece(mut r: Reader, mut groups: Vec<stage.Mesh>, mut faces: Vec<stage.Mesh>) {
+    let part = r.byte()
+    let material = r.byte()
+    let glass = r.byte() == 1
+    let painted = r.byte() == 1
+    if painted { material = ENAMEL }
+    let rgb = (r.byte() << 16) | (r.byte() << 8)
+    rgb = rgb | r.byte()
+    let open = r.byte().to_f32() / 255.0
+    let shade = if painted { 0 } else { stage.shade(stage.Color.hex(rgb)) }
+    let corners = r.word()
+    let indices = r.word()
+    let low = r.vector()
+    let size = r.vector()
+    let mesh = stage.Mesh { vertices: Vec.with_capacity(corners.to_u64()), indices: Vec.with_capacity(indices.to_u64()) }
+    for _ in 0..corners {
+        let x = r.short().to_f32() / 65535.0
+        let y = r.short().to_f32() / 65535.0
+        let z = r.short().to_f32() / 65535.0
+        let position = low.add(math.Vec3 { x: x * size.x, y: y * size.y, z: z * size.z })
+        let normal = r.direction()
+        // The longest direction of the triangle says from which side cloth is laid on. Everything else is plain, so all
+        // its corners share one point of the texture.
+        let side = r.byte()
+        let uv = if material != CLOTH { math.Vec2.ZERO } else { match side {
+            0 => math.Vec2 { x: position.z, y: position.y }
+            1 => math.Vec2 { x: position.x, y: position.z }
+            _ => math.Vec2 { x: position.x, y: position.y }
+        } }
+        mesh.vertices.push(stage.ModelVertex { position, normal, uv, material, open, piece: 0, shade })
+    }
+    for _ in 0..indices { mesh.indices.push(r.short()) }
+    if part >= FIRST_LAMP && part < FIRST_LAMP + LAMPS.len().to_u32() { add_face(mut faces[(part - FIRST_LAMP).to_u64()], mesh, part) }
+    let group = part.to_u64() * KINDS + if painted { PAINTED } else if glass { GLASS } else { 0 }
+    let first = groups[group].vertices.len().to_u32()
+    for c in mesh.vertices { groups[group].vertices.push(c) }
+    for i in mesh.indices { groups[group].indices.push(first + i) }
+}
+
+/// Adds the triangles of a lamp that shine to its lit face. Closed to the sky, or daylight would wash out its colour.
+fn add_face(mut face: stage.Mesh, mesh: stage.Mesh, part: u32) {
+    let headlight = part < FIRST_LAMP + 2
+    for i in 0..mesh.indices.len() / 3 {
+        let corners = [mesh.vertices[mesh.indices[i * 3].to_u64()], mesh.vertices[mesh.indices[i * 3 + 1].to_u64()], mesh.vertices[mesh.indices[i * 3 + 2].to_u64()]]
+        let high = (corners[0].position.y + corners[1].position.y + corners[2].position.y) / 3.0
+        if headlight && high < HEADLIGHT_LOW { continue }
+        for c in corners {
+            face.indices.push(face.vertices.len().to_u32())
+            face.vertices.push(stage.ModelVertex { position: c.position.add(c.normal.scale(0.0015)), material: GLOW, open: 0.0, ..c })
+        }
+    }
+}

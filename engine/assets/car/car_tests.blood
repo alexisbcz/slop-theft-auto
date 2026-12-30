@@ -1,0 +1,54 @@
+namespace car_shape
+
+test "every mesh arrives whole and stays inside the car" {
+    let model = stage.Model.new()
+    let car = Car.load(mut model)
+    assert car.pieces.len() > 30 && car.pieces.len() < 70
+    let triangles: u64 = 0
+    for p in car.pieces {
+        let box = model.parts[p.id.index.to_u64()]
+        triangles += box.index_count.to_u64() / 3
+        assert box.center.length() < 3.0 && box.radius < 3.0
+    }
+    assert triangles > 150000 && triangles < 400000
+}
+
+test "each part has at least one mesh" {
+    let model = stage.Model.new()
+    let car = Car.load(mut model)
+    let seen: Vec<bool> = Vec.filled(PART_NAMES.len(), false)
+    for p in car.pieces { seen[p.part.to_u64()] = true }
+    // This model has no brake calipers.
+    for i in 0..seen.len() { assert seen[i] || PART_NAMES[i] == "caliper" }
+}
+
+test "names and numbers of parts agree" {
+    for (i, name) in [(STEERING_WHEEL.to_u64(), "steering_wheel"), (DOOR, "door_fl"), (WINDOW, "window_fl"), (WINDOW_BACK, "window_back"), (BONNET_PART, "bonnet"), (BOOT_PART, "boot"), (WHEEL.to_u64(), "wheel"), (REVERSE, "reverse"), (PLATE_REAR, "plate_rear")] {
+        assert PART_NAMES[i] == name
+    }
+}
+
+test "doors open outwards, bonnet and boot upwards" {
+    let handle = math.Vec3.new(0.85, 0.7, -0.2)
+    assert DOORS[0].at(1.0).point(handle).x > 1.4
+    assert DOORS[1].at(1.0).point(math.Vec3.new(-0.85, 0.7, -0.2)).x < -1.4
+    assert BONNET.at(1.0).point(math.Vec3.new(0.0, 0.8, 2.2)).y > 1.6
+    assert BOOT.at(1.0).point(math.Vec3.new(0.0, 0.8, -2.2)).y > 1.6
+    assert DOORS[0].at(0.0).point(handle).distance(handle) < 1e-5
+}
+
+test "wheels stand on the ground" {
+    for i in 0..4u64 { assert (Pose {}.wheel(i).position.y - WHEEL_RADIUS).abs() < 1e-5 }
+}
+
+test "from afar the heavy parts have a third of their triangles" {
+    let model = stage.Model.new()
+    let car = Car.load(mut model)
+    let (full, light) = (0u64, 0u64)
+    for p in car.pieces {
+        if p.id == p.light { continue }
+        full += model.parts[p.id.index.to_u64()].index_count.to_u64()
+        light += model.parts[p.light.index.to_u64()].index_count.to_u64()
+    }
+    assert light > 0 && light * 3 < full
+}

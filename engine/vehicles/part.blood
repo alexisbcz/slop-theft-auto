@@ -1,0 +1,124 @@
+namespace vehicles
+
+/// Every part that a model of a car is made of.
+@derive(Copy, Eq)
+pub enum Part {
+    Body
+    Interior
+    Dashboard
+    SteeringWheel
+    SeatFl
+    SeatFr
+    SeatRear
+    DoorFl
+    DoorFr
+    DoorRl
+    DoorRr
+    WindowFl
+    WindowFr
+    WindowRl
+    WindowRr
+    Windscreen
+    WindowBack
+    Bonnet
+    Boot
+    WheelFl
+    WheelFr
+    WheelRl
+    WheelRr
+    HeadlightL
+    HeadlightR
+    TailL
+    TailR
+    IndicatorFl
+    IndicatorFr
+    IndicatorRl
+    IndicatorRr
+    Reverse
+    PlateFront
+    PlateRear
+}
+
+/// In the order of [[Part]].
+pub const PARTS: [(str, Part); 34] = [
+    ("body", .Body), ("interior", .Interior), ("dashboard", .Dashboard), ("steering_wheel", .SteeringWheel),
+    ("seat_fl", .SeatFl), ("seat_fr", .SeatFr), ("seat_rear", .SeatRear),
+    ("door_fl", .DoorFl), ("door_fr", .DoorFr), ("door_rl", .DoorRl), ("door_rr", .DoorRr),
+    ("window_fl", .WindowFl), ("window_fr", .WindowFr), ("window_rl", .WindowRl), ("window_rr", .WindowRr),
+    ("windscreen", .Windscreen), ("window_back", .WindowBack), ("bonnet", .Bonnet), ("boot", .Boot),
+    ("wheel_fl", .WheelFl), ("wheel_fr", .WheelFr), ("wheel_rl", .WheelRl), ("wheel_rr", .WheelRr),
+    ("headlight_l", .HeadlightL), ("headlight_r", .HeadlightR), ("tail_l", .TailL), ("tail_r", .TailR),
+    ("indicator_fl", .IndicatorFl), ("indicator_fr", .IndicatorFr), ("indicator_rl", .IndicatorRl), ("indicator_rr", .IndicatorRr),
+    ("reverse", .Reverse), ("plate_front", .PlateFront), ("plate_rear", .PlateRear),
+]
+
+/// The part with this name in a model file.
+pub fn Part.named(name: str) -> Option<Part> {
+    for (n, p) in PARTS { if n == name { return .Some(p) } }
+    .None
+}
+
+/// Carries points from the car as it was modelled, closed and at rest in car space, to where they are now.
+@derive(Copy)
+pub struct Pose {
+    pub at: math.Vec3
+    pub turn: math.Quat
+}
+
+pub const STILL: Pose = Pose { at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
+
+pub fn Pose.point(p: Pose, q: math.Vec3) -> math.Vec3 { p.at.add(p.turn.mul_vec3(q)) }
+
+/// First `inner`, then this one.
+pub fn Pose.after(p: Pose, inner: Pose) -> Pose { Pose { at: p.point(inner.at), turn: p.turn.mul(inner.turn) } }
+
+/// A turn about a point that stays where it is.
+pub fn Pose.about(point: math.Vec3, turn: math.Quat) -> Pose { Pose { at: point.sub(turn.mul_vec3(point)), turn } }
+
+pub fn Car.pose(c: Car) -> Pose { Pose { at: c.at, turn: c.turn } }
+
+/// Where a part is in the world. The draw code needs nothing else.
+pub fn Car.part(c: Car, part: Part) -> Pose { c.pose().after(c.part_in_car(part)) }
+
+pub fn Car.part_in_car(c: Car, part: Part) -> Pose {
+    match part {
+        .SteeringWheel => Pose.about(c.spec.column, math.Quat.from_axis_angle(c.spec.column_way.normalize_or_zero(), c.steering * c.spec.steer_ratio))
+        .DoorFl => c.door_in_car(DOOR_FL)
+        .DoorFr => c.door_in_car(DOOR_FR)
+        .DoorRl => c.door_in_car(DOOR_RL)
+        .DoorRr => c.door_in_car(DOOR_RR)
+        .Bonnet => c.door_in_car(BONNET)
+        .Boot => c.door_in_car(BOOT)
+        // The rear plate and the lights beside it sit on the lid.
+        .PlateRear => c.door_in_car(BOOT)
+        .WindowFl => c.pane_in_car(0)
+        .WindowFr => c.pane_in_car(1)
+        .WindowRl => c.pane_in_car(2)
+        .WindowRr => c.pane_in_car(3)
+        .WindowBack => c.pane_in_car(WINDOW_BACK)
+        .WheelFl => c.wheel_in_car(0)
+        .WheelFr => c.wheel_in_car(1)
+        .WheelRl => c.wheel_in_car(2)
+        .WheelRr => c.wheel_in_car(3)
+        _ => STILL
+    }
+}
+
+pub fn Car.door_in_car(c: Car, door: u64) -> Pose {
+    let h = c.spec.hinges[door]
+    Pose.about(h.at, math.Quat.from_axis_angle(h.axis, c.doors[door].angle))
+}
+
+/// A pane goes with its door and slides down in it.
+pub fn Car.pane_in_car(c: Car, pane: u64) -> Pose {
+    let p = c.spec.panes[pane]
+    let carried = if p.door == FIXED { STILL } else { c.door_in_car(p.door) }
+    carried.after(Pose { at: v3(0.0, -p.drop * c.panes[pane].open, 0.0), turn: math.Quat.IDENTITY })
+}
+
+pub fn Car.wheel_in_car(c: Car, wheel: u64) -> Pose {
+    let w = c.wheels[wheel]
+    let turn = math.Quat.from_rotation_y(w.steer).mul(math.Quat.from_rotation_x(w.angle))
+    let p = Pose.about(c.spec.hub(wheel), turn)
+    Pose { at: p.at.add(v3(0.0, w.rise, 0.0)), ..p }
+}

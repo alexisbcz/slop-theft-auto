@@ -1,0 +1,130 @@
+namespace car_signs
+
+// Where the light of the lamps goes. Directions are in car space: x to the left, y up, z ahead.
+
+const DEGREE: f32 = 0.017453292
+/// The level part of the cut-off lies 1 % below the lamp (UN Regulation 112, 6.2.2.1).
+pub const DIP: f32 = 0.01
+/// Towards the kerb the cut-off climbs at 15 degrees, the usual European shape.
+const KERB_CLIMB: f32 = 0.267949
+/// Light above the cut-off, for road signs. Never quite dark, as in real lamps.
+const STRAY: f32 = 0.012
+
+/// Height of the cut-off where a beam meets a screen one metre ahead, `kerb` metres towards the right-hand kerb.
+pub fn cut_off_height(kerb: f32) -> f32 { std.f32.max(kerb, 0.0) * KERB_CLIMB - DIP }
+
+/// Strength of the dipped beam in a direction. 1 is its brightest part.
+pub fn dipped_beam(direction: math.Vec3) -> f32 {
+    if direction.z <= 0.0 { return 0.0 }
+    let (kerb, up) = (-direction.x / direction.z, direction.y / direction.z)
+    let below = cut_off_height(kerb) - up
+    let edge = smooth(-0.003, 0.006, below)
+    // Brightest just under the edge and a little to the kerb, then thinning out down to the road by the bumper.
+    let side = (kerb - 0.03) / 0.32
+    let deep = std.f32.max(below, 0.0) / 0.085
+    let spread = 1.0 / (1.0 + side * side) / (1.0 + side * side * 0.25)
+    let core = std.f32.exp(-deep) * 0.86 + 0.14 * std.f32.exp(-deep * 0.22)
+    spread * (core * edge + STRAY)
+}
+
+/// Strength of the main beam, in the same measure: a round spot straight ahead.
+pub fn main_beam(direction: math.Vec3) -> f32 {
+    if direction.z <= 0.0 { return 0.0 }
+    let (x, y) = (direction.x / direction.z, direction.y / direction.z)
+    let far = x * x / (0.17 * 0.17) + y * y / (0.075 * 0.075)
+    1.9 / (1.0 + far) / (1.0 + far * 0.2)
+}
+
+priv fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Where the lamps of a car sit, in car space. The left one of each pair; the right one is its mirror image. The
+/// defaults fit the stand-in hatchback of 4.05 m.
+@derive(Copy)
+pub struct LampPlaces {
+    pub headlight: math.Vec3 = math.Vec3 { x: 0.62, y: 0.68, z: 2.02 }
+    pub front_indicator: math.Vec3 = math.Vec3 { x: 0.78, y: 0.68, z: 1.96 }
+    pub rear_indicator: math.Vec3 = math.Vec3 { x: 0.72, y: 0.92, z: -1.96 }
+    pub tail: math.Vec3 = math.Vec3 { x: 0.68, y: 0.80, z: -1.98 }
+    pub reverse: math.Vec3 = math.Vec3 { x: 0.55, y: 0.62, z: -1.98 }
+    /// Above the rear plate.
+    pub plate: math.Vec3 = math.Vec3 { x: 0.0, y: 0.86, z: -2.03 }
+    pub cabin: math.Vec3 = math.Vec3 { x: 0.0, y: 1.30, z: 0.1 }
+}
+
+/// Light in one direction on a white surface one metre away, at the brightest part of the dipped beam.
+pub const BEAM_POWER: f32 = 60.0
+
+/// Light of both headlights that arrives at a point of car space, on a surface with this normal. Nothing stands in its
+/// way. For flat screens and roads whose lighting is worked out by the caller.
+pub fn beam_at(places: LampPlaces, beam: math.Vec3 -> f32, point: math.Vec3, normal: math.Vec3) -> f32 {
+    let sum: f32 = 0.0
+    for side in [1.0f32, -1.0] {
+        let to = point.sub(building.v3(places.headlight.x * side, places.headlight.y, places.headlight.z))
+        let far = to.length()
+        if far > 0.01 { sum += beam(to) * std.f32.max(-to.dot(normal) / far, 0.0) / (far * far) }
+    }
+    sum * BEAM_POWER
+}
+
+/// Lamps for `Frame.lamps`: what every lit bulb throws on the things around the car. The engine's lamps shine to all
+/// sides, so they cannot draw a cut-off. With `pools` the headlights are stood in for by soft pools of light over the
+/// road ahead; leave it out where the beam is drawn in another way. `scale` fits the light to the brightness of the scene.
+pub fn CarLights.lamps(l: CarLights, places: LampPlaces, at: math.Vec3, turn: math.Quat, scale: f32, pools: bool) -> Vec<stage.Lamp> {
+    let out: Vec<stage.Lamp> = []
+    let put = Put { at, turn, scale }
+    let out_front = building.v3(0.0, 0.0, 0.10)
+    let out_back = building.v3(0.0, 0.0, -0.10)
+    put.pair(mut out, places.front_indicator.add(out_front), l.glow("indicator_fl"), l.glow("indicator_fr"), 0.30, 3.0)
+    put.pair(mut out, places.rear_indicator.add(out_back), l.glow("indicator_rl"), l.glow("indicator_rr"), 0.30, 3.0)
+    let red = l.glow("tail_l")
+    put.pair(mut out, places.tail.add(out_back), red, red, 0.32, 3.5)
+    let back = l.glow("reverse")
+    put.pair(mut out, places.reverse.add(out_back.scale(3.0)), back, back, 0.6, 5.0)
+    put.one(mut out, places.plate, l.glow("plate_light"), 0.07, 0.7)
+    put.one(mut out, places.cabin, l.glow("cabin_light"), 1.2, 1.8)
+    if pools {
+        let low = times(white(l.beams, 1.0), l.power(.Dipped))
+        let high = times(white(l.beams, 1.0), l.power(.Main))
+        // Each pool hangs low over the road. The far one leans to the kerb, as the beam does.
+        put.one(mut out, building.v3(0.0, 0.9, places.headlight.z + 3.0), low, 1.5, 4.5)
+        put.one(mut out, building.v3(-0.3, 1.0, places.headlight.z + 7.0), low, 1.6, 6.0)
+        put.one(mut out, building.v3(-1.1, 1.1, places.headlight.z + 13.0), low, 1.2, 8.0)
+        put.one(mut out, building.v3(0.0, 1.6, places.headlight.z + 22.0), high, 3.0, 14.0)
+    }
+    out
+}
+
+/// The two headlights as true beams with a cut-off, for `Frame.lamps`. Use it with `lamps(.., pools: false)`.
+pub fn CarLights.beams(l: CarLights, places: LampPlaces, at: math.Vec3, turn: math.Quat, scale: f32) -> Vec<stage.Lamp> {
+    let out: Vec<stage.Lamp> = []
+    let aim = turn.mul_vec3(math.Vec3.Z)
+    for (bulb, beam) in [(Bulb.Dipped, stage.Beam.Dipped), (Bulb.Main, stage.Beam.Main)] {
+        let k = l.power(bulb)
+        if k < 0.004 { continue }
+        for side in [1.0f32, -1.0] {
+            let place = building.v3(places.headlight.x * side, places.headlight.y, places.headlight.z + 0.04)
+            out.push(stage.Lamp { position: at.add(turn.mul_vec3(place)), reach: 70.0, color: times(white(l.beams, k), k * BEAM_POWER * scale), beam, aim })
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Put {
+    at: math.Vec3
+    turn: math.Quat
+    scale: f32
+}
+
+priv fn Put.pair(p: Put, mut out: Vec<stage.Lamp>, left: math.Vec3, light: stage.Color, right_light: stage.Color, power: f32, reach: f32) {
+    p.one(mut out, left, light, power, reach)
+    p.one(mut out, building.v3(-left.x, left.y, left.z), right_light, power, reach)
+}
+
+priv fn Put.one(p: Put, mut out: Vec<stage.Lamp>, place: math.Vec3, light: stage.Color, power: f32, reach: f32) {
+    if light.r + light.g + light.b < 0.002 { return }
+    out.push(stage.Lamp { position: p.at.add(p.turn.mul_vec3(place)), reach, color: times(light, power * p.scale), size: 0.04 })
+}

@@ -22,5 +22,8 @@ the SIL Open Font License 1.1 (https://openfontlicense.org).
 from Poly Haven (https://polyhaven.com) and ambientCG (https://ambientcg.com), all CC0 1.0, no credit required. The rugs,
 stair runners, damask and doormat are our own designs, drawn by `tools/assets/textiles.ts`.
 
+`car/` is the car, made by `tools/assets/bake_car.ts` from a free model by Sergejs (SDX-LV), Apache License 2.0. Its
+licence text and the notice in `car/README.md` must stay with it. https://github.com/SDX-LV/model_of_Saab_9000
+
 We never pay for assets. Anything added here is either free to use or made by us, and its origin is written in
 this file.

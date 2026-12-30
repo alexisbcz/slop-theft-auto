@@ -110,6 +110,7 @@ Then run `make doctor` to check everything again.
 | `house` | A whole apartment building, from the street to the salon |
 | `street` | Road, kerbs, signs and street furniture |
 | `heights` | A mannequin that walks and climbs |
+| `drive` | A car to get into, drive, damage and load |
 
 <details>
 <summary><b>Every other demo</b></summary>
@@ -128,6 +129,8 @@ Then run `make doctor` to check everything again.
 | `textiles` | Rugs, stair runners and damask |
 | `light_room` | Test room for indoor light |
 | `material_room` | Test room for surfaces |
+| `car_model` | The car from all sides, with everything that opens |
+| `plates` | Number plates and car lights |
 | `empty_room` | The smallest demo, a good place to start |
 
 </details>
@@ -210,6 +213,7 @@ No. It's an independent project, with no code or assets from their games.
 | [PARC](https://github.com/mshoe/PARC), by Michael Xu and others | Climbs, vaults and leaps, fitted to our mannequin and cut | [MIT, on a BSD 3-Clause base](engine/assets/LICENSE-PARC.txt) |
 | [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html), by Quaternius | The mannequin | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) | Textures for buildings | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| [Model of a car](https://github.com/SDX-LV/model_of_Saab_9000), by Sergejs (SDX-LV) | The car, cut into parts and without badges | [Apache 2.0](engine/assets/car/LICENSE-APACHE-2.0.txt) |
 | [Geist Mono](https://github.com/vercel/geist-font), by the Geist Project Authors | Letters on the screen | [SIL OFL 1.1](https://openfontlicense.org) |
 
 [More about each asset](engine/assets/README.md)

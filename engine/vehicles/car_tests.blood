@@ -1,0 +1,336 @@
+namespace vehicles
+
+/// A car on a wide empty floor, or among some walls.
+struct Yard {
+    world: physics.World
+    car: Car
+}
+
+priv fn yard(things: Vec<physics.Thing>) -> Yard {
+    let w = physics.World.new()
+    for t in things { w.add(t) }
+    let car = Car.new(mut w, Spec.hatchback(), math.Vec3.ZERO, 0.0, 1000)
+    Yard { world: w, car }
+}
+
+priv fn Yard.tick(mut y: Yard, k: Controls) {
+    let nobody: Vec<physics.Pusher> = []
+    y.car.before(mut y.world, k)
+    y.world.tick(mut nobody)
+    y.car.after(mut y.world)
+}
+
+priv fn Yard.run(mut y: Yard, ticks: u64, k: Controls) { for _ in 0..ticks { y.tick(k) } }
+
+/// Gives the whole car a speed straight ahead, wheels rolling.
+priv fn Yard.roll(mut y: Yard, speed: f32) {
+    y.car.push(mut y.world, y.car.ahead().scale((speed - y.car.speed()) * y.car.spec.mass()), y.car.centre_of_mass())
+    for i in 0..4u64 { y.car.wheels[i].spin = speed / y.car.spec.wheel_radius }
+}
+
+priv fn block(x: f32, y: f32, z: f32, wide: f32, high: f32, long: f32) -> physics.Thing {
+    physics.Thing.box(v3(x, y, z), v3(wide, high, long), 0.0)
+}
+
+const KMH: f32 = 3.6
+
+test "it stands level on its four wheels and falls asleep" {
+    let y = yard([])
+    y.run(150, Controls {})
+    assert y.car.at.y.abs() < 0.005 && y.car.up().y > 0.9999 && y.car.parked
+    let sum: f32 = 0.0
+    for k in y.car.wheels { sum += k.load }
+    assert (sum / GRAVITY - y.car.spec.mass()).abs() < 15.0
+    // Throttle wakes it.
+    y.run(60, Controls { throttle: 0.5 })
+    assert y.car.speed() > 1.0
+}
+
+/// Seconds from standing to 100 km/h.
+priv fn sprint() -> f32 {
+    let y = yard([])
+    y.run(30, Controls {})
+    let ticks: u64 = 0
+    while y.car.speed() * KMH < 100.0 && ticks < 1800 {
+        y.tick(Controls { throttle: 1.0 })
+        ticks += 1
+    }
+    ticks.to_f32() * TICK
+}
+
+test "it goes from 0 to 100 km/h in 10 to 13 seconds" {
+    let took = sprint()
+    assert took > 10.0 && took < 13.0
+}
+
+/// Metres from 100 km/h to standing.
+priv fn halt(abs: bool) -> f32 {
+    let y = yard([])
+    y.car.spec.abs = abs
+    y.run(30, Controls {})
+    y.roll(100.0 / KMH)
+    let from = y.car.at.z
+    while y.car.speed() > 0.05 { y.tick(Controls { brake: 1.0 }) }
+    y.car.at.z - from
+}
+
+test "it stops from 100 km/h in 36 to 45 metres, and later with locked wheels" {
+    let far = halt(true)
+    assert far > 36.0 && far < 45.0
+    assert halt(false) > far + 1.0
+}
+
+test "it corners at about 0.85 g, and leans outwards" {
+    let y = yard([])
+    y.run(30, Controls {})
+    y.roll(15.0)
+    let sum: f32 = 0.0
+    for i in 0..480u64 {
+        y.tick(Controls { throttle: std.num.clamp((15.0 - y.car.speed()) * 0.5, 0.0, 1.0), steer: 1.0 })
+        if i >= 300 { sum += y.car.spin.y.abs() * y.car.velocity.length() / GRAVITY / 180.0 }
+    }
+    assert sum > 0.78 && sum < 0.92
+    // To the right, so the left wheels carry more, and the right one steers more.
+    assert y.car.spin.y < 0.0 && y.car.wheels[0].load > y.car.wheels[1].load * 1.5
+    assert y.car.wheels[1].steer < y.car.wheels[0].steer && y.car.wheels[0].steer < 0.0
+}
+
+test "braking puts weight on the front wheels, and pulling away on the rear ones" {
+    let y = yard([])
+    y.run(30, Controls {})
+    let front = y.car.wheels[0].load
+    let rear = y.car.wheels[2].load
+    y.run(60, Controls { throttle: 1.0 })
+    assert y.car.wheels[2].load > rear + 200.0
+    y.roll(20.0)
+    y.run(40, Controls { brake: 1.0 })
+    assert y.car.wheels[0].load > front + 700.0
+}
+
+test "the handbrake locks the rear wheels and swings the tail round" {
+    let y = yard([])
+    y.run(30, Controls {})
+    y.roll(14.0)
+    y.run(20, Controls { steer: 0.6 })
+    y.run(60, Controls { steer: 1.0, handbrake: 1.0 })
+    assert y.car.wheels[2].spin == 0.0 && y.car.wheels[0].spin > 1.0
+    // It points well inside of where it goes.
+    assert y.car.velocity.normalize_or_zero().dot(y.car.ahead()) < 0.9
+}
+
+test "too much throttle spins the front wheels, never the rear ones" {
+    let y = yard([])
+    y.run(30, Controls {})
+    y.run(40, Controls { throttle: 1.0 })
+    let r = y.car.spec.wheel_radius
+    assert y.car.wheels[0].spin * r > y.car.speed() + 1.0
+    assert (y.car.wheels[2].spin * r - y.car.speed()).abs() < 0.2
+}
+
+test "it reverses, and brakes first when it still rolls ahead" {
+    let y = yard([])
+    y.roll(5.0)
+    y.tick(y.car.pedals(-1.0, 0.0, false))
+    assert y.car.controls.brake == 1.0 && !y.car.controls.reverse
+    for _ in 0..240u64 { y.tick(y.car.pedals(-1.0, 0.0, false)) }
+    assert y.car.reversing() && y.car.speed() < -2.0
+    for _ in 0..240u64 { y.tick(y.car.pedals(1.0, 0.0, false)) }
+    assert !y.car.reversing() && y.car.speed() > 2.0
+}
+
+test "it climbs a kerb and stands level on the pavement" {
+    let y = yard([block(0.0, 0.06, 14.0, 8.0, 0.12, 14.0)])
+    y.run(30, Controls {})
+    y.roll(5.0)
+    let highest: f32 = 0.0
+    while y.car.at.z < 14.0 {
+        y.tick(Controls { throttle: 0.3 })
+        highest = std.num.max(highest, y.car.at.y)
+    }
+    y.run(180, Controls { brake: 1.0 })
+    assert highest < 0.25 && (y.car.at.y - 0.12).abs() < 0.01
+}
+
+test "the handbrake holds it on a slope of one in five" {
+    let tilt = math.Quat.from_rotation_x(-0.2)
+    let y = yard([block(0.0, 2.0, 0.0, 8.0, 0.3, 40.0).turned(tilt)])
+    y.car.put(mut y.world, v3(0.0, 2.17, 0.0), tilt)
+    y.run(120, Controls { handbrake: 1.0 })
+    let at = y.car.at
+    y.run(300, Controls { handbrake: 1.0 })
+    assert y.car.at.distance(at) < 0.01
+    // Let go, it rolls down backwards.
+    y.run(60, Controls {})
+    assert y.car.speed() < -0.5
+}
+
+test "a wall at 130 km/h stops it for good, at every angle" {
+    for angle in [0.0f32, 0.35, 0.8] {
+        let wall = block(0.0, 1.0, 16.0, 30.0, 2.0, 0.6).turned(math.Quat.from_rotation_y(angle))
+        let y = yard([wall])
+        y.run(30, Controls {})
+        y.roll(130.0 / KMH)
+        let knock: f32 = 0.0
+        for _ in 0..360u64 {
+            y.tick(Controls {})
+            knock = std.num.max(knock, y.car.knock.length())
+            let c = y.car
+            assert c.at.is_finite() && c.velocity.length() < 40.0 && c.spin.length() < 12.0 && c.at.y > -0.3 && c.at.y < 2.5
+            // Never through.
+            assert wall.turn.conjugate().mul_vec3(c.at.sub(wall.at)).z < 0.0
+        }
+        assert knock > 6.0 && y.car.up().y > 0.5
+    }
+}
+
+test "a hard crash springs latches and breaks the windscreen, a bump in a car park does not" {
+    for (speed, hard) in [(1.5f32, false), (25.0, true)] {
+        let y = yard([block(0.0, 1.0, 8.0, 8.0, 2.0, 0.5)])
+        y.run(30, Controls {})
+        y.roll(speed)
+        y.run(240, Controls {})
+        assert y.car.doors[BONNET].latched != hard
+        assert (y.car.panes[WINDSCREEN].state == .Gone) == hard
+        assert (y.car.shards.len() > 0) == hard
+        for s in y.car.shards { assert s.at.y > 0.0 && s.at.y < 0.3 }
+    }
+}
+
+test "it scatters cardboard boxes and hardly slows down, and shoves a heavy crate" {
+    let things: Vec<physics.Thing> = []
+    for i in 0..4u64 { things.push(physics.Thing.box(v3(i.to_f32() * 0.45 - 0.7, 0.2, 9.0), v3(0.4, 0.4, 0.4), 1.5)) }
+    things.push(physics.Thing.box(v3(0.0, 0.5, 20.0), v3(1.0, 1.0, 1.0), 300.0))
+    let y = yard(things)
+    y.run(30, Controls {})
+    y.roll(12.0)
+    for _ in 0..70u64 { y.tick(Controls {}) }
+    assert y.car.speed() > 9.5
+    for i in 0..4u64 { assert y.world.things[i].at.z > 9.5 }
+    assert y.car.at.z > 12.0
+    y.run(180, Controls {})
+    assert y.world.things[4].at.z > 21.0 && y.car.speed() < 8.0
+}
+
+test "on its roof it lies still" {
+    let y = yard([])
+    y.car.put(mut y.world, v3(0.0, 2.2, 0.0), math.Quat.from_rotation_z(3.0))
+    y.run(300, Controls {})
+    assert y.car.up().y < -0.99 && y.car.parked
+}
+
+test "doors open and stay open, and latch when they are shut" {
+    let y = yard([])
+    y.run(30, Controls {})
+    for i in 0..6u64 { y.car.toggle_door(mut y.world, i) }
+    y.run(180, Controls {})
+    for i in 0..6u64 { assert !y.car.doors[i].latched && y.car.doors[i].angle > 0.85 }
+    // Outwards on both sides, and up at both ends.
+    assert y.car.handle(DOOR_FL).x > 1.5 && y.car.handle(DOOR_FR).x < -1.5
+    assert y.car.handle(BONNET).y > 1.5 && y.car.handle(BOOT).y > 1.5
+    for i in 0..6u64 { y.car.toggle_door(mut y.world, i) }
+    y.run(180, Controls {})
+    for i in 0..6u64 { assert y.car.doors[i].latched && y.car.doors[i].angle == 0.0 }
+}
+
+test "a loose door swings shut when the car pulls away, and open when it brakes" {
+    let y = yard([])
+    y.run(30, Controls {})
+    y.car.unlatch(mut y.world, DOOR_FL)
+    y.car.push_door(mut y.world, DOOR_FL, 3.0)
+    y.run(60, Controls {})
+    let ajar = y.car.doors[DOOR_FL].angle
+    assert ajar > 0.15 && ajar < 0.5
+    y.run(60, Controls { throttle: 1.0 })
+    assert y.car.doors[DOOR_FL].angle < ajar - 0.1
+    y = yard([])
+    y.run(30, Controls {})
+    y.roll(12.0)
+    y.car.unlatch(mut y.world, DOOR_FL)
+    y.car.push_door(mut y.world, DOOR_FL, 3.0)
+    y.run(60, Controls { brake: 1.0 })
+    assert y.car.doors[DOOR_FL].angle > 0.5
+}
+
+test "an open door that meets a post is pushed back" {
+    let y = yard([block(1.35, 0.6, 5.0, 0.2, 1.2, 0.2)])
+    y.run(30, Controls {})
+    y.car.open_door(mut y.world, DOOR_FL)
+    y.run(90, Controls {})
+    y.roll(-3.0)
+    y.car.put(mut y.world, v3(0.0, 0.0, 7.0), math.Quat.IDENTITY)
+    y.roll(-3.0)
+    y.run(90, Controls { reverse: true })
+    // Hinged at its front, it is folded forwards against its stop, or shut, but still on the car.
+    let d = y.car.doors[DOOR_FL]
+    assert d.angle >= 0.0 && d.angle <= y.car.spec.hinges[DOOR_FL].open
+    assert y.world.things[d.thing].at.distance(y.car.at) < 2.5
+}
+
+test "windows wind down and up, and broken ones do not" {
+    let y = yard([])
+    y.car.toggle_window(0)
+    let closed = y.car.part(.WindowFl).at.y
+    y.run(200, Controls {})
+    assert y.car.panes[0].open == 1.0 && y.car.part(.WindowFl).at.y < closed - 0.4
+    // Down in the door nothing reaches it.
+    y.car.knock_pane(0, 20.0)
+    assert y.car.panes[0].state == .Whole
+    y.car.knock_pane(1, 5.0)
+    assert y.car.panes[1].state == .Cracked && y.car.shards.is_empty()
+    y.car.knock_pane(1, 20.0)
+    assert y.car.panes[1].state == .Gone && y.car.shards.len() == PIECES
+    y.car.toggle_window(1)
+    assert y.car.panes[1].goal == 0.0
+}
+
+test "a three-door car has no rear doors to open" {
+    let w = physics.World.new()
+    let spec = Spec.hatchback()
+    spec.side_doors = 2
+    let c = Car.new(mut w, spec, math.Vec3.ZERO, 0.0, 1000)
+    c.open_door(mut w, DOOR_RL)
+    c.open_door(mut w, DOOR_FL)
+    assert c.doors[DOOR_RL].latched && !c.doors[DOOR_FL].latched
+}
+
+test "every part has a name and a place" {
+    let y = yard([])
+    y.car.put(mut y.world, v3(3.0, 0.0, 4.0), math.Quat.from_rotation_y(1.0))
+    for (name, part) in PARTS {
+        assert Part.named(name) is .Some(p) && p == part
+        // Nothing has moved yet, so all parts sit where the car sits.
+        assert y.car.part(part).point(v3(0.5, 0.5, 0.5)).distance(y.car.pose().point(v3(0.5, 0.5, 0.5))) < 0.001
+    }
+}
+
+/// A wild drive into boxes and a wall, with every door thrown open on the way.
+priv fn adventure() -> Yard {
+    let things: Vec<physics.Thing> = [block(0.0, 1.0, 30.0, 20.0, 2.0, 0.5), block(-2.0, 0.05, 14.0, 3.0, 0.1, 1.0)]
+    for i in 0..6u64 { things.push(physics.Thing.box(v3(i.to_f32() * 0.5 - 1.0, 0.2, 20.0), v3(0.4, 0.4, 0.4), 1.5)) }
+    let y = yard(things)
+    for i in 0..600u64 {
+        if i % 97 == 50 { y.car.toggle_door(mut y.world, (i / 97) % 6) }
+        y.tick(Controls { throttle: if i < 400 { 1.0 } else { 0.0 }, steer: if i % 90 < 45 { 0.3 } else { -0.3 }, handbrake: if i > 500 { 1.0 } else { 0.0 } })
+    }
+    y
+}
+
+test "the same drive ends in the same place, to the last bit" {
+    let a = adventure()
+    let b = adventure()
+    assert a.car.at == b.car.at && a.car.turn == b.car.turn && a.car.velocity == b.car.velocity
+    assert a.car.motor.spin == b.car.motor.spin && a.car.shards.len() == b.car.shards.len()
+    for i in 0..a.world.things.len() { assert a.world.things[i].at == b.world.things[i].at }
+}
+
+test "open doors stay open on a car that fell asleep, and when it wakes" {
+    let y = yard([])
+    y.run(30, Controls { handbrake: 1.0 })
+    for i in [0u64, BONNET, BOOT] { y.car.open_door(mut y.world, i) }
+    y.run(400, Controls { handbrake: 1.0 })
+    assert y.car.parked
+    let was = [y.car.doors[0].angle, y.car.doors[BONNET].angle, y.car.doors[BOOT].angle]
+    y.car.push(mut y.world, v3(0.0, 0.0, 100.0), y.car.centre_of_mass())
+    y.run(20, Controls { handbrake: 1.0 })
+    assert (y.car.doors[0].angle - was[0]).abs() < 0.05 && (y.car.doors[BONNET].angle - was[1]).abs() < 0.05 && (y.car.doors[BOOT].angle - was[2]).abs() < 0.05
+}

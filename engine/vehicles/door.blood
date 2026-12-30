@@ -1,0 +1,204 @@
+namespace vehicles
+
+@derive(Copy, Eq)
+pub enum Hand {
+    Off
+    Opens
+    Closes
+}
+
+/// How a door, the bonnet or the boot stands. Closed and latched it is part of the car; else it swings by itself.
+@derive(Copy)
+pub struct Door {
+    pub latched: bool = true
+    /// Radians from closed, and radians per second.
+    pub angle: f32 = 0.0
+    pub speed: f32 = 0.0
+    /// A hand that opens or closes it right now.
+    pub hand: Hand = .Off
+    /// A crash broke the latch open. It only holds again once a hand shuts it.
+    pub sprung: bool = false
+    /// Numbers of its thing and its joint in the world.
+    pub thing: u64 = 0
+    joint: u64 = 0
+    /// Seconds the hand has worked.
+    works: f32 = 0.0
+}
+
+/// How near an angle has to be for the door to stay there, in radians.
+const STAYS_NEAR: f32 = 0.07
+/// It latches when it arrives faster than this.
+const SHUTS: f32 = 0.45
+
+priv fn add_door(mut w: physics.World, s: Spec, pose: Pose, body: u64, group: u32, i: u64) -> Door {
+    let h = s.hinges[i]
+    let t = physics.Thing.box(pose.point(h.middle), h.size, h.mass).turned(pose.turn).feels(0.3, 0.0)
+    let thing = w.add(t.belongs(group, i.to_u32() + 2, 0xffff_ffff))
+    w.things[thing].gone = true
+    // The joint sees the car from the door, so opening is a turn the other way.
+    let wide = h.axis.scale(-h.open)
+    let joint = w.joints.len()
+    w.tie(thing, body, wide.min(math.Vec3.ZERO), wide.max(math.Vec3.ZERO))
+    w.things[body].hangs = false
+    w.things[thing].hangs = true
+    w.joints[joint].in_a = h.at.sub(h.middle)
+    w.joints[joint].in_b = h.at.sub(s.shells[0].middle())
+    Door { thing, joint }
+}
+
+/// Opens a closed door, or closes an open one.
+pub fn Car.toggle_door(mut c: Car, mut w: physics.World, door: u64) {
+    if c.doors[door].latched || c.doors[door].hand == .Closes { c.open_door(mut w, door) } else { c.close_door(door) }
+}
+
+pub fn Car.toggle_bonnet(mut c: Car, mut w: physics.World) { c.toggle_door(mut w, BONNET) }
+
+pub fn Car.toggle_boot(mut c: Car, mut w: physics.World) { c.toggle_door(mut w, BOOT) }
+
+pub fn Car.open_door(mut c: Car, mut w: physics.World, door: u64) {
+    if !c.spec.has(door) { return }
+    c.unlatch(mut w, door)
+    c.doors[door].hand = .Opens
+    c.doors[door].works = 0.0
+}
+
+pub fn Car.close_door(mut c: Car, door: u64) {
+    if c.doors[door].latched { return }
+    c.doors[door].hand = .Closes
+    c.doors[door].sprung = false
+    c.doors[door].works = 0.0
+}
+
+/// Lets go of the latch. The door then hangs loose.
+pub fn Car.unlatch(mut c: Car, mut w: physics.World, door: u64) {
+    if !c.spec.has(door) || !c.doors[door].latched { return }
+    c.doors[door].latched = false
+    c.doors[door].angle = 0.02
+    c.doors[door].speed = 0.0
+    w.joints[c.doors[door].joint] = w.joints[c.doors[door].joint].fresh()
+    c.place_door(mut w, door)
+}
+
+/// Pushes an unlatched door open, or closed when negative, in newton metres times seconds.
+pub fn Car.push_door(mut c: Car, mut w: physics.World, door: u64, twist: f32) {
+    if c.doors[door].latched { return }
+    c.doors[door].speed += twist / hinge_inertia(c.spec.hinges[door])
+    c.place_door(mut w, door)
+}
+
+/// The outside handle of a door in the world, wherever the door is now.
+pub fn Car.handle(c: Car, door: u64) -> math.Vec3 { c.pose().after(c.door_in_car(door)).point(c.spec.hinges[door].handle) }
+
+priv fn hinge_inertia(h: Hinge) -> f32 {
+    let arm = h.middle.sub(h.at)
+    let off = arm.sub(h.axis.scale(arm.dot(h.axis)))
+    box_inertia(h.size, h.mass).dot(h.axis.abs()) + h.mass * off.dot(off)
+}
+
+/// Whether nothing swings or is moved by a hand.
+pub fn Car.doors_rest(c: Car) -> bool {
+    for d in c.doors { if !d.latched && (d.hand != .Off || d.speed != 0.0) { return false } }
+    true
+}
+
+/// Puts the thing of a door where its angle says.
+pub fn Car.place_door(c: Car, mut w: physics.World, i: u64) {
+    let d = c.doors[i]
+    let h = c.spec.hinges[i]
+    let t = w.things[d.thing]
+    t.gone = d.latched
+    let pose = c.pose().after(c.door_in_car(i))
+    let axis = c.turn.mul_vec3(h.axis).scale(d.speed)
+    t.at = pose.point(h.middle)
+    t.turn = pose.turn
+    t.spin = c.spin.add(axis)
+    t.velocity = c.speed_at(t.at).add(axis.cross(t.at.sub(c.pose().point(h.at))))
+    t.wake()
+    w.things[d.thing] = t
+}
+
+/// Air pushes on open panels: it slams doors shut and tears a loose bonnet open.
+pub fn Car.hold_doors(c: Car, mut w: physics.World) {
+    for i in 0..6u64 {
+        let d = c.doors[i]
+        if d.latched { continue }
+        let h = c.spec.hinges[i]
+        let t = w.things[d.thing]
+        t.wake()
+        let thin: u64 = if h.size.x < h.size.y && h.size.x < h.size.z { 0 } else if h.size.y < h.size.z { 1 } else { 2 }
+        let area = h.size.x * h.size.y * h.size.z / (if thin == 0 { h.size.x } else if thin == 1 { h.size.y } else { h.size.z })
+        let out = t.axis(thin)
+        let wind = t.velocity.dot(out)
+        t.push(out.scale(-0.7 * area * wind * wind.abs() * TICK), math.Vec3.ZERO)
+        w.things[d.thing] = t
+    }
+}
+
+/// Reads from the world how far each loose door has swung, then lets friction, stops, struts and hands act on it.
+pub fn Car.swing_doors(mut c: Car, mut w: physics.World) {
+    for i in 0..6u64 {
+        let d = c.doors[i]
+        if d.latched { continue }
+        let h = c.spec.hinges[i]
+        let t = w.things[d.thing]
+        let was = d.angle
+        let arrives = d.speed
+        let heavy = hinge_inertia(h)
+        d.angle = physics.vector_of(c.turn.conjugate().mul(t.turn)).dot(h.axis)
+        d.speed = t.spin.sub(c.spin).dot(c.turn.mul_vec3(h.axis))
+        let widest = h.stays[1]
+        if d.hand != .Off {
+            d.works += TICK
+            let goal: f32 = if d.hand == .Opens { 2.2 } else { -2.4 }
+            // Slower towards the end.
+            if d.hand == .Opens { goal = std.num.min(goal, std.num.max((widest - d.angle) * 5.0, 0.25)) }
+            let most = h.hand * TICK / heavy
+            d.speed += std.num.clamp(goal - d.speed, -most, most)
+            if d.works > 3.0 || (d.hand == .Opens && d.angle >= widest - 0.01) { d.hand = .Off }
+        } else {
+            if h.lift > 0.0 && d.angle > 0.25 { d.speed += h.lift * TICK / heavy }
+            let near = (d.angle - h.stays[0]).abs() < STAYS_NEAR || (d.angle - widest).abs() < STAYS_NEAR
+            let rub = (if near { h.check } else { h.rub }) * TICK / heavy
+            if d.speed.abs() <= rub {
+                // Held. It must not creep either.
+                if (d.angle - was).abs() < 0.01 { d.angle = was }
+                d.speed = 0.0
+            } else {
+                d.speed -= if d.speed > 0.0 { rub } else { -rub }
+            }
+        }
+        if d.angle >= h.open {
+            d.angle = h.open
+            d.speed = std.num.min(d.speed, -d.speed * 0.2)
+        }
+        // The joint may already have stopped it at the frame, so its speed before that counts.
+        if d.angle < 0.012 && std.num.min(arrives, d.speed) < -SHUTS && d.hand != .Opens && !d.sprung {
+            d = Door { latched: true, angle: 0.0, speed: 0.0, hand: .Off, ..d }
+        } else if d.angle <= 0.0 {
+            d.angle = 0.0
+            d.speed = std.num.max(d.speed, -d.speed * 0.2)
+        }
+        c.doors[i] = d
+        c.place_door(mut w, i)
+    }
+}
+
+/// What a crash does: it springs latches and breaks glass. `turned` is the sudden change of spin.
+pub fn Car.suffer(mut c: Car, mut w: physics.World, turned: math.Vec3) {
+    let middle = c.centre_of_mass()
+    for i in 0..6u64 {
+        let h = c.spec.hinges[i]
+        let felt = c.knock.add(turned.cross(c.pose().point(h.middle).sub(middle)))
+        if c.spec.has(i) && c.doors[i].latched && felt.length() > h.springs {
+            c.unlatch(mut w, i)
+            c.doors[i].sprung = true
+        }
+    }
+    for i in 0..6u64 {
+        let p = c.spec.panes[i]
+        let felt = c.knock.add(turned.cross(c.pose().point(p.middle).sub(middle)))
+        // A pane that looks towards the blow gets most of it.
+        let facing = std.num.max(-felt.dot(c.turn.mul_vec3(p.way)), 0.0)
+        c.knock_pane(i, felt.length() * 0.35 + facing * 0.65)
+    }
+}

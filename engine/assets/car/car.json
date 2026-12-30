@@ -1,0 +1,133 @@
+{
+ "about": "Car space: metres, x left, y up, z ahead, origin on the ground halfway between the axles. Angles in degrees, right-handed about the axis. Written by tools/assets/bake_car.ts.",
+ "size": {
+  "low": [-1.0128, 0.1585, -2.3994],
+  "high": [1.0128, 1.6954, 2.3653]
+ },
+ "wheelbase": 2.672,
+ "track": {
+  "front": 1.5112,
+  "rear": 1.4966
+ },
+ "wheel": {
+  "radius": 0.3285,
+  "width": 0.2231,
+  "centers": {
+   "wheel_fl": [0.7556, 0.3285, 1.336],
+   "wheel_fr": [-0.7556, 0.3285, 1.336],
+   "wheel_rl": [0.7483, 0.3285, -1.336],
+   "wheel_rr": [-0.7483, 0.3285, -1.336]
+  }
+ },
+ "doors": {
+  "door_fl": {
+   "point": [0.8167, 0.6936, 0.8067],
+   "axis": [0, -1, 0],
+   "open": 65
+  },
+  "door_fr": {
+   "point": [-0.8167, 0.6936, 0.8058],
+   "axis": [0, 1, 0],
+   "open": 65
+  },
+  "door_rl": {
+   "point": [0.835, 0.7054, -0.2345],
+   "axis": [0, -1, 0],
+   "open": 62
+  },
+  "door_rr": {
+   "point": [-0.835, 0.7054, -0.2345],
+   "axis": [0, 1, 0],
+   "open": 62
+  }
+ },
+ "bonnet": {
+  "point": [0, 0.9728, 0.8779],
+  "axis": [-1, 0, 0],
+  "open": 52
+ },
+ "boot": {
+  "point": [0, 1.3908, -1.1845],
+  "axis": [1, 0, 0],
+  "open": 72
+ },
+ "windows": {
+  "window_fl": {
+   "point": [-0.1239, 0.75, 0.1775],
+   "axis": [0, 0, -1],
+   "open": 26.3818
+  },
+  "window_fr": {
+   "point": [0.1239, 0.75, 0.1775],
+   "axis": [0, 0, 1],
+   "open": 26.3818
+  },
+  "window_rl": {
+   "point": [-0.0279, 0.7789, -0.5835],
+   "axis": [0, 0, -1],
+   "open": 27.9312
+  },
+  "window_rr": {
+   "point": [0.0278, 0.7789, -0.5835],
+   "axis": [0, 0, 1],
+   "open": 27.9312
+  }
+ },
+ "steering_wheel": {
+  "center": [0.3704, 0.8421, 0.4006],
+  "axis": [0, 0.342, -0.9397],
+  "radius": 0.188
+ },
+ "plates": {
+  "plate_front": {
+   "center": [0, 0.4392, 2.329],
+   "normal": [0, -0.038, 0.9993],
+   "width": 0.5262,
+   "height": 0.1024
+  },
+  "plate_rear": {
+   "center": [0, 0.7282, -2.2698],
+   "normal": [0, 0.0001, -1],
+   "width": 0.5262,
+   "height": 0.1023
+  }
+ },
+ "lamps": {
+  "headlight_l": {
+   "center": [0.5593, 0.5141, 2.1004],
+   "normal": [0.3477, 0.1635, 0.9232]
+  },
+  "headlight_r": {
+   "center": [-0.5593, 0.5141, 2.1004],
+   "normal": [-0.3477, 0.1635, 0.9233]
+  },
+  "tail_l": {
+   "center": [0.6547, 0.8806, -2.1583],
+   "normal": [0.4383, 0.2171, -0.8722]
+  },
+  "tail_r": {
+   "center": [-0.6547, 0.8806, -2.1583],
+   "normal": [-0.4383, 0.2171, -0.8722]
+  },
+  "indicator_fl": {
+   "center": [0.7604, 0.6562, 1.5314],
+   "normal": [0.7842, 0.2915, 0.5478]
+  },
+  "indicator_fr": {
+   "center": [-0.7604, 0.6562, 1.5314],
+   "normal": [-0.7842, 0.2915, 0.5478]
+  },
+  "indicator_rl": {
+   "center": [0.752, 0.8742, -2.1202],
+   "normal": [0.9034, 0.154, -0.4003]
+  },
+  "indicator_rr": {
+   "center": [-0.752, 0.8742, -2.1202],
+   "normal": [-0.9034, 0.154, -0.4003]
+  },
+  "reverse": {
+   "center": [0, 0.8358, -2.2757],
+   "normal": [-0.0195, 0.0171, -0.9997]
+  }
+ }
+}

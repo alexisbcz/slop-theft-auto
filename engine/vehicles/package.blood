@@ -1,0 +1,7 @@
+/// `vehicles`: a car that drives, slides, crashes, and opens its doors. Built on `physics` from outside.
+Package {
+    name: "vehicles"
+    src: "."
+    deps: [Dep { name: "physics", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+}

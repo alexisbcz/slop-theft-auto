@@ -1,0 +1,36 @@
+namespace car_shape
+
+// Written by tools/assets/bake_car.ts: the same numbers as car.json. Sides are in the order front left, front right,
+// rear left, rear right.
+
+pub const LOW: math.Vec3 = math.Vec3 { x: -1.0128, y: 0.1585, z: -2.3994 }
+pub const HIGH: math.Vec3 = math.Vec3 { x: 1.0128, y: 1.6954, z: 2.3653 }
+pub const WHEEL_RADIUS: f32 = 0.3285
+pub const WHEEL_WIDTH: f32 = 0.2231
+pub const WHEELS: [math.Vec3; 4] = [
+    math.Vec3 { x: 0.7556, y: 0.3285, z: 1.336 },
+    math.Vec3 { x: -0.7556, y: 0.3285, z: 1.336 },
+    math.Vec3 { x: 0.7483, y: 0.3285, z: -1.336 },
+    math.Vec3 { x: -0.7483, y: 0.3285, z: -1.336 },
+]
+pub const DOORS: [Hinge; 4] = [
+    Hinge { point: math.Vec3 { x: 0.8167, y: 0.6936, z: 0.8067 }, axis: math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }, open: 1.1345 },
+    Hinge { point: math.Vec3 { x: -0.8167, y: 0.6936, z: 0.8058 }, axis: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, open: 1.1345 },
+    Hinge { point: math.Vec3 { x: 0.835, y: 0.7054, z: -0.2345 }, axis: math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }, open: 1.0821 },
+    Hinge { point: math.Vec3 { x: -0.835, y: 0.7054, z: -0.2345 }, axis: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, open: 1.0821 },
+]
+pub const BONNET: Hinge = Hinge { point: math.Vec3 { x: 0.0, y: 0.9728, z: 0.8779 }, axis: math.Vec3 { x: -1.0, y: 0.0, z: 0.0 }, open: 0.9076 }
+pub const BOOT: Hinge = Hinge { point: math.Vec3 { x: 0.0, y: 1.3908, z: -1.1845 }, axis: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, open: 1.2566 }
+/// Windows go down on an arc: a turn about a line far inside the car.
+pub const WINDOWS: [Hinge; 4] = [
+    Hinge { point: math.Vec3 { x: -0.1239, y: 0.75, z: 0.1775 }, axis: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, open: 0.4604 },
+    Hinge { point: math.Vec3 { x: 0.1239, y: 0.75, z: 0.1775 }, axis: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, open: 0.4604 },
+    Hinge { point: math.Vec3 { x: -0.0279, y: 0.7789, z: -0.5835 }, axis: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, open: 0.4875 },
+    Hinge { point: math.Vec3 { x: 0.0278, y: 0.7789, z: -0.5835 }, axis: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, open: 0.4875 },
+]
+pub const STEERING_CENTER: math.Vec3 = math.Vec3 { x: 0.3704, y: 0.8421, z: 0.4006 }
+/// Points at the driver.
+pub const STEERING_AXIS: math.Vec3 = math.Vec3 { x: 0.0, y: 0.342, z: -0.9397 }
+
+/// Names of [[Part]], in order.
+pub const PART_NAMES: [str; 32] = ["body", "interior", "dashboard", "steering_wheel", "seat_fl", "seat_fr", "seat_rear", "door_fl", "door_fr", "door_rl", "door_rr", "window_fl", "window_fr", "window_rl", "window_rr", "windscreen", "window_back", "bonnet", "boot", "wheel", "caliper", "headlight_l", "headlight_r", "tail_l", "tail_r", "indicator_fl", "indicator_fr", "indicator_rl", "indicator_rr", "reverse", "plate_front", "plate_rear"]

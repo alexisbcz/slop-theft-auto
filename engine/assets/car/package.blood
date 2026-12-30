@@ -1,0 +1,8 @@
+/// `car_shape`: one five-door car in named parts that open, turn and take any colour. It only has a shape; how it drives
+/// is decided elsewhere.
+Package {
+    name: "car_shape"
+    src: "."
+    deps: [Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+}

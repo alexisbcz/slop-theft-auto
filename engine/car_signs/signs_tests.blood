@@ -1,0 +1,145 @@
+namespace car_signs
+
+test "numbers are always valid" {
+    for seed in 0..3000u32 {
+        let n = siv_number_from(seed)
+        assert is_siv_number(n)
+        assert n.byte(0) >= 74
+    }
+}
+
+test "numbers follow the order of the register" {
+    assert ALL_NUMBERS == 277977744
+    assert siv_number(0) == "AA-001-AA"
+    assert siv_number(998) == "AA-999-AA"
+    assert siv_number(999) == "AA-001-AB"
+    assert siv_number(ALL_NUMBERS - 1) == "ZZ-999-ZZ"
+    // The pairs that are never given out are jumped over.
+    assert siv_number(999 * 528 * 384 - 1) == "SR-999-ZZ"
+    assert siv_number(999 * 528 * 384) == "ST-001-AA"
+    for i in 0..20000u64 { assert is_siv_number(siv_number(i * 13897)) }
+}
+
+test "forbidden numbers are refused" {
+    for bad in ["AI-123-AB", "OA-123-AB", "AB-123-UA", "SS-123-AB", "AB-123-SS", "WW-123-AB", "AB-000-CD", "AB123CD", "ab-123-cd", "AB-12A-CD"] {
+        assert !is_siv_number(bad)
+    }
+    assert is_siv_number("AB-123-WW")
+}
+
+test "every character fills its box and closed ones have their holes" {
+    let t = plan(.Long).letters
+    for ch in CHARACTERS.chars() {
+        let c: u32 = ch
+        let i = ink(c, t)
+        let (low, high) = (i.outline[0], i.outline[0])
+        for p in i.outline {
+            low = low.min(p)
+            high = high.max(p)
+        }
+        assert low.y.abs() < 0.3 && (high.y - 75.0).abs() < 0.3
+        assert low.x.abs() < 1.2 && (high.x - i.width).abs() < 1.2
+        let holes: u64 = match c { 56 | 66 => 2, 48 | 52 | 54 | 57 | 65 | 68 | 80 | 81 | 82 => 1, _ => 0 }
+        assert i.holes.len() == holes
+    }
+}
+
+test "characters stay clear of each other and of the bands" {
+    for f in [Format.Long, .Square, .Motorcycle] {
+        let p = plan(f)
+        let (at, dashes) = places(f)
+        let wide = p.letters.width * 43.0 / 39.0
+        assert at.len() == 7 && dashes.len() == 2
+        for a in 0..7u64 {
+            for b in 0..a { if at[a].y == at[b].y { assert (at[a].x - at[b].x).abs() > wide + 0.4 } }
+            for d in dashes { if at[a].y == d.y { assert (at[a].x - d.x).abs() > (wide + p.dash.x) * 0.5 } }
+            if at[a].y > p.size.y - p.band.y { assert at[a].x - wide * 0.5 > p.band.x && at[a].x + wide * 0.5 < p.size.x - p.band.x }
+        }
+    }
+}
+
+// ---- Lights ----
+
+priv fn run(mut l: CarLights, c: Controls, ticks: u32) { for _ in 0..ticks { l.tick(c) } }
+
+test "the indicator flashes 90 times a minute and starts at once" {
+    let l = CarLights.new(.Led, .Led)
+    l.tick(Controls { push: .Left })
+    assert l.power(.Left) > 0.5
+    let flashes: u32 = 1
+    let was = true
+    for _ in 1..3600u64 {
+        l.tick(Controls {})
+        let lit = l.power(.Left) > 0.5
+        if lit && !was { flashes += 1 }
+        was = lit
+        assert l.power(.Right) == 0.0
+    }
+    assert flashes == 90
+}
+
+test "the indicator goes off after the turn, not before" {
+    for (way, side) in [(Way.Left, 1.0f32), (Way.Right, -1.0f32)] {
+        let l = CarLights.new(.Led, .Led)
+        l.tick(Controls { push: way })
+        // A small correction does not count as a turn.
+        run(mut l, Controls { steering: 0.4 * side }, 30)
+        run(mut l, Controls {}, 30)
+        assert l.indicator == way
+        run(mut l, Controls { steering: -2.0 * side }, 30)
+        assert l.indicator == way
+        run(mut l, Controls { steering: 3.0 * side }, 30)
+        assert l.indicator == way
+        run(mut l, Controls { steering: 0.5 * side }, 1)
+        assert l.indicator == .None
+    }
+}
+
+test "hazard lights win over an indicator, together and without ignition" {
+    let l = CarLights.new(.Led, .Led)
+    l.tick(Controls { push: .Left })
+    for _ in 0..200u64 {
+        l.tick(Controls { hazards: true, ignition: false })
+        assert l.power(.Left) == l.power(.Right) || (l.power(.Left) - l.power(.Right)).abs() < 0.3
+    }
+    assert l.indicator == .Left
+    run(mut l, Controls { ignition: false }, 60)
+    assert l.power(.Left) == 0.0 && l.power(.Right) == 0.0
+}
+
+test "headlights bring side and plate lights, and the rear fog light obeys the rules" {
+    let l = CarLights.new(.Led, .Led)
+    run(mut l, Controls { headlights: .Side, rear_fog: true }, 60)
+    assert l.power(.RearFog) == 0.0 && l.power(.Side) == 1.0 && l.power(.Dipped) == 0.0
+    run(mut l, Controls { headlights: .Dipped }, 5)
+    run(mut l, Controls { headlights: .Dipped, rear_fog: true }, 60)
+    assert l.power(.RearFog) == 1.0 && l.power(.Side) == 1.0 && l.power(.Plate) == 1.0 && l.power(.Dipped) == 1.0
+    run(mut l, Controls { headlights: .Side, rear_fog: true }, 60)
+    assert l.power(.RearFog) == 1.0
+    run(mut l, Controls { rear_fog: true }, 60)
+    run(mut l, Controls { headlights: .Dipped, rear_fog: true }, 60)
+    assert l.power(.RearFog) == 0.0
+}
+
+test "brakes need no ignition, reversing does" {
+    let l = CarLights.new(.Led, .Led)
+    run(mut l, Controls { ignition: false, brake: true, reverse: true, headlights: .Main }, 60)
+    assert l.power(.Brake) == 1.0 && l.power(.Reverse) == 0.0 && l.power(.Main) == 0.0
+}
+
+test "a filament is slower than an LED" {
+    let (old, new) = (CarLights.new(.Filament, .Filament), CarLights.new(.Led, .Led))
+    old.tick(Controls { brake: true })
+    new.tick(Controls { brake: true })
+    assert old.power(.Brake) < 0.3 && new.power(.Brake) > 0.7
+}
+
+test "the dipped beam is dark above its edge, and the edge climbs to the right" {
+    // Car space has x to the left, so the kerb is at -x. On a screen 10 m ahead the level edge is 10 cm down.
+    assert dipped_beam(building.v3(1.0, -0.2, 10.0)) > 0.4
+    assert dipped_beam(building.v3(1.0, 0.1, 10.0)) < 0.02
+    assert dipped_beam(building.v3(-3.0, 0.5, 10.0)) > 0.15
+    assert dipped_beam(building.v3(3.0, 0.5, 10.0)) < 0.02
+    assert dipped_beam(building.v3(0.0, 0.0, -10.0)) == 0.0
+    assert main_beam(building.v3(0.0, 0.3, 10.0)) > 1.0
+}

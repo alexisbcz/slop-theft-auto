@@ -1,0 +1,7 @@
+/// `car_signs`: what a French car shows to others: its number plates and its lights. Every size is in metres.
+Package {
+    name: "car_signs"
+    src: "."
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+}

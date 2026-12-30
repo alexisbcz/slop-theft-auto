@@ -1,0 +1,287 @@
+namespace car_signs
+
+// Letters and digits for plates, drawn by us from the proportions in the decree of 9 February 2009: plain strokes of one
+// width, closed shapes closed, no thin parts and no feet. Units are millimetres, the foot of a character is y = 0.
+
+/// A character as an outline that turns to the left, and the holes in it.
+pub struct Ink {
+    pub width: f32
+    pub outline: Vec<math.Vec2>
+    pub holes: Vec<Vec<math.Vec2>>
+}
+
+/// The size of a set of characters.
+@derive(Copy)
+pub struct Type {
+    pub height: f32
+    pub width: f32
+    pub stroke: f32
+}
+
+/// One movement of the pen: straight with square ends, or round a centre.
+@derive(Copy)
+priv enum Stroke {
+    Bar { a: math.Vec2, b: math.Vec2 }
+    /// Covers `half` radians on both sides of the direction `middle`.
+    Bend { center: math.Vec2, radius: f32, middle: f32, half: f32 }
+}
+
+/// M and W are wider than the rest, 1 is narrower, in the proportions of the decree: 43 and 25 to 39.
+priv fn width_of(c: u32, t: Type) -> f32 {
+    match c {
+        49 => t.width * 25.0 / 39.0
+        77 | 87 => t.width * 43.0 / 39.0
+        _ => t.width
+    }
+}
+
+priv fn strokes(c: u32, t: Type) -> Vec<Stroke> {
+    let (h, w, s) = (t.height, width_of(c, t), t.stroke)
+    // Middle lines of the outer strokes, and of the round ends.
+    let (left, right, low, top) = (s * 0.5, w - s * 0.5, s * 0.5, h - s * 0.5)
+    let (x, round) = (w * 0.5, (w - s) * 0.5)
+    let (up, down) = (top - round, low + round)
+    // The same for the two bowls that meet half way up in 3, 8, B and S.
+    let (over, under) = (h * 0.5 + round, h * 0.5 - round)
+    // Half of a leaning stroke, measured level.
+    let lean = s * 0.5 * std.f32.sqrt(1.0 + (w - s) * (w - s) / ((h - 2.0 * s) * (h - 2.0 * s)))
+    let post = bar(left, 0.0, left, h)
+    let far_post = bar(right, 0.0, right, h)
+    let roof = bar(0.0, top, w, top)
+    let floor = bar(0.0, low, w, low)
+    // How far a round stroke comes back at its open end.
+    let hook = h * 0.07
+    match c {
+        48 => [bend(w, s, up, 0.0, 180.0), bend(w, s, down, 180.0, 360.0), bar(left, down, left, up), bar(right, down, right, up)]
+        49 => [far_post, bar(s * 0.35, h * 0.75, right, h * 0.965)]
+        50 => {
+            // The slope leaves the bend without a corner.
+            let foot = building.v2(lean, s)
+            let to = foot.sub(building.v2(x, up))
+            let far = to.length()
+            let at = std.f32.atan2(to.y, to.x) + std.f32.acos(round / far)
+            let (sin, cos) = std.f32.sin_cos(at)
+            [bend(w, s, up, at * 57.29578, 180.0), bar(left, up, left, up - hook * 0.6), slope(building.v2(x + round * cos, up + round * sin), foot, 0.0, s), floor]
+        }
+        51 => [bend(w, s, up, 0.0, 180.0), bend(w, s, over, -90.0, 0.0), bend(w, s, under, 0.0, 90.0), bend(w, s, down, -180.0, 0.0), bar(right, over, right, up), bar(right, down, right, under), bar(left, up, left, up - hook * 0.4), bar(left, down, left, down + hook * 0.4), bar(x - s * 0.3, h * 0.5, x, h * 0.5)]
+        52 => {
+            let stem = w * 0.72
+            [bar(stem, 0.0, stem, h), bar(0.0, h * 0.19, w, h * 0.19), slope(building.v2(lean, h * 0.21), building.v2(stem - s * 0.1, h), s * 0.5, s)]
+        }
+        53 => {
+            let bowl = down + h * 0.065
+            [roof, bar(left, bowl + round - s * 0.5, left, h), bar(left, bowl + round, x, bowl + round), bend(w, s, bowl, 0.0, 90.0), bar(right, down, right, bowl), bend(w, s, down, 180.0, 360.0), bar(left, down, left, down + hook * 0.6)]
+        }
+        54 => six(w, h, s, false)
+        55 => [roof, bar(left, h * 0.70, left, h), slope(building.v2(w - lean, h - s), building.v2(w * 0.29, 0.0), s * 0.6, s)]
+        56 => [bend(w, s, up, 0.0, 180.0), bend(w, s, over, 180.0, 360.0), bend(w, s, under, 0.0, 180.0), bend(w, s, down, 180.0, 360.0), bar(left, over, left, up), bar(right, over, right, up), bar(left, down, left, under), bar(right, down, right, under)]
+        57 => six(w, h, s, true)
+        65 => [slope(building.v2(lean, 0.0), building.v2(x - s * 0.1, h), s, s), slope(building.v2(w - lean, 0.0), building.v2(x + s * 0.1, h), s, s), bar(w * 0.2, h * 0.21, w * 0.8, h * 0.21)]
+        66 => [post, bend(w, s, up, 0.0, 90.0), bend(w, s, over, -90.0, 0.0), bend(w, s, under, 0.0, 90.0), bend(w, s, down, -90.0, 0.0), bar(right, over, right, up), bar(right, down, right, under), bar(left, top, x, top), bar(left, h * 0.5, x, h * 0.5), bar(left, low, x, low)]
+        67 => [bend(w, s, up, 0.0, 180.0), bend(w, s, down, 180.0, 360.0), bar(left, down, left, up), bar(right, up, right, up - hook), bar(right, down, right, down + hook)]
+        68 => [post, bend(w, s, up, 0.0, 90.0), bend(w, s, down, -90.0, 0.0), bar(right, down, right, up), bar(left, top, x, top), bar(left, low, x, low)]
+        69 => [post, roof, floor, bar(0.0, h * 0.51, w * 0.84, h * 0.51)]
+        70 => [post, roof, bar(0.0, h * 0.495, w * 0.80, h * 0.495)]
+        71 => [bend(w, s, up, 0.0, 180.0), bend(w, s, down, 180.0, 360.0), bar(left, down, left, up), bar(right, up, right, up - hook), bar(right, down, right, h * 0.43 + s * 0.5), bar(x, h * 0.43, w, h * 0.43)]
+        72 => [post, far_post, bar(left, h * 0.5, right, h * 0.5)]
+        74 => [bend(w, s, down, 180.0, 360.0), bar(right, down, right, h), bar(left, down, left, down + hook)]
+        75 => {
+            // The leg grows out of the arm a third of the way up.
+            let (from, to) = (building.v2(left, h * 0.28), building.v2(w - lean, h))
+            let fork = from.lerp(to, 0.38)
+            [post, slope(from, to, 0.0, s), dot(fork.x, fork.y), slope(fork, building.v2(w - lean, 0.0), 0.0, s)]
+        }
+        76 => [post, floor]
+        77 => [post, far_post, slope(building.v2(s * 0.75, h), building.v2(x, h * 0.47), s, 0.0), slope(building.v2(w - s * 0.75, h), building.v2(x, h * 0.47), s, 0.0), dot(x, h * 0.47)]
+        78 => [post, far_post, slope(building.v2(s * 0.62, h), building.v2(w - s * 0.62, 0.0), s, s)]
+        80 => [post, bend(w, s, up, -90.0, 90.0), bar(left, top, x, top), bar(left, up - round, x, up - round)]
+        81 => [bend(w, s, up, 0.0, 180.0), bend(w, s, down, 180.0, 360.0), bar(left, down, left, up), bar(right, down, right, up), slope(building.v2(w * 0.56, h * 0.27), building.v2(w - s * 0.55, 0.0), 0.0, s)]
+        82 => [post, bend(w, s, up, -90.0, 90.0), bar(left, top, x, top), bar(left, up - round, x, up - round), slope(building.v2(w * 0.5, up - round), building.v2(w - lean, 0.0), 0.0, s)]
+        83 => [bend(w, s, up, 0.0, 180.0), bend(w, s, over, 180.0, 270.0), bend(w, s, under, 0.0, 90.0), bend(w, s, down, -180.0, 0.0), bar(left, over, left, up), bar(right, down, right, under), bar(right, up, right, up - hook * 0.6), bar(left, down, left, down + hook * 0.6)]
+        84 => [roof, bar(x, 0.0, x, h)]
+        86 => [slope(building.v2(lean, h), building.v2(x - s * 0.1, 0.0), s, s), slope(building.v2(w - lean, h), building.v2(x + s * 0.1, 0.0), s, s)]
+        87 => {
+            let foot = w * 0.235
+            [slope(building.v2(s * 0.52, h), building.v2(foot, 0.0), s, s), slope(building.v2(w - s * 0.52, h), building.v2(w - foot, 0.0), s, s), slope(building.v2(foot, 0.0), building.v2(x, h * 0.62), s, 0.0), slope(building.v2(w - foot, 0.0), building.v2(x, h * 0.62), s, 0.0), dot(x, h * 0.62)]
+        }
+        88 => [slope(building.v2(lean, 0.0), building.v2(w - lean, h), s, s), slope(building.v2(lean, h), building.v2(w - lean, 0.0), s, s)]
+        89 => [slope(building.v2(lean, h), building.v2(x, h * 0.44), s, 0.0), slope(building.v2(w - lean, h), building.v2(x, h * 0.44), s, 0.0), dot(x, h * 0.44), bar(x, 0.0, x, h * 0.44)]
+        90 => [roof, floor, slope(building.v2(lean, s), building.v2(w - lean, h - s), s, s)]
+        _ => []
+    }
+}
+
+/// A 6, or a 9 which is the same turned round.
+priv fn six(w: f32, h: f32, s: f32, turned: bool) -> Vec<Stroke> {
+    let round = (w - s) * 0.5
+    let (left, right) = (s * 0.5, w - s * 0.5)
+    let (low, bowl, end) = (s * 0.5 + round, s * 0.5 + round + h * 0.05, h - s * 0.5 - round)
+    let pen: Vec<Stroke> = [bend(w, s, low, 180.0, 360.0), bend(w, s, bowl, 0.0, 180.0), bend(w, s, end, 0.0, 180.0), bar(right, low, right, bowl), bar(left, low, left, end), bar(right, end, right, end - h * 0.05)]
+    if !turned { return pen }
+    let middle = building.v2(w, h)
+    [match k {
+        .Bar { a, b } => Stroke.Bar { a: middle.sub(a), b: middle.sub(b) }
+        .Bend { center, radius, middle: way, half } => Stroke.Bend { center: middle.sub(center), radius, middle: way + 3.1415927, half }
+    } for k in pen]
+}
+
+priv fn bar(x0: f32, y0: f32, x1: f32, y1: f32) -> Stroke { Stroke.Bar { a: building.v2(x0, y0), b: building.v2(x1, y1) } }
+
+/// A round joint where two leaning strokes meet.
+priv fn dot(x: f32, y: f32) -> Stroke { Stroke.Bend { center: building.v2(x, y), radius: 0.0, middle: 0.0, half: 4.0 } }
+
+/// The round end of a character `w` wide, `y` above its foot. Angles in degrees, 0 to the right, 90 up.
+priv fn bend(w: f32, s: f32, y: f32, from: f32, to: f32) -> Stroke {
+    let degree: f32 = 0.017453292
+    Stroke.Bend { center: building.v2(w * 0.5, y), radius: (w - s) * 0.5, middle: (from + to) * 0.5 * degree, half: (to - from) * 0.5 * degree }
+}
+
+/// A leaning stroke that runs on past its ends. What leaves the character's box is cut off, which makes level ends.
+priv fn slope(a: math.Vec2, b: math.Vec2, before: f32, after: f32) -> Stroke {
+    let d = b.sub(a).normalize_or_zero()
+    Stroke.Bar { a: a.sub(d.scale(before)), b: b.add(d.scale(after)) }
+}
+
+/// Distance to the edge of a stroke, negative inside.
+priv fn Stroke.distance(k: Stroke, p: math.Vec2, stroke: f32) -> f32 {
+    match k {
+        .Bar { a, b } => {
+            let d = b.sub(a)
+            let long = d.length()
+            let along = d.scale(1.0 / std.f32.max(long, 1e-6))
+            let q = p.sub(a.lerp(b, 0.5))
+            box_distance(q.dot(along).abs() - long * 0.5, (q.x * along.y - q.y * along.x).abs() - stroke * 0.5)
+        }
+        .Bend { center, radius, middle, half } => {
+            let q = p.sub(center)
+            let (s, c) = std.f32.sin_cos(middle)
+            let (ahead, aside) = (q.x * c + q.y * s, (q.y * c - q.x * s).abs())
+            let ring = (q.length() - radius).abs() - stroke * 0.5
+            if half > 3.14 { return ring }
+            let (hs, hc) = std.f32.sin_cos(half)
+            box_distance(aside * hc - ahead * hs, ring)
+        }
+    }
+}
+
+priv fn box_distance(x: f32, y: f32) -> f32 {
+    let (ox, oy) = (std.f32.max(x, 0.0), std.f32.max(y, 0.0))
+    std.f32.sqrt(ox * ox + oy * oy) + std.f32.min(std.f32.max(x, y), 0.0)
+}
+
+/// Draws one character. An unknown one is empty.
+pub fn ink(c: u32, t: Type) -> Ink {
+    let pen = strokes(c, t)
+    let width = width_of(c, t)
+    let out = Ink { width, outline: [], holes: [] }
+    if pen.is_empty() { return out }
+    let step = t.height / 90.0
+    let rings = traced(building.v2(width, t.height), step) { p =>
+        let d: f32 = 1e9
+        for k in pen { d = std.f32.min(d, k.distance(p, t.stroke)) }
+        std.f32.max(d, box_distance((p.x - width * 0.5).abs() - width * 0.5, (p.y - t.height * 0.5).abs() - t.height * 0.5))
+    }
+    for r in move rings {
+        let area = building.signed_area(r)
+        // Crumbs where strokes meet are not part of the letter.
+        if area.abs() < step * step * 4.0 { continue }
+        if area < 0.0 { out.holes.push(r) } else if out.outline.is_empty() || area > building.signed_area(out.outline) { out.outline = r }
+    }
+    out
+}
+
+/// Follows the line where `field` is 0, with the negative side on the left. Straight parts keep only their ends.
+priv fn traced(size: math.Vec2, step: f32, field: math.Vec2 -> f32) -> Vec<Vec<math.Vec2>> {
+    let (nx, ny) = ((size.x / step).to_u64() + 5, (size.y / step).to_u64() + 5)
+    // Off the round numbers, so that no edge of a letter runs exactly through the points of the grid.
+    let values: Vec<f32> = []
+    for j in 0..ny { for i in 0..nx { values.push(field(spot(step, i, j))) } }
+    // Two edges belong to every point: the one to its right and the one above it.
+    let none = nx * ny * 2
+    let next: Vec<u64> = Vec.filled(none, none)
+    let spots: Vec<math.Vec2> = Vec.filled(none, math.Vec2.ZERO)
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let a = j * nx + i
+            let points = [a, a + 1, a + nx + 1, a + nx]
+            let places = [spot(step, i, j), spot(step, i + 1, j), spot(step, i + 1, j + 1), spot(step, i, j + 1)]
+            let edges = [a * 2, (a + 1) * 2 + 1, (a + nx) * 2, a * 2 + 1]
+            for k in 0..4u64 {
+                let (v, u) = (values[points[k]], values[points[(k + 1) % 4]])
+                if !(v < 0.0 && u >= 0.0) { continue }
+                spots[edges[k]] = places[k].lerp(places[(k + 1) % 4], v / (v - u))
+                // The line leaves through the next edge on which it comes back in.
+                for n in 1..4u64 {
+                    let m = (k + n) % 4
+                    if values[points[m]] >= 0.0 && values[points[(m + 1) % 4]] < 0.0 {
+                        next[edges[k]] = edges[m]
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<Vec<math.Vec2>> = []
+    for start in 0..none {
+        let ring: Vec<math.Vec2> = []
+        let e = start
+        while next[e] != none {
+            ring.push(spots[e])
+            let to = next[e]
+            next[e] = none
+            e = to
+        }
+        if ring.len() > 2 { out.push(straightened(ring, step * 0.06)) }
+    }
+    out
+}
+
+/// Drops points that lie within `slack` of the line between their neighbours.
+priv fn straightened(ring: [math.Vec2], slack: f32) -> Vec<math.Vec2> {
+    let n = ring.len()
+    // Start at the sharpest corner, which is certain to stay.
+    let start: u64 = 0
+    let sharpest: f32 = 2.0
+    for i in 0..n {
+        let turn = ring[i].sub(ring[(i + n - 1) % n]).normalize_or_zero().dot(ring[(i + 1) % n].sub(ring[i]).normalize_or_zero())
+        if turn < sharpest {
+            sharpest = turn
+            start = i
+        }
+    }
+    let out: Vec<math.Vec2> = [ring[start]]
+    let from: u64 = 0
+    while from < n {
+        let to = from + 1
+        while to < n && fits(ring, start, from, to + 1, slack) { to += 1 }
+        if to < n { out.push(ring[(start + to) % n]) }
+        from = to
+    }
+    out
+}
+
+priv fn spot(step: f32, i: u64, j: u64) -> math.Vec2 { building.v2((i.to_f32() - 1.53) * step, (j.to_f32() - 1.53) * step) }
+
+priv fn fits(ring: [math.Vec2], start: u64, from: u64, to: u64, slack: f32) -> bool {
+    let n = ring.len()
+    let a = ring[(start + from) % n]
+    let along = ring[(start + to) % n].sub(a).normalize_or_zero()
+    for i in from + 1..to {
+        let q = ring[(start + i) % n].sub(a)
+        if (q.x * along.y - q.y * along.x).abs() > slack { return false }
+    }
+    true
+}
+
+/// The same outline grown by `by` on the side away from the ink.
+pub fn grown(ring: [math.Vec2], by: f32) -> Vec<math.Vec2> {
+    let n = ring.len()
+    let out: Vec<math.Vec2> = []
+    for i in 0..n {
+        let a = ring[i].sub(ring[(i + n - 1) % n]).normalize_or_zero()
+        let b = ring[(i + 1) % n].sub(ring[i]).normalize_or_zero()
+        let (na, nb) = (building.v2(a.y, -a.x), building.v2(b.y, -b.x))
+        out.push(ring[i].add(na.add(nb).scale(by / std.f32.max(0.6, 1.0 + na.dot(nb)))))
+    }
+    out
+}

@@ -1,0 +1,61 @@
+namespace vehicles
+
+/// Where a line meets something.
+@derive(Copy)
+pub struct Hit {
+    pub far: f32
+    /// Out of the surface.
+    pub way: math.Vec3
+    /// The thing it met, plus one, or 0 for the floor.
+    pub on: u64
+}
+
+/// The boxes near a place that can carry a wheel or hide a camera. Light things and those of `group` are left out.
+pub fn solid(w: physics.World, at: math.Vec3, reach: f32, group: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..w.things.len() {
+        let t = w.things[i]
+        if t.gone || t.is_ball() || t.hangs || (t.mass > 0.0 && t.mass < physics.FIRM) || (group != 0 && t.group == group) { continue }
+        // The nearest place on it, since a wall may be far longer than it is near.
+        if t.nearest(at).distance_sq(at) < reach * reach { out.push(i) }
+    }
+    out
+}
+
+/// The first of these boxes, or the floor at height zero, that a line meets. A box it starts in does not count.
+pub fn cast(w: physics.World, among: Vec<u64>, from: math.Vec3, way: math.Vec3, reach: f32) -> Option<Hit> {
+    let best = Hit { far: reach, way: math.Vec3.Y, on: 0 }
+    let found = false
+    if way.y < -0.0001 && from.y >= 0.0 && from.y <= -way.y * reach {
+        best.far = -from.y / way.y
+        found = true
+    }
+    for i in among {
+        let t = w.things[i]
+        let back = t.turn.conjugate()
+        let o = back.mul_vec3(from.sub(t.at))
+        let d = back.mul_vec3(way)
+        let near: f32 = 0.0
+        let far = best.far
+        let side = math.Vec3.ZERO
+        for (p, q, h, axis) in [(o.x, d.x, t.half.x, math.Vec3.X), (o.y, d.y, t.half.y, math.Vec3.Y), (o.z, d.z, t.half.z, math.Vec3.Z)] {
+            if q.abs() < 0.000001 {
+                if p.abs() > h { far = -1.0 }
+                continue
+            }
+            let toward: f32 = if q > 0.0 { -1.0 } else { 1.0 }
+            let enter = (toward * h - p) / q
+            let leave = (-toward * h - p) / q
+            if enter > near {
+                near = enter
+                side = axis.scale(toward)
+            }
+            far = std.num.min(far, leave)
+        }
+        if near > 0.0 && near <= far {
+            best = Hit { far: near, way: t.turn.mul_vec3(side), on: i + 1 }
+            found = true
+        }
+    }
+    if found { .Some(best) } else { .None }
+}

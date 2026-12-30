@@ -1,0 +1,187 @@
+namespace car_signs
+
+// The lights of a car as switches, rules and bulbs. Nothing here knows about a 3D model. Rules follow UN Regulation 48,
+// the numbers in brackets are its paragraphs.
+
+/// Everything that can be lit by itself.
+@derive(Copy, Eq)
+pub enum Bulb { Side, Dipped, Main, Left, Right, Brake, Reverse, RearFog, Plate, Cabin }
+
+const BULBS: [Bulb; 10] = [.Side, .Dipped, .Main, .Left, .Right, .Brake, .Reverse, .RearFog, .Plate, .Cabin]
+
+@derive(Copy, Eq)
+pub enum Headlights { Off, Side, Dipped, Main }
+
+@derive(Copy, Eq)
+pub enum Way { None, Left, Right }
+
+@derive(Copy, Eq)
+pub enum Source { Filament, Led }
+
+/// What the driver and the car do during one tick.
+@derive(Copy)
+pub struct Controls {
+    pub ignition: bool = true
+    pub headlights: Headlights = .Off
+    /// The stalk pulled for a moment: main beam as a greeting or a warning.
+    pub flash: bool = false
+    /// The indicator stalk is pushed in this tick. Pushing it the same way again switches it off.
+    pub push: Way = .None
+    pub hazards: bool = false
+    pub rear_fog: bool = false
+    pub brake: bool = false
+    pub reverse: bool = false
+    pub door_open: bool = false
+    /// The cabin light switched on by hand.
+    pub cabin: bool = false
+    /// Angle of the steering wheel in radians, to the left positive.
+    pub steering: f32 = 0.0
+}
+
+/// Ticks from one flash to the next: 90 a minute, the middle of the legal 90 +/- 30 (6.5.9).
+pub const FLASH: u32 = 40
+const FLASH_ON: u32 = 20
+/// The wheel must have turned this far before coming back cancels the indicator, and this much of it must be undone.
+const ARMED: f32 = 1.0
+const UNDONE: f32 = 0.6
+/// The cabin stays lit this long after the last door closes.
+const CABIN_STAYS: u32 = 300
+
+pub struct CarLights {
+    pub indicator: Way
+    /// What the headlights and tail lights are made of, and the signal lamps.
+    pub beams: Source
+    pub signals: Source
+    /// Place in the flashing, from 0. It starts lit.
+    beat: u32
+    /// Farthest the wheel has turned towards the indicated side.
+    turned: f32
+    fog: bool
+    fog_switch: bool
+    cabin_left: u32
+    /// How bright each bulb is now, 0 to 1.
+    level: [f32; 10]
+}
+
+pub fn CarLights.new(beams: Source, signals: Source) -> CarLights {
+    CarLights { indicator: .None, beams, signals, beat: 0, turned: 0.0, fog: false, fog_switch: false, cabin_left: 0, level: [0.0; 10] }
+}
+
+/// One step of 1/60 s, the only clock there is.
+pub fn CarLights.tick(mut l: CarLights, c: Controls) {
+    l.indicate(c)
+    let flashing = c.hazards || (c.ignition && l.indicator != .None)
+    let lit = flashing && l.beat < FLASH_ON
+    l.beat = if flashing { (l.beat + 1) % FLASH } else { 0 }
+    // Headlights always bring the side, tail and plate lights with them (5.12).
+    let head = c.ignition && (c.headlights == .Dipped || c.headlights == .Main)
+    let side = head || c.headlights == .Side
+    // The rear fog light needs the headlights to come on, may stay on with the side lights, and once they are out it
+    // waits to be switched on again (6.11.7).
+    if c.rear_fog && !l.fog_switch && head { l.fog = true }
+    if !c.rear_fog || !side { l.fog = false }
+    l.fog_switch = c.rear_fog
+    l.cabin_left = if c.door_open { CABIN_STAYS } else if l.cabin_left > 0 { l.cabin_left - 1 } else { 0 }
+    for i in 0..BULBS.len() {
+        let on = match BULBS[i] {
+            .Side | .Plate => side
+            // The dipped beam goes on burning under the main beam (6.1.7.4).
+            .Dipped => head
+            .Main => c.ignition && (c.headlights == .Main || c.flash)
+            .Left => lit && (c.hazards || l.indicator == .Left)
+            .Right => lit && (c.hazards || l.indicator == .Right)
+            .Brake => c.brake
+            .Reverse => c.ignition && c.reverse
+            .RearFog => l.fog
+            .Cabin => c.cabin || l.cabin_left > 0
+        }
+        l.level[i] = faded(l.level[i], on, l.speed(BULBS[i], on))
+    }
+}
+
+/// The stalk, and the cam on the steering wheel that throws it back after a turn.
+priv fn CarLights.indicate(mut l: CarLights, c: Controls) {
+    if c.push != .None {
+        l.indicator = if l.indicator == c.push { .None } else { c.push }
+        l.turned = 0.0
+        if !c.hazards { l.beat = 0 }
+    }
+    let towards = match l.indicator {
+        .None => return
+        .Left => c.steering
+        .Right => -c.steering
+    }
+    l.turned = std.f32.max(l.turned, towards)
+    if l.turned > ARMED && towards < l.turned * (1.0 - UNDONE) { l.indicator = .None }
+}
+
+/// Share of the way to its goal that a lamp covers in one tick. A filament heats in about 60 ms and cools in about 100.
+priv fn CarLights.speed(l: CarLights, b: Bulb, on: bool) -> f32 {
+    if b == .Cabin { return if on { 0.12 } else { 0.05 } }
+    let source = if b == .Left || b == .Right || b == .Brake || b == .Reverse { l.signals } else { l.beams }
+    match source {
+        .Led => 0.75
+        .Filament => if on { 0.24 } else { 0.15 }
+    }
+}
+
+priv fn faded(level: f32, on: bool, speed: f32) -> f32 {
+    let goal: f32 = if on { 1.0 } else { 0.0 }
+    let next = level + (goal - level) * speed
+    if (goal - next).abs() < 0.004 { goal } else { next }
+}
+
+/// How bright a bulb is, 0 to 1.
+pub fn CarLights.power(l: CarLights, b: Bulb) -> f32 {
+    for i in 0..BULBS.len() { if BULBS[i] == b { return l.level[i] } }
+    0.0
+}
+
+/// Whether the arrow for one side is lit on the dashboard, for the picture and for the ticking sound.
+pub fn CarLights.tell_tale(l: CarLights, side: Way) -> bool {
+    match side {
+        .None => false
+        .Left => l.power(.Left) > 0.5
+        .Right => l.power(.Right) > 0.5
+    }
+}
+
+const AMBER: stage.Color = stage.Color { r: 1.0, g: 0.22, b: 0.0 }
+const RED: stage.Color = stage.Color { r: 1.0, g: 0.012, b: 0.004 }
+
+/// White light of a source: yellowish from a filament, and redder still while it is only warm.
+priv fn white(s: Source, level: f32) -> stage.Color {
+    match s {
+        .Led => stage.Color { r: 0.94, g: 0.98, b: 1.0 }
+        .Filament => stage.Color { r: 1.0, g: 0.52 + 0.26 * level, b: 0.16 + 0.34 * level }
+    }
+}
+
+priv fn times(c: stage.Color, k: f32) -> stage.Color { stage.Color { r: c.r * k, g: c.g * k, b: c.b * k } }
+
+/// Light sent out by the lens of a part, by its name in the car: headlight_l, tail_r, indicator_fl, reverse, plate_light,
+/// cabin_light. 1 is an ordinary signal lamp. Black when it is off or the name is none of these.
+pub fn CarLights.glow(l: CarLights, part: str) -> stage.Color {
+    let none = stage.Color { r: 0.0, g: 0.0, b: 0.0 }
+    match part {
+        "headlight_l" | "headlight_r" => {
+            let k = l.power(.Side) * 0.10 + l.power(.Dipped) * 1.6 + l.power(.Main) * 2.4
+            times(white(l.beams, std.f32.min(k, 1.0)), k)
+        }
+        "tail_l" | "tail_r" => times(RED, l.power(.Side) * 0.14 + l.power(.Brake) * 1.0 + l.power(.RearFog) * 0.8)
+        "indicator_fl" | "indicator_rl" => times(AMBER, l.power(.Left))
+        "indicator_fr" | "indicator_rr" => times(AMBER, l.power(.Right))
+        "reverse" => times(white(l.signals, l.power(.Reverse)), l.power(.Reverse))
+        "plate_light" => times(white(l.beams, l.power(.Plate)), l.power(.Plate) * 0.5)
+        "cabin_light" => times(white(.Filament, l.power(.Cabin)), l.power(.Cabin) * 0.6)
+        _ => none
+    }
+}
+
+/// Tint that makes the material `building.GLOW` send out `light`. The shader takes a tint of white to mean a warm bulb, so
+/// what is that bright is held just below it; on a picture both are plain white.
+pub fn glow_tint(light: stage.Color) -> stage.Color {
+    let tint = stage.Color { r: light.r / 3.0, g: light.g / 2.16, b: light.b / 1.14 }
+    let least = std.f32.min(tint.r, std.f32.min(tint.g, tint.b))
+    if least > 0.98 { times(tint, 0.98 / least) } else { tint }
+}

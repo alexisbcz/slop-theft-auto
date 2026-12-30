@@ -1,0 +1,84 @@
+namespace car_signs
+
+// Numbers of the French register since 2009 (SIV): two letters, three digits, two letters. They are handed out in one
+// order for the whole country: digits first, then the right letters, then the left ones.
+
+/// I, O and U look like 1, 0 and V and are never used.
+const LETTERS: str = "ABCDEFGHJKLMNPQRSTVWXYZ"
+const LETTER_COUNT: u64 = 23
+/// Pairs on the left: all but SS, and WW which marks provisional plates. On the right only SS is missing.
+const LEFT_PAIRS: u64 = 527
+const RIGHT_PAIRS: u64 = 528
+/// 001 to 999.
+const DIGITS: u64 = 999
+/// How many numbers the system can give out.
+pub const ALL_NUMBERS: u64 = LEFT_PAIRS * RIGHT_PAIRS * DIGITS
+/// Left pairs before JA. The register had not come this far at the end of 2026, so no car carries these numbers yet.
+const PAIRS_BEFORE_J: u64 = 8 * LETTER_COUNT
+
+/// The number that was, or will be, given out at `place`, counted from 0 for AA-001-AA.
+pub fn siv_number(place: u64) -> str {
+    let n = place % ALL_NUMBERS
+    let digits = n % DIGITS + 1
+    let right = n / DIGITS % RIGHT_PAIRS
+    let left = n / DIGITS / RIGHT_PAIRS
+    let (ss, ww) = (pair_place("S"), pair_place("W"))
+    if right >= ss { right += 1 }
+    if left >= ss { left += 1 }
+    if left >= ww { left += 1 }
+    "${pair(left)}-${three(digits)}-${pair(right)}"
+}
+
+/// A valid number that belongs to nobody yet: the first letter is J or later.
+pub fn siv_number_from(seed: u32) -> str {
+    let first = PAIRS_BEFORE_J * RIGHT_PAIRS * DIGITS
+    let luck = (mixed(seed, 1).to_u64() << 32) | mixed(seed, 2).to_u64()
+    siv_number(first + luck % (ALL_NUMBERS - first))
+}
+
+/// Whether `text` could be the definitive number of a car.
+pub fn is_siv_number(text: str) -> bool {
+    if text.len() != 9 || text.byte(2) != 45 || text.byte(6) != 45 { return false }
+    for i in [0u64, 1, 7, 8] { if !is_plate_letter(text.byte(i)) { return false } }
+    for i in 3..6u64 { if text.byte(i) < 48 || text.byte(i) > 57 { return false } }
+    let left: str = text[0..2].clone()
+    let right: str = text[7..9].clone()
+    let digits: str = text[3..6].clone()
+    left != "SS" && left != "WW" && right != "SS" && digits != "000"
+}
+
+/// A number of the old register (FNI, until 2009): digits, letters, department.
+pub fn old_number_from(seed: u32, department: str) -> str {
+    // Numbers below 11 were kept back, and so were some pairs of letters.
+    let digits = 11 + mixed(seed, 3).to_u64() % 989
+    let turn: u32 = 4
+    while true {
+        let letters = ""
+        for k in 0..3u32 { letters.push(letter(mixed(seed, turn + k).to_u64() % LETTER_COUNT)) }
+        let kept_back = letters.contains("SS") || letters.contains("WW") || letters.contains("TT")
+            || (letters.contains("M") && letters.contains("W"))
+        if !kept_back { return "$digits $letters $department" }
+        turn += 3
+    }
+    ""
+}
+
+priv fn is_plate_letter(byte: u8) -> bool { byte >= 65 && byte <= 90 && byte != 73 && byte != 79 && byte != 85 }
+
+priv fn letter(i: u64) -> str { LETTERS[i..i + 1].clone() }
+
+priv fn pair(i: u64) -> str { "${letter(i / LETTER_COUNT)}${letter(i % LETTER_COUNT)}" }
+
+/// Place of a letter written twice among all pairs.
+priv fn pair_place(twice: str) -> u64 { (LETTERS.find(twice) ?? 0) * (LETTER_COUNT + 1) }
+
+priv fn three(n: u64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }
+
+/// The same two numbers always give the same answer.
+@overflow(wrap)
+priv fn mixed(seed: u32, index: u32) -> u32 {
+    let h = seed * 0x9e37_79b1u32 + index * 0x85eb_ca77u32 + 0x27d4_eb2fu32
+    h = (h ^ (h >> 15)) * 0x2c1b_3c6du32
+    h = (h ^ (h >> 12)) * 0x297a_2d39u32
+    h ^ (h >> 15)
+}
