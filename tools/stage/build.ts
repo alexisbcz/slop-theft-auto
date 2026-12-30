@@ -3,6 +3,7 @@ import { dirname, join } from "node:path/posix";
 import { buildMaterials } from "../assets/materials.ts";
 import { buildLight } from "./light.ts";
 import * as paths from "./paths.ts";
+import { show } from "./progress.ts";
 import { modified, Problem, run } from "./shell.ts";
 
 export interface Graph {
@@ -84,17 +85,21 @@ async function buildDemoFor(name: string, output: string, target: string[]) {
 }
 
 export function buildMac(name: string) {
-  return buildDemoFor(name, paths.libraryFile(name), []);
+  return show(`Building ${name} for Mac`, () => buildDemoFor(name, paths.libraryFile(name), []));
 }
 
 export function buildWeb(name: string) {
-  return buildDemoFor(name, paths.wasmFile(name), ["--target", "wasm32-unknown-unknown"]);
+  return show(`Building ${name} for the web`, () => buildDemoFor(name, paths.wasmFile(name), ["--target", "wasm32-unknown-unknown"]));
 }
 
 export type Target = "mac" | "web";
 
 export async function build(names: string[], targets: Target[]) {
-  await Promise.all([buildShaders(), buildMaterials(), targets.includes("mac") ? buildHost() : undefined]);
+  await Promise.all([
+    show("Preparing textures", buildMaterials),
+    show("Preparing shaders", buildShaders),
+    targets.includes("mac") ? show("Building the Mac window", buildHost) : undefined,
+  ]);
   for (const name of names) {
     if (targets.includes("mac")) await buildMac(name);
     if (targets.includes("web")) await buildWeb(name);

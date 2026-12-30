@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path/posix";
 import { Demo } from "../../engine/host_web/demo.js";
 import * as paths from "./paths.ts";
+import { show } from "./progress.ts";
 import { modified, Problem, run } from "./shell.ts";
 
 const ROWS = 64;
@@ -65,11 +66,29 @@ async function buildTool() {
   await Deno.rename(draft, paths.lightTool);
 }
 
+/** Runs the light tool, which prints "progress 40" as it goes. */
+async function work(name: string, args: string[], tell: (done: number) => void) {
+  const tool = new Deno.Command(paths.lightTool, { args, stdin: "null", stdout: "null", stderr: "piped" }).spawn();
+  let said = "";
+  let rest = "";
+  for await (const text of tool.stderr.pipeThrough(new TextDecoderStream())) {
+    const lines = (rest + text).split("\n");
+    rest = lines.pop()!;
+    for (const line of lines) {
+      const progress = line.match(/^progress (\d+)$/);
+      if (progress) tell(Number(progress[1]) / 100);
+      else said += `${line}\n`;
+    }
+  }
+  said += rest;
+  if (!(await tool.status).success) throw new Problem(`the light of ${name} failed:\n${said.trim()}`);
+}
+
 export async function buildLight(name: string, from: "mac" | "web") {
   const place = await describe(name, from);
   const file = paths.lightFile(name);
   if (!place.length) return;
-  await buildTool();
+  await show("Building the light tool", buildTool);
   const colors = await paints();
   const tool = createHash("sha256");
   for (const f of [...Deno.readDirSync(join(paths.root, "tools/light"))].map((f) => f.name).sort()) {
@@ -85,10 +104,7 @@ export async function buildLight(name: string, from: "mac" | "web") {
   whole.set(place, colors.length);
   await Deno.writeFile(input, whole);
   try {
-    const { success, stderr } = await new Deno.Command(paths.lightTool, { args: [input, file], stderr: "piped" }).output();
-    const said = new TextDecoder().decode(stderr).trim();
-    if (!success) throw new Problem(`the light of ${name} failed:\n${said}`);
-    console.error(`${name}: ${said}`);
+    await show(`Working out the light of ${name}`, (tell) => work(name, [input, file], tell));
   } finally {
     await Deno.remove(input);
   }

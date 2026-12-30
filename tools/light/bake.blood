@@ -142,30 +142,46 @@ priv fn World.follow(w: World, start: math.Vec3, toward: math.Vec3, first: Optio
     (from, d, math.Vec3.ZERO, .None)
 }
 
-pub fn World.bake(w: World) -> Bake needs { std.tasks.Tasks } {
+/// Tells `./stage` how far the work is, in hundredths. It reads these lines and shows them as a bar.
+pub fn report(percent: u64) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("progress ${percent}") }
+
+/// Probes worked on between two reports.
+const BATCH: u64 = 512
+/// How much of the time has passed after each step, in hundredths, as measured on one room.
+const LOOKED: u64 = 66
+const GATHERED: u64 = 78
+const BOUNCED: u64 = 97
+
+pub fn World.bake(w: World) -> Bake needs { std.tasks.Tasks, std.sys.Stdio } {
     let parts = w.parts()
     let rays: Vec<math.Vec3> = [direction(i, EVEN_RAYS) for i in 0..EVEN_RAYS]
     let squares = sphere_squares()
     let (sight, first, wish) = w.look_everywhere(rays, squares, parts)
     let none = Bounce { d: math.Vec3.ZERO, normal: math.Vec3.ZERO, color: math.Vec3.ZERO, share: 0.0, from: Corners { probe: [0; 8], share: [0.0; 8], known: false } }
     let bounces: Vec<Bounce> = Vec.filled(w.probes * LATER_RAYS, none)
-    std.tasks.par_for_chunks_mut(mut bounces, LATER_RAYS) { p, mut out =>
-        let at = w.probe(p).0
-        if sight[p * SIGHT_ROW] > 0.0 {
-            // Bright squares, such as a far window with a sunny street behind it, get most of the rays.
-            let later = shared_out(wish[p * squares.len()..(p + 1) * squares.len()], squares)
-            for i in 0..later.len() {
-                let way = later[i].truncate()
-                let (from, d, tint, seen) = w.look(at, way)
-                if seen is .Some(h) && !h.behind {
-                    let place = from.add(d.scale(h.far))
-                    out[i] = Bounce { d: way, normal: h.normal, color: h.color.mul(tint), share: later[i].w, from: w.corners(place, h.normal, sight) }
+    for batch in 0..(w.probes + BATCH - 1) / BATCH {
+        let start = batch * BATCH
+        let end = std.num.min(start + BATCH, w.probes)
+        std.tasks.par_for_chunks_mut(mut bounces[start * LATER_RAYS..end * LATER_RAYS], LATER_RAYS) { k, mut out =>
+            let p = start + k
+            let at = w.probe(p).0
+            if sight[p * SIGHT_ROW] > 0.0 {
+                // Bright squares, such as a far window with a sunny street behind it, get most of the rays.
+                let later = shared_out(wish[p * squares.len()..(p + 1) * squares.len()], squares)
+                for i in 0..later.len() {
+                    let way = later[i].truncate()
+                    let (from, d, tint, seen) = w.look(at, way)
+                    if seen is .Some(h) && !h.behind {
+                        let place = from.add(d.scale(h.far))
+                        out[i] = Bounce { d: way, normal: h.normal, color: h.color.mul(tint), share: later[i].w, from: w.corners(place, h.normal, sight) }
+                    }
                 }
             }
         }
+        report(LOOKED + (GATHERED - LOOKED) * end / w.probes)
     }
     let now = first.clone()
-    for _ in 0..BOUNCES {
+    for round in 0..BOUNCES {
         let next = first.clone()
         std.tasks.par_for_chunks_mut(mut next, parts * TERMS) { p, mut out =>
             let sum: Vec<f32> = Vec.filled(parts * TERMS, 0.0f32)
@@ -187,6 +203,7 @@ pub fn World.bake(w: World) -> Bake needs { std.tasks.Tasks } {
             }
         }
         now = move next
+        report(GATHERED + (BOUNCED - GATHERED) * (round + 1) / BOUNCES)
     }
     Bake { parts, probes: move now, sight: move sight }
 }
@@ -267,11 +284,16 @@ priv fn shared_out(wish: [f32], squares: [math.Vec4]) -> Vec<math.Vec4> {
 
 /// Distances around each probe, and the light that reaches it straight from a source or after one bounce.
 /// Last come the squares worth a closer look, for each probe.
-priv fn World.look_everywhere(w: World, rays: [math.Vec3], squares: [math.Vec4], parts: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) needs { std.tasks.Tasks } {
+priv fn World.look_everywhere(w: World, rays: [math.Vec3], squares: [math.Vec4], parts: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) needs { std.tasks.Tasks, std.sys.Stdio } {
     let light = SIGHT_ROW + parts * TERMS
     let row = light + squares.len()
     let both: Vec<f32> = Vec.filled(w.probes * row, 0.0f32)
-    std.tasks.par_for_chunks_mut(mut both, row) { p, mut out => w.look_around(p, rays, squares, mut out) }
+    for batch in 0..(w.probes + BATCH - 1) / BATCH {
+        let start = batch * BATCH
+        let end = std.num.min(start + BATCH, w.probes)
+        std.tasks.par_for_chunks_mut(mut both[start * row..end * row], row) { k, mut out => w.look_around(start + k, rays, squares, mut out) }
+        report(LOOKED * end / w.probes)
+    }
     let sight: Vec<f32> = Vec.with_capacity(w.probes * SIGHT_ROW)
     let first: Vec<f32> = Vec.with_capacity(w.probes * parts * TERMS)
     let wish: Vec<f32> = Vec.with_capacity(w.probes * squares.len())

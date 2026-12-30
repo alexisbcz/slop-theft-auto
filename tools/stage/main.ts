@@ -85,6 +85,7 @@ async function runWindow(name: string) {
   await Deno.mkdir(join(paths.out, "settings"), { recursive: true });
   args.push("--settings", join(paths.out, "settings", name));
   if (options.save) args.push("--save-input", options.save);
+  console.log(`Opening ${name}. Close its window to stop.`);
   const host = new Deno.Command(paths.hostFile, { args: [...args, "--window", "--title", name] }).spawn();
   void rebuildOnSave(name, () => buildMac(name));
   const { success } = await host.status;
