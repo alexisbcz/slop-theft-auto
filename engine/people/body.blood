@@ -1,0 +1,103 @@
+namespace people
+
+// Bone numbers, from the list that `tools/assets/bake_people.ts` prints.
+const NECK: u64 = 4
+const HEAD: u64 = 5
+/// Upper arm of each side; the forearm and hand follow it.
+const ARMS: [u64; 2] = [7, 26]
+/// The bones of a hand and its fingers.
+const HAND_BONES: u64 = 16
+/// Thigh of each side; the shin, foot and toe follow it.
+const LEGS: [u64; 2] = [44, 48]
+
+/// Where every bone is in the world.
+pub struct Body {
+    pub turns: Vec<math.Quat>
+    pub places: Vec<math.Vec3>
+}
+
+/// Puts a pose into the world. `glance` turns the neck and head to the side, `bend` leans the back forward by an angle.
+pub fn Motion.stand(m: Motion, pose: Pose, root: math.Vec3, facing: math.Quat, glance: f32, bend: f32) -> Body {
+    let side = facing.mul_vec3(v3(1.0, 0.0, 0.0))
+    let lean = math.Quat.from_axis_angle(side, bend / 3.0)
+    // The eyes stay on the way ahead.
+    let up_again = math.Quat.from_axis_angle(side, bend * -0.42)
+    let tilt = turn_from(pose.lean.scale(1.0 / 3.0))
+    let level = turn_from(pose.lean.scale(-0.4))
+    let tilted = pose.lean.length() > 0.001
+    let turns = Vec.with_capacity<math.Quat>(stage.PERSON_BONES)
+    let places = Vec.with_capacity<math.Vec3>(stage.PERSON_BONES)
+    turns.push(facing.mul(pose.turns[0]))
+    places.push(root.add(facing.mul_vec3(pose.hips)))
+    for j in 1..stage.PERSON_BONES {
+        let joint = m.joints[j]
+        let up = joint.parent.to_u64()
+        let turn = turns[up].mul(pose.turns[j]).normalize_or_identity()
+        if j <= 3 && bend > 0.0 { turn = lean.mul(turn) }
+        if (j == NECK || j == HEAD) && bend > 0.0 { turn = up_again.mul(turn) }
+        if tilted && j <= 3 { turn = tilt.mul(turn) }
+        if tilted && (j == NECK || j == HEAD) { turn = level.mul(turn) }
+        if j == NECK { turn = math.Quat.from_rotation_y(glance * 0.4).mul(turn) }
+        if j == HEAD { turn = math.Quat.from_rotation_y(glance * 0.6).mul(turn) }
+        places.push(places[up].add(turns[up].mul_vec3(joint.offset)))
+        turns.push(turn)
+    }
+    Body { turns, places }
+}
+
+/// Bends a leg or an arm so that its end reaches `goal`, keeping the direction its middle joint points.
+pub fn Body.reach(mut b: Body, m: Motion, upper: u64, goal: math.Vec3) {
+    let a = b.places[upper]
+    let mid = b.places[upper + 1]
+    let end = b.places[upper + 2]
+    let one = a.distance(mid)
+    let two = mid.distance(end)
+    let to = goal.sub(a)
+    // Never quite straight: a locked joint pops when it bends again.
+    let far = std.num.clamp(to.length(), (one - two).abs() + 0.02, (one + two) * 0.997)
+    let line = to.normalize_or_zero()
+    let old = end.sub(a).normalize_or_zero()
+    let bend = mid.sub(a).sub(old.scale(mid.sub(a).dot(old)))
+    let out = math.Quat.from_rotation_arc(old, line).mul_vec3(bend).normalize_or_zero()
+    let along = (one * one + far * far - two * two) / (2.0 * far)
+    let aside = std.f32.sqrt(std.num.max(one * one - along * along, 0.0))
+    let new_mid = a.add(line.scale(along)).add(out.scale(aside))
+    let new_end = a.add(line.scale(far))
+    b.turns[upper] = arc(mid.sub(a), new_mid.sub(a)).mul(b.turns[upper])
+    b.turns[upper + 1] = arc(end.sub(mid), new_end.sub(new_mid)).mul(b.turns[upper + 1])
+    b.places[upper + 1] = new_mid
+    b.places[upper + 2] = new_end
+    b.trail(m, upper + 3, upper + 3 + (if upper < LEGS[0] { HAND_BONES - 1 } else { 1 }))
+}
+
+/// Places the bones `from..to` again after a bone above them moved. They keep their turns.
+pub fn Body.trail(mut b: Body, m: Motion, from: u64, to: u64) {
+    for j in from..to {
+        let up = m.joints[j].parent.to_u64()
+        b.places[j] = b.places[up].add(b.turns[up].mul_vec3(m.joints[j].offset))
+    }
+}
+
+/// Turns a foot and its toe together.
+pub fn Body.tip(mut b: Body, m: Motion, foot: u64, turn: math.Quat) {
+    b.turns[foot] = turn.mul(b.turns[foot])
+    b.turns[foot + 1] = turn.mul(b.turns[foot + 1])
+    b.trail(m, foot + 1, foot + 2)
+}
+
+/// What the renderer bends the skin with.
+pub fn Body.person(b: Body, m: Motion, body: stage.Color, joints: stage.Color) -> stage.Person {
+    let bones = Vec.with_capacity<stage.Bone>(stage.PERSON_BONES)
+    for j in 0..b.turns.len() {
+        let undo = m.joints[j].undo
+        bones.push(stage.Bone {
+            turn: b.turns[j].mul(undo.turn),
+            move_by: b.places[j].add(b.turns[j].mul_vec3(undo.move_by)),
+        })
+    }
+    stage.Person { body, joints, bones }
+}
+
+priv fn arc(from: math.Vec3, to: math.Vec3) -> math.Quat {
+    math.Quat.from_rotation_arc(from.normalize_or_zero(), to.normalize_or_zero())
+}

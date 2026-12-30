@@ -1,0 +1,196 @@
+namespace people
+
+/// A box that people stand on, climb and bump into. A slope rises from its near side (+z) to its far side (-z).
+@derive(Copy)
+pub struct Block {
+    pub low: math.Vec3
+    pub high: math.Vec3
+    pub slope: bool = false
+    /// Turned around the vertical through its middle.
+    pub turn: f32 = 0.0
+    /// For a box that lies around: its number in the world plus one, and whether a person can push it.
+    pub loose: u64 = 0
+    pub gives: bool = false
+}
+
+/// Everything solid in a demo. The floor at height zero is always there.
+pub struct Ground {
+    pub blocks: Vec<Block>
+}
+
+/// The top edge of something in front of a walker.
+@derive(Copy)
+pub struct Ledge {
+    /// On the edge, straight ahead of the walker.
+    pub edge: math.Vec3
+    /// Horizontal, from the walker into the wall.
+    pub inward: math.Vec3
+    /// Whether there is room to stand on top.
+    pub free: bool
+    /// How far in the top goes before it drops, at most a metre.
+    pub deep: f32
+}
+
+/// A place as the block sees it, had it not been turned.
+pub fn Block.own(b: Block, p: math.Vec3) -> math.Vec3 { b.spun(p, -b.turn) }
+
+/// The other way: from the block's view back into the world.
+pub fn Block.back(b: Block, p: math.Vec3) -> math.Vec3 { b.spun(p, b.turn) }
+
+pub fn Block.spun(b: Block, p: math.Vec3, by: f32) -> math.Vec3 {
+    if b.turn == 0.0 { return p }
+    let middle = b.low.lerp(b.high, 0.5)
+    math.Quat.from_rotation_y(by).mul_vec3(p.sub(middle)).add(middle)
+}
+
+pub fn Block.over(b: Block, at_x: f32, at_z: f32) -> bool {
+    let own = b.own(v3(at_x, 0.0, at_z))
+    let (x, z) = (own.x, own.z)
+    x >= b.low.x && x <= b.high.x && z >= b.low.z && z <= b.high.z
+}
+
+pub fn Block.top(b: Block, z: f32) -> f32 {
+    if !b.slope { return b.high.y }
+    let share = std.num.clamp((b.high.z - z) / (b.high.z - b.low.z), 0.0, 1.0)
+    b.low.y + (b.high.y - b.low.y) * share
+}
+
+/// Highest surface at a place that is not above `reach`.
+pub fn Ground.height(g: Ground, x: f32, z: f32, reach: f32) -> f32 {
+    let best: f32 = 0.0
+    for b in g.blocks {
+        if b.over(x, z) {
+            let top = b.top(z)
+            if top <= reach && top > best { best = top }
+        }
+    }
+    best
+}
+
+/// Which way the surface at that height faces.
+pub fn Ground.facing(g: Ground, x: f32, z: f32, height: f32) -> math.Vec3 {
+    for b in g.blocks {
+        if b.slope && b.over(x, z) && (b.top(z) - height).abs() < 0.03 {
+            return v3(0.0, b.high.z - b.low.z, b.high.y - b.low.y).normalize_or_zero()
+        }
+    }
+    math.Vec3.Y
+}
+
+/// Lowest thing hanging over a round spot, above `from`.
+pub fn Ground.ceiling(g: Ground, at: math.Vec3, radius: f32, from: f32) -> f32 {
+    let best: f32 = 100.0
+    for b in g.blocks {
+        let p = b.own(at)
+        let x = std.num.clamp(p.x, b.low.x, b.high.x)
+        let z = std.num.clamp(p.z, b.low.z, b.high.z)
+        if std.f32.hypot(p.x - x, p.z - z) < radius && b.low.y > from && b.low.y < best { best = b.low.y }
+    }
+    best
+}
+
+/// Moves an upright round body out of every wall. Anything lower than `step` is walked over, not bumped into, and
+/// what can be pushed is left to the physics.
+pub fn Ground.push_out(g: Ground, from: math.Vec3, radius: f32, step: f32, tall: f32) -> math.Vec3 {
+    let out = from
+    for b in g.blocks {
+        if b.gives { continue }
+        let at = b.own(out)
+        let x = std.num.clamp(at.x, b.low.x, b.high.x)
+        let z = std.num.clamp(at.z, b.low.z, b.high.z)
+        if b.top(z) <= at.y + step || b.low.y >= at.y + tall { continue }
+        let dx = at.x - x
+        let dz = at.z - z
+        let away = std.f32.hypot(dx, dz)
+        if away >= radius { continue }
+        if away > 0.0001 {
+            at.x = x + dx / away * radius
+            at.z = z + dz / away * radius
+        } else {
+            // Already inside: leave through the nearest side.
+            let sides = [at.x - b.low.x, b.high.x - at.x, at.z - b.low.z, b.high.z - at.z]
+            let near = std.num.min(std.num.min(sides[0], sides[1]), std.num.min(sides[2], sides[3]))
+            if near == sides[0] {
+                at.x = b.low.x - radius
+            } else if near == sides[1] {
+                at.x = b.high.x + radius
+            } else if near == sides[2] {
+                at.z = b.low.z - radius
+            } else {
+                at.z = b.high.z + radius
+            }
+        }
+        out = b.back(at)
+    }
+    out
+}
+
+/// The first edge ahead that is higher than `step`.
+pub fn Ground.ledge(g: Ground, from: math.Vec3, way: math.Vec3, reach: f32, step: f32) -> Option<Ledge> {
+    let steps = (reach / 0.04).to_u64()
+    for i in 1..=steps {
+        let q = from.add(way.scale(i.to_f32() * 0.04))
+        for b in g.blocks {
+            if b.slope || !b.over(q.x, q.z) || b.high.y <= from.y + step || b.low.y > from.y + REACH { continue }
+            let p = b.own(q)
+            let at = b.own(from)
+            let ahead = b.own(from.add(way)).sub(at)
+            // Only a side that the walker is outside of can be the one they came through.
+            let side_x = at.x < b.low.x || at.x > b.high.x
+            let side_z = at.z < b.low.z || at.z > b.high.z
+            if !side_x && !side_z { continue }
+            let through_x = side_x && (!side_z || ahead.x.abs() > ahead.z.abs())
+            let edge = p
+            edge.y = b.high.y
+            let inward = if through_x {
+                edge.x = if at.x < b.low.x { b.low.x } else { b.high.x }
+                v3(if at.x < b.low.x { 1.0 } else { -1.0 }, 0.0, 0.0)
+            } else {
+                edge.z = if at.z < b.low.z { b.low.z } else { b.high.z }
+                v3(0.0, 0.0, if at.z < b.low.z { 1.0 } else { -1.0 })
+            }
+            if inward.dot(ahead) < 0.5 { continue }
+            inward = b.back(at.add(inward)).sub(from)
+            edge = b.back(edge)
+            let inside = edge.add(inward.scale(0.35))
+            let above = g.height(inside.x, inside.z, 100.0)
+            let free = above <= edge.y + 0.05 && g.ceiling(inside, 0.2, edge.y + 0.1) > edge.y + 1.2
+            let deep: f32 = 0.0
+            while deep < 1.0 {
+                let p = edge.add(inward.scale(deep + 0.05))
+                if g.height(p.x, p.z, edge.y + 0.05) < edge.y - 0.4 { break }
+                deep += 0.05
+            }
+            return .Some(Ledge { edge, inward, free, deep })
+        }
+    }
+    .None
+}
+
+/// How far a line gets before it meets something, at most `reach`.
+pub fn Ground.sight(g: Ground, start: math.Vec3, way: math.Vec3, reach: f32) -> f32 {
+    let best = reach
+    for b in g.blocks {
+        if b.loose > 0 { continue }
+        let from = b.own(start)
+        let along = b.own(start.add(way)).sub(from)
+        let near: f32 = 0.0
+        let far = best
+        for (o, d, low, high) in [
+            (from.x, along.x, b.low.x, b.high.x),
+            (from.y, along.y, b.low.y, b.high.y),
+            (from.z, along.z, b.low.z, b.high.z),
+        ] {
+            if d.abs() < 0.00001 {
+                if o < low || o > high { far = -1.0 }
+            } else {
+                let a = (low - o) / d
+                let c = (high - o) / d
+                near = std.num.max(near, std.num.min(a, c))
+                far = std.num.min(far, std.num.max(a, c))
+            }
+        }
+        if near < far && near > 0.0 { best = std.num.min(best, near) }
+    }
+    best
+}

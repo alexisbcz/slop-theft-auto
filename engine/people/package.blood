@@ -1,0 +1,7 @@
+/// `people`: a mannequin that walks, runs, jumps and climbs. Pure Blood, so it moves the same on Mac and web.
+Package {
+    name: "people"
+    src: "."
+    deps: [Dep { name: "stage", caps: [] }, Dep { name: "physics", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+}

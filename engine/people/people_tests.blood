@@ -1,0 +1,256 @@
+namespace people
+
+priv fn wall(height: f32) -> Ground {
+    Ground { blocks: [Block { low: v3(-1.0, 0.0, -4.0), high: v3(1.0, height, -2.0) }] }
+}
+
+/// Runs at a wall that starts two metres ahead, asking to jump when near it, and tells how high the walker ended.
+priv fn run_at(g: Ground, jump: bool) -> f32 {
+    let w = Walker.new(math.Vec3.ZERO, std.f32.PI)
+    for i in 0..150u64 {
+        let near = w.edge_ahead(g).is_some()
+        w.move_on(Motion.load([]), g, Wish { go: v3(0.0, 0.0, if i < 60 { -1.0 } else { 0.0 }), look: std.f32.PI, jump: jump && near && i < 60 })
+    }
+    w.at.y
+}
+
+test "a low step is walked over, a high one is not" {
+    assert run_at(wall(0.25), false) == 0.25
+    assert run_at(wall(0.5), false) == 0.0
+}
+
+test "walls up to the reach are climbed and higher ones are not" {
+    for height in [0.5f32, 1.0, 1.5, 2.0] {
+        assert (run_at(wall(height), true) - height).abs() < 0.001
+    }
+    assert run_at(wall(2.5), true) == 0.0
+}
+
+test "something thin is vaulted, and only from a run" {
+    let fence = Ground { blocks: [Block { low: v3(-1.0, 0.0, -3.0), high: v3(1.0, 1.0, -2.75) }] }
+    let w = Walker.new(math.Vec3.ZERO, std.f32.PI)
+    let vaulted = false
+    for _ in 0..150u64 {
+        w.move_on(Motion.load([]), fence, Wish { go: v3(0.0, 0.0, -1.0), look: std.f32.PI, jump: w.edge_ahead(fence).is_some() && w.at.z > -2.75 })
+        if w.onto is .Some(o) { vaulted = vaulted || o.over }
+    }
+    assert vaulted && w.at.z < -3.3 && w.at.y == 0.0
+    let still = Walker.new(v3(0.0, 0.0, -2.4), std.f32.PI)
+    let .Some(ledge) = still.edge_ahead(fence) else { assert false }
+    assert !still.can_vault(fence, ledge)
+}
+
+test "nobody walks through a wall, however fast" {
+    let g = wall(3.0)
+    let w = Walker.new(math.Vec3.ZERO, std.f32.PI)
+    for _ in 0..240u64 {
+        w.move_on(Motion.load([]), g, Wish { go: v3(0.0, 0.0, -1.0), sprint: true })
+        assert w.at.z >= -2.0 + RADIUS - 0.001
+    }
+}
+
+test "a slope is walked up, and an edge is fallen from" {
+    let g = Ground { blocks: [Block { low: v3(-1.0, 0.0, -5.0), high: v3(1.0, 1.0, -1.0), slope: true }] }
+    let w = Walker.new(math.Vec3.ZERO, std.f32.PI)
+    let top: f32 = 0.0
+    for _ in 0..200u64 {
+        w.move_on(Motion.load([]), g, Wish { go: v3(0.0, 0.0, -1.0) })
+        top = std.num.max(top, w.at.y)
+    }
+    assert top > 0.95 && w.at.y == 0.0
+}
+
+test "walking off an edge does not throw anybody" {
+    let g = Ground { blocks: [Block { low: v3(-1.0, 0.0, -1.0), high: v3(1.0, 2.0, 1.0) }] }
+    let w = Walker.new(v3(0.0, 2.0, 0.0), std.f32.PI)
+    for _ in 0..150u64 {
+        w.move_on(Motion.load([]), g, Wish { go: v3(0.0, 0.0, if w.at.y > 1.9 { -1.0 } else { 0.0 }), walk: true })
+        assert w.speed() < 2.0
+    }
+    assert w.at.y == 0.0
+}
+
+test "a crouched walker stays down under a low roof" {
+    let g = Ground { blocks: [Block { low: v3(-1.0, 1.3, -4.0), high: v3(1.0, 2.0, -1.0) }] }
+    let w = Walker.new(math.Vec3.ZERO, std.f32.PI)
+    for _ in 0..180u64 { w.move_on(Motion.load([]), g, Wish { go: v3(0.0, 0.0, -1.0), crouch: true }) }
+    assert w.at.z < -1.5 && w.at.z > -4.0
+    for _ in 0..30u64 { w.move_on(Motion.load([]), g, Wish {}) }
+    assert w.doing == .Crouching
+}
+
+test "a spring arrives without overshooting" {
+    let s = Spring {}
+    for _ in 0..120u64 {
+        s.follow(1.0, 0.1)
+        assert s.at <= 1.0001
+    }
+    assert s.at > 0.999
+}
+
+test "a turn survives being written as a vector" {
+    let q = math.Quat.from_axis_angle(v3(0.6, 0.0, 0.8), 1.2)
+    assert turn_from(turn_vector(q)).dot(q).abs() > 0.99999
+}
+
+/// Someone at the start of a lane along -z, with a crate of this weight two metres ahead.
+priv fn lane(kilos: f32) -> Place {
+    let p = Place.new(move Ground { blocks: [] })
+    p.world.add(physics.Thing.box(v3(0.0, 0.4, -2.0), v3(0.8, 0.8, 0.8), kilos).feels(0.45, 0.0))
+    p.add_walker(math.Vec3.ZERO, std.f32.PI)
+    p
+}
+
+priv fn Place.go(mut p: Place, ticks: u64, z: f32, jump: bool) {
+    let m = Motion.load([])
+    for _ in 0..ticks {
+        let near = p.walkers[0].edge_ahead(p.ground).is_some()
+        let wishes: Vec<Wish> = []
+        for i in 0..p.walkers.len() {
+            wishes.push(if i == 0 { Wish { go: v3(0.0, 0.0, z), look: std.f32.PI, jump: jump && near } } else { Wish {} })
+        }
+        p.tick(m, wishes)
+    }
+}
+
+test "light crates are pushed far, heavier ones less, and the heaviest not at all" {
+    let gone: Vec<f32> = []
+    for kilos in [40.0f32, 80.0, 300.0] {
+        let p = lane(kilos)
+        p.go(180, -1.0, false)
+        let crate = p.world.things[0]
+        gone.push(-2.0 - crate.at.z)
+        // Nobody ends up inside it.
+        assert p.walkers[0].at.z > crate.at.z + 0.4 + RADIUS - 0.05
+    }
+    assert gone[0] > gone[1] && gone[1] > 0.3 && gone[2].abs() < 0.001
+}
+
+test "a loose crate can be climbed and stood on" {
+    let p = lane(80.0)
+    let top: f32 = 0.0
+    for _ in 0..120u64 {
+        p.go(1, if p.walkers[0].at.y > 0.7 { 0.0 } else { -1.0 }, true)
+        top = std.num.max(top, p.walkers[0].at.y)
+        if p.walkers[0].onto.is_none() && p.walkers[0].at.y > 0.7 {
+            assert p.under(0) == 1
+            break
+        }
+    }
+    assert (top - 0.8).abs() < 0.02
+}
+
+test "people do not walk through each other" {
+    let p = Place.new(move Ground { blocks: [] })
+    p.add_walker(math.Vec3.ZERO, std.f32.PI)
+    p.add_walker(v3(0.05, 0.0, -2.0), 0.0)
+    for _ in 0..120u64 {
+        p.go(1, -1.0, false)
+        assert p.walkers[0].at.distance(p.walkers[1].at) > 0.4
+    }
+    assert p.walkers[1].at.z < -2.3
+}
+
+test "a block that is turned is bumped into where it really is" {
+    let g = Ground { blocks: [Block { low: v3(-2.0, 0.0, -0.1), high: v3(2.0, 1.0, 0.1), turn: std.f32.PI * 0.5 }] }
+    assert g.height(0.0, 1.5, 5.0) == 1.0 && g.height(1.5, 0.0, 5.0) == 0.0
+    assert (g.push_out(v3(0.2, 0.0, 1.0), 0.3, 0.1, 1.8).x - 0.4).abs() < 0.001
+}
+
+test "a shove tips a board over, away from whoever shoves" {
+    let p = Place.new(move Ground { blocks: [] })
+    p.world.add(physics.Thing.box(v3(0.0, 0.45, -0.7), v3(0.5, 0.9, 0.1), 7.0).feels(0.4, 0.0))
+    p.add_walker(math.Vec3.ZERO, std.f32.PI)
+    let m = Motion.load([])
+    for i in 0..90u64 { p.tick(m, [Wish { look: std.f32.PI, shove: i == 1 }]) }
+    let board = p.world.things[0]
+    assert board.at.y < 0.2 && board.axis(1).z < -0.9
+}
+
+/// Takes the thing ahead, and gives the carrier's wish for every later tick to `next`.
+priv fn carrying(kilos: f32, size: f32) -> Place {
+    let p = Place.new(move Ground { blocks: [] })
+    p.world.add(physics.Thing.box(v3(0.0, size * 0.5, -0.9), v3(size, size, size), kilos).feels(0.45, 0.0))
+    p.add_walker(math.Vec3.ZERO, std.f32.PI)
+    let m = Motion.load([])
+    for i in 0..180u64 { p.tick(m, [Wish { look: std.f32.PI, take: i == 2 }]) }
+    p
+}
+
+test "what is taken is carried along and put down gently" {
+    let p = carrying(10.0, 0.4)
+    let m = Motion.load([])
+    assert p.walkers[0].carry.is_some() && (p.world.things[0].at.y - 1.1).abs() < 0.15
+    let start = p.walkers[0].at.z
+    for _ in 0..90u64 { p.tick(m, [Wish { go: v3(0.0, 0.0, -1.0), look: std.f32.PI }]) }
+    let gap = p.walkers[0].at.sub(p.world.things[0].at)
+    assert p.walkers[0].at.z < start - 1.0 && gap.z > 0.3 && gap.z < 0.6
+    let fastest: f32 = 0.0
+    for i in 0..150u64 {
+        p.tick(m, [Wish { look: std.f32.PI, take: i == 60 }])
+        if i > 60 { fastest = std.num.max(fastest, -p.world.things[0].velocity.y) }
+    }
+    assert p.walkers[0].carry.is_none() && (p.world.things[0].at.y - 0.2).abs() < 0.02 && fastest < 2.5
+}
+
+test "a light thing is thrown, a heavy one hardly, and dropping just lets go" {
+    let far: Vec<f32> = []
+    for (kilos, size) in [(1.5f32, 0.4f32), (30.0, 0.6)] {
+        let p = carrying(kilos, size)
+        let m = Motion.load([])
+        assert p.walkers[0].carry.is_some()
+        for i in 0..120u64 { p.tick(m, [Wish { look: std.f32.PI, toss: i == 0, aim: v3(0.0, 0.2, -1.0) }]) }
+        assert p.walkers[0].carry.is_none()
+        far.push(-p.world.things[0].at.z)
+    }
+    assert far[0] > 4.0 && far[1] < far[0] * 0.6
+    let p = carrying(1.5, 0.4)
+    let m = Motion.load([])
+    for i in 0..60u64 { p.tick(m, [Wish { look: std.f32.PI, drop: i == 0 }]) }
+    assert p.walkers[0].carry.is_none() && p.world.things[0].at.y < 0.25
+}
+
+test "nobody lifts what is too heavy" {
+    let p = carrying(80.0, 0.5)
+    assert p.walkers[0].carry.is_none() && p.takeable(0) == 0
+}
+
+test "a box is put on top of another one, and stays there" {
+    let p = carrying(5.0, 0.4)
+    p.world.add(physics.Thing.box(p.walkers[0].at.add(v3(0.0, 0.4, -1.1)), v3(0.8, 0.8, 0.8), 80.0).feels(0.45, 0.0))
+    let m = Motion.load([])
+    for i in 0..240u64 { p.tick(m, [Wish { look: std.f32.PI, take: i == 60 }]) }
+    let box = p.world.things[0]
+    assert p.walkers[0].carry.is_none() && (box.at.y - 1.0).abs() < 0.03 && box.velocity.length() < 0.05
+}
+
+test "a hard knock opens the hands" {
+    let p = carrying(5.0, 0.4)
+    let m = Motion.load([])
+    p.jolt(m, 0, v3(1.5, 0.0, 0.0), 1.0, p.walkers[0].at)
+    assert p.walkers[0].carry.is_none() && p.world.things[0].holder == 0
+}
+
+test "a wall stops what is carried, and with it the carrier" {
+    let p = Place.new(move Ground { blocks: [Block { low: v3(-3.0, 0.0, -4.0), high: v3(3.0, 2.0, -3.0) }] })
+    p.world.add(physics.Thing.box(v3(0.0, 0.2, -0.9), v3(0.4, 0.4, 0.4), 5.0).feels(0.45, 0.0))
+    p.add_walker(math.Vec3.ZERO, std.f32.PI)
+    let m = Motion.load([])
+    for i in 0..400u64 { p.tick(m, [Wish { go: if i > 150 { v3(0.0, 0.0, -1.0) } else { math.Vec3.ZERO }, look: std.f32.PI, take: i == 2 }]) }
+    assert p.walkers[0].carry.is_some() && p.world.things[1].at.z > -2.82 && p.walkers[0].at.z > -2.6
+}
+
+test "whoever stands too close to a thing steps back to take it" {
+    let p = Place.new(move Ground { blocks: [] })
+    p.world.add(physics.Thing.ball(v3(0.0, 0.3, -0.32), 0.3, 1.2).turned(math.Quat.from_rotation_y(0.6)))
+    p.add_walker(math.Vec3.ZERO, std.f32.PI)
+    // One hand on each side of it, however it is turned.
+    let c = p.plan(0, 0)
+    let (a, b) = (p.world.things[0].turn.mul_vec3(c.palms[0]), p.world.things[0].turn.mul_vec3(c.palms[1]))
+    assert (a.z - b.z).abs() < 0.001 && a.x < -0.2 && b.x > 0.2
+    let m = Motion.load([])
+    p.tick(m, [Wish { look: std.f32.PI, take: true }])
+    for _ in 0..90u64 { p.tick(m, [Wish { look: std.f32.PI }]) }
+    let gap = p.walkers[0].at.z - p.world.things[0].at.z
+    assert p.walkers[0].carry.is_some() && p.world.things[0].at.y > 0.6 && gap > 0.45
+}

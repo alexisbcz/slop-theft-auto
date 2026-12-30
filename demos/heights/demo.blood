@@ -1,0 +1,211 @@
+namespace heights
+
+const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+const EYES: f32 = 1.5
+const FAR: f32 = 4.3
+
+pub struct Demo {
+    pub ticks: u64
+    motion: people.Motion
+    /// The course, everyone in it and everything loose. The player is the first walker.
+    place: people.Place
+    looks: Vec<Look>
+    sack: u64
+    /// Number of the first of the balls to throw, and how many were thrown.
+    throws: u64
+    thrown: u64
+    /// Which way the camera looks: around, and up or down.
+    turn: f32
+    tilt: f32
+    /// What the camera follows, a little behind the walker.
+    focus: people.Spring3
+    distance: f32
+    walking: bool
+    crouching: bool
+    before: stage.Input
+    /// Seconds since the player last moved the camera.
+    hands_off: f32
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let at = v(0.0, 0.0, 0.5)
+    let d = Demo {
+        ticks: 0,
+        motion: people.Motion.load(start.motion),
+        place: people.Place.new(move course()),
+        looks: [],
+        sack: 0,
+        throws: 0,
+        thrown: 0,
+        turn: std.f32.PI,
+        tilt: -0.16,
+        focus: people.Spring3 { at: at.add(v(0.0, EYES, 0.0)) },
+        distance: FAR,
+        walking: false,
+        crouching: false,
+        before: stage.Input {},
+        hands_off: 0.0,
+    }
+    d.reset()
+    d
+}
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    if d.pressed(input, stage.BUTTON_RESET) {
+        d.reset()
+        d.before = input
+        return
+    }
+    if d.pressed(input, stage.BUTTON_WALK) { d.walking = !d.walking }
+    if d.pressed(input, stage.BUTTON_CROUCH) { d.crouching = !d.crouching }
+    // A jump ends a crouch, as it would for a person. Speed does not: people can run bent over.
+    if d.pressed(input, stage.BUTTON_JUMP) { d.crouching = false }
+
+    d.look(input)
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let ahead = v(s, 0.0, c)
+    let right = v(-c, 0.0, s)
+    let full = d.place.walkers[0].carry.is_some()
+    let wishes: Vec<people.Wish> = [people.Wish {
+        go: ahead.scale(input.move_y).add(right.scale(input.move_x)),
+        look: d.turn,
+        jump: d.pressed(input, stage.BUTTON_JUMP) || (d.place.walkers[0].rise != 0.0 && input.held(stage.BUTTON_JUMP)),
+        sprint: input.held(stage.BUTTON_SPRINT),
+        walk: d.walking,
+        crouch: d.crouching,
+        take: d.pressed(input, stage.BUTTON_ACTION),
+        toss: full && d.pressed(input, stage.BUTTON_PRIMARY),
+        drop: full && d.pressed(input, stage.BUTTON_SECONDARY),
+        shove: !full && d.pressed(input, stage.BUTTON_SECONDARY),
+        aim: d.gaze().add(v(0.0, 0.12, 0.0)),
+    }]
+    // The others only look at the player.
+    for i in 1..d.place.walkers.len() {
+        let to = d.place.walkers[0].at.sub(d.place.walkers[i].at)
+        wishes.push(people.Wish { look: std.f32.atan2(to.x, to.z) })
+    }
+    if !full && d.pressed(input, stage.BUTTON_PRIMARY) { d.throw() }
+    d.swing()
+    d.place.tick(d.motion, wishes)
+    d.before = input
+}
+
+/// Everything back to where it began.
+pub fn Demo.reset(mut d: Demo) {
+    let at = v(0.0, 0.0, 0.5)
+    d.place = people.Place.new(move course())
+    d.looks.clear()
+    d.thrown = 0
+    d.fill()
+    d.place.add_walker(at, std.f32.PI)
+    for (x, z) in PEOPLE { d.place.add_walker(v(x, 0.0, z), std.f32.atan2(-x, 0.5 - z)) }
+    for i in 0..d.place.walkers.len() { d.place.walkers[i].animate(d.motion, d.place.ground) }
+    d.focus = people.Spring3 { at: at.add(v(0.0, EYES, 0.0)) }
+    d.turn = std.f32.PI
+    d.tilt = -0.16
+}
+
+pub fn Demo.pressed(d: Demo, input: stage.Input, button: u32) -> bool { input.held(button) && !d.before.held(button) }
+
+pub fn Demo.look(mut d: Demo, input: stage.Input) {
+    let moved = input.mouse_x != 0.0 || input.mouse_y != 0.0 || input.look_x != 0.0 || input.look_y != 0.0
+    d.hands_off = if moved { 0.0 } else { d.hands_off + people.TICK }
+    // Hosts count the mouse the way a dragged picture moves: to the left is positive.
+    d.turn = people.wrap(d.turn + input.mouse_x * 0.0032 - input.look_x * 0.045)
+    d.tilt = std.num.clamp(d.tilt - input.mouse_y * 0.0026 + input.look_y * 0.03, -1.2, 0.6)
+    // Left alone, the camera swings gently behind someone who walks off to the side.
+    if d.hands_off > 1.5 && d.place.walkers[0].speed() > 1.0 {
+        let aside = people.wrap(d.place.walkers[0].yaw - d.turn)
+        if aside.abs() < 2.4 { d.turn = people.wrap(d.turn + aside * 0.012) }
+    }
+    let down = d.place.walkers[0].fall.is_some()
+    let eyes = if down { 0.8 } else { EYES - d.place.walkers[0].crouch.at * 0.45 }
+    let middle = d.place.walkers[0].at.add(v(0.0, eyes, 0.0))
+    // Someone who climbs will soon be up there, and the edge must not come between.
+    if d.place.walkers[0].climbs_to() is .Some(top) { middle.y = std.num.max(middle.y, top + 1.0) }
+    d.focus.follow(middle, if down { 0.14 } else { 0.07 })
+    // Closer at once when a wall is in the way, back out slowly.
+    let back = d.gaze().neg()
+    let room = d.place.ground.sight(d.focus.at, back, FAR + 0.25) - 0.25
+    // Something low can hide the legs while the head is still in view, so look from the knees as well.
+    let knees = d.place.walkers[0].at.add(v(0.0, 0.5, 0.0))
+    let to_eye = d.focus.at.add(back.scale(FAR)).sub(knees)
+    let clear = d.place.ground.sight(knees, to_eye.normalize_or_zero(), to_eye.length())
+    let wide = room
+    if clear < to_eye.length() { room = std.num.min(room, std.num.max(FAR * clear / to_eye.length() - 0.25, 1.4)) }
+    // That one can wait a little: something may only pass by, such as a barrier that was just vaulted.
+    let next = d.distance + std.num.clamp(room - d.distance, -0.03, 0.05)
+    d.distance = std.num.max(std.num.min(next, wide), 0.6)
+}
+
+pub fn Demo.gaze(d: Demo) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let (up, flat) = std.f32.sin_cos(d.tilt)
+    v(s * flat, up, c * flat)
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let eye = d.focus.at.sub(d.gaze().scale(d.distance))
+    eye.y = std.num.max(eye.y, 0.12)
+    f.camera = stage.Camera { eye, target: d.focus.at, fov: 50.0 }
+    f.mood.fog = 0.012
+    f.show_keys = true
+    draw_course(d.place.ground, mut f)
+    draw_things(d, mut f)
+    if d.motion.ready() {
+        for i in 0..d.place.walkers.len() {
+            let paint = stage.Color.hex(if i == 0 { 0xd9dad8 } else { 0xe0a52e })
+            f.add_person(d.place.walkers[i].gait.body.person(d.motion, paint, stage.Color.hex(0x2d2f36)))
+        }
+    }
+    d.measure_ahead(mut f)
+    f.text("HEIGHTS", 60.0, 44.0, 54.0, WHITE, .Left)
+    f.text("climb it, push it, carry it, or be knocked over by it", 62.0, 112.0, 22.0, WHITE.alpha(0.6), .Left)
+    let right = f.screen_width() - 60.0
+    f.text(d.place.walkers[0].doing.label(), right, 48.0, 32.0, WHITE, .Right)
+    f.text("${metres(d.place.walkers[0].speed())} m/s", right, 94.0, 22.0, WHITE.alpha(0.6), .Right)
+    d.offer(mut f)
+    f.text("${metres(d.place.walkers[0].at.y)} m up", right, 124.0, 22.0, WHITE.alpha(0.6), .Right)
+}
+
+/// What the hands can do now, with a mark over the thing they would take.
+pub fn Demo.offer(d: Demo, mut f: stage.Frame) {
+    let words = "E  shove     CLICK  throw a ball     RIGHT CLICK  shove"
+    if d.place.walkers[0].carry.is_some() {
+        words = "E  put down     CLICK  throw     RIGHT CLICK  let go"
+    } else {
+        let near = d.place.takeable(0)
+        if near > 0 {
+            let t = d.place.world.things[near - 1]
+            let over = v(t.at.x, t.top() + 0.1, t.at.z)
+            let yellow = stage.Color.hex(MEASURE)
+            for side in [-0.05f32, 0.05] { f.add(stage.Shape.line(over.add(v(side, 0.05, 0.0)), over, 0.014, yellow)) }
+            words = "E  take     CLICK  throw a ball     RIGHT CLICK  shove"
+        }
+    }
+    f.panel(46.0, 926.0, 690.0, 54.0, 14.0, stage.Color.hex(0x17181c).alpha(0.66))
+    f.text(words, 66.0, 936.0, 20.0, WHITE.alpha(0.8), .Left)
+}
+
+/// Measures the wall the walker faces, from their feet to its edge.
+pub fn Demo.measure_ahead(d: Demo, mut f: stage.Frame) {
+    // In the air the height would change all the time, and the end of a slope is no wall.
+    let at = d.place.walkers[0].at
+    if d.place.walkers[0].rise != 0.0 || d.place.walkers[0].fall.is_some() || d.place.walkers[0].carry.is_some() || d.place.ground.facing(at.x, at.z, at.y).y < 0.999 { return }
+    let .Some(ledge) = d.place.ground.ledge(d.place.walkers[0].at, d.place.walkers[0].ahead(), 1.6, 0.02) else { return }
+    let height = ledge.edge.y - d.place.walkers[0].at.y
+    if d.place.walkers[0].doing == .Climbing || height > 3.5 { return }
+    let (words, paint) = verdict(height)
+    if ledge.deep < 0.6 && height > 0.7 && height <= 1.25 { words = "RUN + JUMP" }
+    let color = stage.Color.hex(paint)
+    let out = ledge.inward.scale(-0.02)
+    let top = ledge.edge.add(out)
+    let foot = v(top.x, d.place.walkers[0].at.y, top.z)
+    let aside = math.Vec3.Y.cross(ledge.inward).scale(0.12)
+    f.add(stage.Shape.line(foot, top, 0.018, color))
+    for end in [foot, top] { f.add(stage.Shape.line(end.sub(aside), end.add(aside), 0.018, color)) }
+    let middle = f.screen_width() * 0.5
+    f.panel(middle - 210.0, 890.0, 420.0, 54.0, 14.0, stage.Color.hex(0x17181c).alpha(0.66))
+    f.text("${metres(height)} m: $words", middle, 900.0, 30.0, color, .Center)
+}

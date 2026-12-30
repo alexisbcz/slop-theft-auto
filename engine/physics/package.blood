@@ -1,0 +1,7 @@
+/// `physics`: boxes and balls that fall, slide, stack and tip, and people who push them. Pure Blood, no randomness.
+Package {
+    name: "physics"
+    src: "."
+    deps: [Dep { name: "math", source: .Blood }]
+    caps: []
+}

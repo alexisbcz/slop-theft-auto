@@ -1,0 +1,72 @@
+namespace heights
+
+priv fn start() -> Demo { Demo.new(stage.Start { seed: 1, motion: [] }) }
+
+test "running ahead and jumping ends on top of the one and a half metre wall" {
+    let d = start()
+    for i in 0..200u64 {
+        let near = d.place.walkers[0].edge_ahead(d.place.ground).is_some()
+        let buttons = if near && i < 100 { stage.BUTTON_JUMP } else { 0 }
+        d.tick(stage.Input { move_y: if i < 100 { 1.0 } else { 0.0 }, buttons })
+    }
+    assert d.place.walkers[0].at.y == 1.5
+}
+
+/// Turns round and goes to the gate behind, crouched if asked, jumping when its edge is near if asked.
+priv fn at_the_gate(crouch: bool, jump: bool) -> Demo {
+    let d = start()
+    for i in 0..260u64 {
+        let near = d.place.walkers[0].edge_ahead(d.place.ground).is_some() && d.place.walkers[0].at.z > 4.0
+        let buttons = (if crouch && i == 5 { stage.BUTTON_CROUCH } else { 0 }) | (if crouch { stage.BUTTON_SPRINT } else { 0 })
+            | (if jump && near { stage.BUTTON_JUMP } else { 0 })
+        d.tick(stage.Input { move_y: -1.0, buttons })
+        if d.place.walkers[0].at.y == 1.75 { break }
+    }
+    d
+}
+
+test "the gate can be run through bent over, and climbed onto" {
+    let d = at_the_gate(true, false)
+    assert d.place.walkers[0].at.z > 8.5 && d.place.walkers[0].at.y == 0.0 && d.place.walkers[0].speed() > 2.5
+    assert at_the_gate(false, true).place.walkers[0].at.y == 1.75
+    // Asking from a crouch works as well.
+    assert at_the_gate(true, true).place.walkers[0].at.y == 1.75
+}
+
+test "right is right on the screen" {
+    let d = start()
+    for _ in 0..60u64 { d.tick(stage.Input { move_x: 1.0 }) }
+    assert d.place.walkers[0].at.x > 1.0
+}
+
+test "the camera never goes into a wall" {
+    let d = start()
+    for i in 0..600u64 {
+        d.tick(stage.Input { move_y: 1.0, look_x: if i % 120 < 60 { 1.0 } else { 0.2 } })
+        let f = stage.Frame.new(1.777)
+        d.draw(mut f)
+        let e = f.camera.eye
+        for b in d.place.ground.blocks { assert b.slope || b.loose > 0 || !b.over(e.x, e.z) || e.y > b.high.y || e.y < b.low.y }
+    }
+}
+
+test "heights are written the way people write them" {
+    assert metres(0.25) == "0.25" && metres(1.5) == "1.5" && metres(2.0) == "2.0" && metres(1.05) == "1.05"
+}
+
+test "one shove brings down the whole row of boards" {
+    let d = start()
+    d.place.walkers[0].at = v(-2.45, 0.0, 0.8)
+    d.place.walkers[0].yaw = -std.f32.PI * 0.5
+    let still = people.Wish { look: -std.f32.PI * 0.5 }
+    let m = d.motion
+    for i in 0..300u64 {
+        d.place.tick(m, [people.Wish { look: still.look, shove: i == 20 }, still, still, still])
+    }
+    let down: u64 = 0
+    for l in d.looks {
+        let t = d.place.world.things[l.thing]
+        if t.mass == 7.0 && t.axis(1).y.abs() < 0.6 { down += 1 }
+    }
+    assert down == 9
+}

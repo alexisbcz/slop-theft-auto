@@ -1,0 +1,483 @@
+namespace people
+
+/// Ankle and foot numbers.
+const FEET: [u64; 2] = [46, 50]
+
+/// One foot, as it meets the real ground.
+@derive(Copy)
+pub struct Foot {
+    /// Where it stands while it is down. It does not move until it lifts, which is what stops sliding.
+    spot: math.Vec3 = math.Vec3.ZERO
+    down: bool = false
+    /// How far it is from where the clip wants it, fading while it is up.
+    gap: math.Vec3 = math.Vec3.ZERO
+    /// Seconds left of a small step that a standing person takes to get comfortable.
+    shuffle: f32 = 0.0
+    ground: Spring = Spring {}
+    /// Lift that keeps the toes out of the floor.
+    clear: Spring = Spring {}
+    /// How far the wall being climbed moves it.
+    kept: Spring3 = Spring3 {}
+    /// What moved the ankle last, where to and how fast, and the fading rest of the last change.
+    guide: u64 = 0
+    was: math.Vec3 = math.Vec3.ZERO
+    pace: math.Vec3 = math.Vec3.ZERO
+    rest: Spring3 = Spring3 {}
+}
+
+// What can guide an ankle: only the recording, the ground, or the wall that is being climbed.
+const LOOSE: u64 = 1
+const GROUND: u64 = 2
+const WALL: u64 = 3
+
+
+/// Everything that turns a movement into a body: which recording, how two of them join, and where hands and feet go.
+pub struct Gait {
+    pub body: Body
+    /// The body one tick ago.
+    pub before: Body
+    pub roam: Roam
+    /// Heading of the shown body.
+    pub yaw: f32
+    feet: [Foot; 2]
+    grips: [Grip; 2]
+    /// Height of the body's base. It lags on steps, so stairs do not jolt.
+    base: Spring
+    /// Hips lowered so that both feet reach the ground.
+    sink: Spring
+    /// Knees giving way after a landing.
+    dip: Spring
+    glance: Spring
+    style: u64
+    /// Ticks since the last change of recording.
+    joined: u32
+    /// The last two poses, and the fading difference between what was shown and the recording.
+    last: Vec<math.Quat>
+    older: Vec<math.Quat>
+    last_hips: math.Vec3
+    older_hips: math.Vec3
+    off: Vec<Spring3>
+    off_hips: Spring3
+    /// Speeds at the moment of the change, to be compared with the new recording one tick later.
+    pace: Vec<math.Vec3>
+    pace_hips: math.Vec3
+    plain: Vec<math.Quat>
+    plain_hips: math.Vec3
+    /// Place and heading that the last pose was told from.
+    last_root: math.Vec3
+    last_yaw: f32
+    /// Ankles and hips one tick ago.
+    were: [math.Vec3; 3]
+    feel: Feel
+}
+
+/// One hand on an edge.
+@derive(Copy)
+pub struct Grip {
+    spot: math.Vec3 = math.Vec3.ZERO
+    hold: Spring = Spring {}
+}
+
+const SHUFFLE: f32 = 0.3
+/// Seconds that half of the difference between two recordings takes to fade.
+const FADE: f32 = 0.085
+
+pub fn Gait.new(at: math.Vec3, yaw: f32) -> Gait {
+    Gait {
+        body: Body { turns: [], places: [] },
+        before: Body { turns: [], places: [] },
+        roam: Roam.new(at, yaw),
+        yaw,
+        feet: [Foot {}, Foot {}],
+        grips: [Grip {}, Grip {}],
+        base: Spring { at: at.y },
+        sink: Spring {},
+        dip: Spring {},
+        glance: Spring {},
+        style: 0,
+        joined: 0,
+        last: [],
+        older: [],
+        last_hips: math.Vec3.ZERO,
+        older_hips: math.Vec3.ZERO,
+        off: Vec.filled(stage.PERSON_BONES, Spring3 {}),
+        off_hips: Spring3 {},
+        pace: Vec.filled(stage.PERSON_BONES, math.Vec3.ZERO),
+        pace_hips: math.Vec3.ZERO,
+        plain: [],
+        plain_hips: math.Vec3.ZERO,
+        last_root: at,
+        last_yaw: yaw,
+        were: [math.Vec3.ZERO; 3],
+        feel: Feel { feet: [math.Vec3.ZERO; 2], speeds: [math.Vec3.ZERO; 2], hips: math.Vec3.ZERO },
+    }
+}
+
+const ROAMING: u64 = 1
+const HOPPING: u64 = 20
+const RISING: u64 = 10
+const MOVING: u64 = 100
+
+/// Finds the body for the walker's movement in this tick. Call it once, after [[Walker.move_on]].
+pub fn Walker.animate(mut w: Walker, m: Motion, g: Ground) {
+    if !m.ready() { return }
+    let first = w.gait.last.len() == 0
+    let flying = w.doing == .Jumping || w.doing == .Falling
+    let root = w.at
+    let yaw = w.yaw
+    let style = ROAMING
+    let fresh = false
+    let pose = if w.onto is .Some(o) && o.move_at is .Some(v) {
+        root.y = o.floor
+        style = MOVING + v.first
+        m.frame(v.first, v.count, o.frame)
+    } else if w.rising is .Some(r) {
+        style = RISING
+        m.frame(m.leaps[r.hop.leap].first, m.leaps[r.hop.leap].count, r.hop.frame)
+    } else if flying || w.hop.is_some() {
+        style = HOPPING + (if w.hop is .Some(h) { h.leap } else { 0 })
+        w.in_the_air(m, g)
+    } else {
+        let again = w.gait.style != ROAMING
+        let ahead = w.ahead_of(w.gait.roam.at, w.gait.roam.yaw)
+        let (p, jumped) = w.gait.roam.step(m, w.gait.feel, ahead, w.at, w.yaw, again)
+        fresh = jumped && !again
+        root = w.gait.roam.at
+        yaw = w.gait.roam.yaw
+        p
+    }
+    if style != ROAMING { w.gait.roam.settle(w.at, w.yaw) }
+    w.gait.yaw = yaw
+    // At touchdown the base below brings the height and the speed of the fall along.
+    let landing = w.landed < TICK * 0.5
+    if style != w.gait.style { w.gait.carry_over(if landing { v3(root.x, w.gait.last_root.y, root.z) } else { root }, yaw) }
+    w.gait.last_root = root
+    w.gait.last_yaw = yaw
+    w.join(mut pose, style, fresh)
+
+    let up = w.onto.is_some() || flying || w.rising.is_some()
+    pose.lean = math.Vec3.Y.cross(w.lean.at)
+    if up {
+        w.gait.base = Spring { at: w.at.y }
+        w.gait.sink.follow(0.0, 0.05)
+    } else {
+        if landing { w.gait.base.speed = -w.impact }
+        if landing && w.hop.is_none() { w.gait.dip.speed = -std.num.min(w.impact, 7.0) * 0.25 }
+        w.gait.base.follow(w.at.y, 0.055)
+        root.y = w.gait.base.at
+    }
+    w.gait.dip.follow(0.0, 0.09)
+    let aside = wrap(w.look - yaw)
+    let interested = aside.abs() < 2.2 && w.onto.is_none() && w.doing != .Sprinting
+    w.gait.glance.follow(if interested { std.num.clamp(aside, -1.0, 1.0) * 0.7 } else { 0.0 }, 0.16)
+
+    let facing = math.Quat.from_rotation_y(yaw)
+    let body = m.stand(pose, root, facing, w.gait.glance.at, 0.0)
+    w.low.follow(if up { 0.0 } else { w.low_goal }, 0.12)
+    if (w.crouch.at > 0.001 || w.low.at > 0.002) && !up { body = w.stoop(m, pose, root, facing, body) }
+    let guide = GROUND
+    if w.onto is .Some(o) && o.move_at is .Some(v) {
+        if o.frame < v.off.to_f32() {
+            root.y = o.floor
+            w.plant(m, g, mut body, pose.touch, root)
+        } else {
+            w.let_go()
+            w.keep_out(m, mut body, o)
+            guide = WALL
+        }
+        w.hold_edge(m, mut body, o, v)
+    } else {
+        w.gait.grips = [Grip {}, Grip {}]
+        if flying || w.rising.is_some() {
+            w.let_go()
+            guide = LOOSE
+        } else {
+            w.plant(m, g, mut body, pose.touch, root)
+        }
+    }
+    w.settle_feet(m, g, mut body, guide)
+    let seen = math.Quat.from_rotation_y(-yaw)
+    for side in 0..2u64 { w.free_hands[side] = seen.mul_vec3(body.places[ARMS[side] + 2].sub(root)) }
+    w.sway = v3(body.places[0].x - w.at.x, 0.0, body.places[0].z - w.at.z)
+    w.usual.follow(body.places[0].y - root.y, if w.low.at > 0.03 || first { 0.001 } else { 0.35 })
+    w.bob = std.num.clamp(body.places[0].y - root.y - w.usual.at, -0.06, 0.06)
+    w.use_hands(m, mut body)
+    w.close_hands(m, mut body)
+
+    // What the body does now, for the next search.
+    let undo = math.Quat.from_rotation_y(-yaw)
+    let now = [body.places[FEET[0]], body.places[FEET[1]], body.places[0]]
+    let speeds = [math.Vec3.ZERO; 3]
+    if !first {
+        for i in 0..3u64 { speeds[i] = undo.mul_vec3(now[i].sub(w.gait.were[i]).scale(1.0 / TICK)) }
+    }
+    w.gait.feel = Feel {
+        feet: [undo.mul_vec3(now[0].sub(root)), undo.mul_vec3(now[1].sub(root))],
+        speeds: [speeds[0], speeds[1]],
+        hips: speeds[2],
+    }
+    w.gait.were = now
+    w.gait.before = w.gait.body.clone()
+    w.gait.body = body
+}
+
+/// Tells the last two poses from a new root. A climb measures from the foot of the wall, a walk from the top of it.
+pub fn Gait.carry_over(mut g: Gait, root: math.Vec3, yaw: f32) {
+    if g.last.len() == 0 { return }
+    let turn = math.Quat.from_rotation_y(g.last_yaw - yaw)
+    let shift = math.Quat.from_rotation_y(-yaw).mul_vec3(g.last_root.sub(root))
+    g.last_hips = turn.mul_vec3(g.last_hips).add(shift)
+    g.older_hips = turn.mul_vec3(g.older_hips).add(shift)
+    g.last[0] = turn.mul(g.last[0])
+    g.older[0] = turn.mul(g.older[0])
+}
+
+/// Lowers a body into a crouch. Nobody recorded a slow crouched walk, so this is the real upright one with the hips let
+/// down and the back bent: the feet still do what they really did.
+pub fn Walker.stoop(w: Walker, m: Motion, pose: Pose, root: math.Vec3, facing: math.Quat, upright: Body) -> Body {
+    let low = std.num.clamp(w.crouch.at, 0.0, 1.0)
+    // For something low the back bends first and the knees do the rest.
+    let bent = std.num.clamp(w.low.at * 1.5, 0.0, 1.05)
+    let knees = std.num.max(w.low.at - 0.42 * (1.0 - std.f32.cos(bent)), 0.0)
+    let sunk = std.num.min(0.26 * low + knees, 0.55)
+    let lower = Pose { hips: pose.hips.add(v3(0.0, -sunk, -0.1 * low - 0.1 * bent)), turns: pose.turns.clone(), ..pose }
+    let body = m.stand(lower, root, facing, w.gait.glance.at, std.num.min(low * 0.95 + bent, 1.2))
+    for side in 0..2u64 {
+        body.reach(m, LEGS[side], upright.places[FEET[side]])
+        for j in [FEET[side], FEET[side] + 1] { body.turns[j] = upright.turns[j] }
+        body.trail(m, FEET[side] + 1, FEET[side] + 2)
+    }
+    body
+}
+
+/// Joins a new recording to the old one: start exactly where the body is and as fast as it moves, then let the
+/// difference fade.
+pub fn Walker.join(mut w: Walker, mut pose: Pose, style: u64, fresh: bool) {
+    let count = pose.turns.len()
+    let plain = pose.turns.clone()
+    let plain_hips = pose.hips
+    if w.gait.last.len() == 0 {
+        w.gait.last = plain.clone()
+        w.gait.older = plain.clone()
+        w.gait.last_hips = pose.hips
+        w.gait.older_hips = pose.hips
+    } else if style != w.gait.style || fresh {
+        for j in 0..count {
+            // Where the old movement would have been by now. Holding the last pose instead would freeze the body for a tick.
+            let step = w.gait.last[j].mul(w.gait.older[j].conjugate())
+            w.gait.off[j] = Spring3 { at: turn_vector(step.mul(w.gait.last[j]).mul(pose.turns[j].conjugate())) }
+            w.gait.pace[j] = turn_vector(step).scale(1.0 / TICK)
+        }
+        w.gait.off_hips = Spring3 { at: w.gait.last_hips.scale(2.0).sub(w.gait.older_hips).sub(pose.hips) }
+        w.gait.pace_hips = w.gait.last_hips.sub(w.gait.older_hips).scale(1.0 / TICK)
+        w.gait.joined = 0
+    } else if w.gait.joined == 0 {
+        // Only now is it known how fast the new recording moves.
+        for j in 0..count {
+            let new = turn_vector(pose.turns[j].mul(w.gait.plain[j].conjugate())).scale(1.0 / TICK)
+            w.gait.off[j].speed = w.gait.pace[j].sub(new)
+        }
+        w.gait.off_hips.speed = w.gait.pace_hips.sub(pose.hips.sub(w.gait.plain_hips).scale(1.0 / TICK))
+        w.gait.joined = 1
+    }
+    // Someone lying down is never quite where the recording starts, and has time to get there.
+    let fade = if style == RISING { 0.2 } else { FADE }
+    w.gait.style = style
+    w.gait.plain = plain
+    w.gait.plain_hips = plain_hips
+    w.gait.older = w.gait.last.clone()
+    w.gait.older_hips = w.gait.last_hips
+    for j in 0..count {
+        if w.gait.joined > 0 { w.gait.off[j].follow(math.Vec3.ZERO, fade) }
+        pose.turns[j] = turn_from(w.gait.off[j].at).mul(pose.turns[j]).normalize_or_identity()
+        w.gait.last[j] = pose.turns[j]
+    }
+    if w.gait.joined > 0 { w.gait.off_hips.follow(math.Vec3.ZERO, fade) }
+    pose.hips = pose.hips.add(w.gait.off_hips.at)
+    w.gait.last_hips = pose.hips
+}
+
+/// Keeps each hand on the edge for as long as the recorded one held on.
+pub fn Walker.hold_edge(mut w: Walker, m: Motion, mut body: Body, o: Onto, v: Move) {
+    // Look a little ahead, so that the hand arrives when it should.
+    let soon = m.frame(v.first, v.count, o.frame + 2.5).touch
+    let now = m.frame(v.first, v.count, o.frame).touch
+    for side in 0..2u64 {
+        let bit = 4u32 << side.to_u32()
+        let grip = w.gait.grips[side]
+        let hand = body.places[ARMS[side] + 2]
+        let holding = (soon & bit) != 0 && ((now & bit) != 0 || o.frame < v.up.to_f32())
+        if holding && grip.hold.at < 0.02 {
+            // The wrist sits above and a little behind the fingers that lie on the edge.
+            let from = hand.sub(o.ledge.edge)
+            let aside = from.dot(o.aside())
+            let depth = std.num.clamp(from.dot(o.ledge.inward) + o.deeper * 0.5, -0.02, 0.12)
+            grip.spot = o.ledge.edge.add(o.aside().scale(aside)).add(o.ledge.inward.scale(depth))
+        }
+        grip.hold.follow(if holding { 1.0 } else { 0.0 }, 0.045)
+        if grip.hold.at > 0.001 {
+            let wrist = v3(grip.spot.x, o.ledge.edge.y + 0.075, grip.spot.z)
+            body.reach(m, ARMS[side], hand.lerp(wrist, std.num.min(grip.hold.at, 1.0)))
+        }
+        w.gait.grips[side] = grip
+    }
+}
+
+/// A hand that is free takes any new goal at once, one that is busy glides there.
+pub fn Walker.reach_for(mut w: Walker, side: u64, goal: math.Vec3) {
+    if w.held[side].at < 0.02 { w.hands[side] = Spring3 { at: goal } } else { w.hands[side].follow(goal, 0.04) }
+}
+
+/// Lays the hands on what is being pushed, or throws the arms out to keep the balance.
+pub fn Walker.use_hands(mut w: Walker, m: Motion, mut body: Body) {
+    w.startled.follow(0.0, 0.16)
+    let swaying = std.num.clamp(w.startled.at, 0.0, 0.75)
+    let ahead = w.ahead()
+    let left = math.Vec3.Y.cross(ahead)
+    for side in 0..2u64 {
+        let want: f32 = 0.0
+        if w.grasps[side].on {
+            want = 1.0
+            // Exactly there: what is held must not slip.
+            w.hands[side] = Spring3 { at: w.grasps[side].wrist.sub(w.at) }
+        } else if w.hold is .Some(places) {
+            want = 1.0
+            w.reach_for(side, places[side].sub(w.at))
+        } else if swaying > 0.1 && w.reaching <= 0.0 && w.onto.is_none() && w.rising.is_none() {
+            want = swaying
+            let out = left.scale(if side == 0 { 0.45 } else { -0.45 }).add(w.lean.at).add(v3(0.0, -0.18, 0.0))
+            w.reach_for(side, body.places[ARMS[side]].add(out).sub(w.at))
+        }
+        w.held[side].follow(want, if w.grasps[side].on { 0.075 } else if want > w.held[side].at { 0.05 } else { 0.1 })
+        if w.held[side].at > 0.002 {
+            let hand = body.places[ARMS[side] + 2]
+            body.reach(m, ARMS[side], hand.lerp(w.at.add(w.hands[side].at), std.num.min(w.held[side].at, 1.0)))
+        }
+    }
+}
+
+/// Keeps feet out of the wall below the edge, and out of the floor on either side of it.
+pub fn Walker.keep_out(mut w: Walker, m: Motion, mut body: Body, o: Onto) {
+    for side in 0..2u64 {
+        let ankle = body.places[FEET[side]]
+        let toe = body.places[FEET[side] + 1]
+        let goal = ankle
+        let below = o.ledge.edge.y - std.num.min(toe.y, ankle.y - 0.06)
+        let inside = std.num.max(toe.sub(o.ledge.edge).dot(o.ledge.inward) + 0.09, ankle.sub(o.ledge.edge).dot(o.ledge.inward) + 0.1)
+        // Behind something thin there is no wall any more.
+        let past = o.over && ankle.sub(o.ledge.edge).dot(o.ledge.inward) > o.ledge.deep * 0.5
+        if below > 0.0 && inside > 0.0 && !past {
+            // Just under the edge, over is nearer than out.
+            let over = (1.0 - std.f32.smoothstep(0.06, 0.2, below)) * std.f32.smoothstep(0.04, 0.16, inside)
+            goal = goal.sub(o.ledge.inward.scale(inside * std.num.min(below / 0.1, 1.0) * (1.0 - over)))
+            goal.y += below * over
+        }
+        goal.y = std.num.max(goal.y, o.base + 0.09)
+        let foot = w.gait.feet[side]
+        foot.kept.follow(goal.sub(ankle), 0.025)
+        w.gait.feet[side] = foot
+        if foot.kept.at.length() > 0.0005 { body.reach(m, LEGS[side], ankle.add(foot.kept.at)) }
+    }
+}
+
+/// Forgets where the feet stood, but not how they move.
+pub fn Walker.let_go(mut w: Walker) {
+    for side in 0..2u64 {
+        let f = w.gait.feet[side]
+        w.gait.feet[side] = Foot { clear: f.clear, kept: if f.guide == WALL { f.kept } else { Spring3 {} }, guide: f.guide, was: f.was, pace: f.pace, rest: f.rest, ground: Spring { at: w.at.y } }
+    }
+}
+
+/// The last word on both feet. When something else starts to guide them they go on from where they are, as fast as they
+/// move, and the difference fades. Toes stay above the floor.
+pub fn Walker.settle_feet(mut w: Walker, m: Motion, g: Ground, mut body: Body, guide: u64) {
+    for side in 0..2u64 {
+        let foot = w.gait.feet[side]
+        let ankle = body.places[FEET[side]]
+        if foot.guide != guide && foot.guide != 0 {
+            foot.rest = Spring3 { at: foot.was.add(foot.pace.scale(TICK)).sub(ankle), speed: math.Vec3.ZERO }
+        } else {
+            foot.rest.follow(math.Vec3.ZERO, 0.06)
+        }
+        foot.guide = guide
+        let toe = body.places[FEET[side] + 1].add(foot.rest.at)
+        let floor = g.height(toe.x, toe.z, toe.y + 0.12)
+        foot.clear.follow(std.num.max(floor + 0.012 - toe.y, 0.0), if guide == WALL { 0.03 } else { 0.012 })
+        let goal = ankle.add(foot.rest.at)
+        goal.y += foot.clear.at
+        if goal.distance(ankle) > 0.0005 { body.reach(m, LEGS[side], goal) }
+        let now = body.places[FEET[side]]
+        foot.pace = if foot.was == math.Vec3.ZERO { math.Vec3.ZERO } else { now.sub(foot.was).scale(1.0 / TICK) }
+        foot.was = now
+        w.gait.feet[side] = foot
+    }
+}
+
+/// Keeps feet still while they are down, on whatever is really under them.
+pub fn Walker.plant(mut w: Walker, m: Motion, g: Ground, mut body: Body, touch: u32, root: math.Vec3) {
+    let still = w.speed() < 0.12
+    let deepest: f32 = 0.0
+    let goals = [math.Vec3.ZERO, math.Vec3.ZERO]
+    for side in 0..2u64 {
+        let foot = w.gait.feet[side]
+        let ankle = body.places[FEET[side]]
+        let above = ankle.y - root.y
+        let want = v3(ankle.x, 0.0, ankle.z)
+        let fade = std.f32.exp(-TICK * 11.0)
+        let lift: f32 = 0.0
+
+        if foot.shuffle > 0.0 {
+            foot.shuffle -= TICK
+            let u = std.num.clamp(1.0 - foot.shuffle / SHUFFLE, 0.0, 1.0)
+            foot.gap = foot.spot.sub(want).scale(1.0 - std.f32.smoothstep(0.0, 1.0, u))
+            lift = std.f32.sin(u * std.f32.PI) * 0.06
+            if foot.shuffle <= 0.0 { foot.gap = math.Vec3.ZERO }
+        } else if (touch >> side.to_u32()) & 1 != 0 {
+            if !foot.down {
+                foot.down = true
+                foot.spot = want.add(foot.gap)
+            }
+            foot.gap = foot.spot.sub(want)
+            let off = foot.gap.length()
+            if still && off > 0.07 {
+                if w.gait.feet[1 - side].shuffle <= 0.0 {
+                    foot.shuffle = SHUFFLE
+                    foot.down = false
+                }
+            } else if off > 0.22 {
+                foot.down = false
+                foot.gap = foot.gap.scale(0.9)
+            }
+        } else {
+            foot.down = false
+            foot.gap = foot.gap.scale(fade)
+        }
+
+        let spot = want.add(foot.gap)
+        let ground = g.height(spot.x, spot.z, w.at.y + STEP)
+        // A foot over a drop hangs level with the other one instead of stretching down.
+        if ground < w.at.y - 0.45 { ground = w.at.y }
+        // A swinging foot rises for the step it is about to reach.
+        if !foot.down {
+            let soon = spot.add(foot.pace.scale(0.13))
+            ground = std.num.max(ground, g.height(soon.x, soon.z, w.at.y + STEP))
+        }
+        foot.ground.follow(ground, if foot.down { 0.02 } else { 0.045 })
+        let height = foot.ground.at
+        // Up means over the edge of the next step, not through it.
+        if !foot.down { height = std.num.max(height, g.height(spot.x, spot.z, w.at.y + STEP) - 0.02) }
+        deepest = std.num.min(deepest, height - root.y)
+        goals[side] = v3(spot.x, height + above + lift, spot.z)
+        w.gait.feet[side] = foot
+    }
+
+    w.gait.sink.follow(std.num.max(deepest, -0.42), 0.07)
+    let drop = v3(0.0, w.gait.sink.at + w.gait.dip.at, 0.0)
+    for j in 0..body.places.len() { body.places[j] = body.places[j].add(drop) }
+    for side in 0..2u64 {
+        body.reach(m, LEGS[side], goals[side])
+        let spot = goals[side]
+        let up = g.facing(spot.x, spot.z, g.height(spot.x, spot.z, w.at.y + STEP))
+        if up.y < 0.999 { body.tip(m, FEET[side], arc(math.Vec3.Y, up)) }
+    }
+}

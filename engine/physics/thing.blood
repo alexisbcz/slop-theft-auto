@@ -1,0 +1,122 @@
+namespace physics
+
+/// Seconds in one tick, and in one of the smaller steps it is split into.
+const TICK: f32 = 1.0 / 60.0
+const SPLIT: u64 = 4
+const STEP: f32 = TICK / 4.0
+const GRAVITY: f32 = 9.81
+const INCH: f32 = 0.02
+
+/// A box or a ball. Without mass it never moves.
+@derive(Copy)
+pub struct Thing {
+    pub at: math.Vec3
+    pub turn: math.Quat = math.Quat.IDENTITY
+    /// Half the size of a box.
+    pub half: math.Vec3 = math.Vec3.ZERO
+    /// More than zero for a ball.
+    pub radius: f32 = 0.0
+    pub mass: f32 = 0.0
+    pub grip: f32 = 0.5
+    pub bounce: f32 = 0.0
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    /// Turning speed, as an axis times radians per second.
+    pub spin: math.Vec3 = math.Vec3.ZERO
+    /// Things with the same number other than 0 belong together. `part` tells them apart, and those whose bit is set in
+    /// `shuns` pass through this one.
+    pub group: u32 = 0
+    pub part: u32 = 0
+    pub shuns: u32 = 0
+    /// Whoever has it in the hands, counted from 1. It does not bump into them.
+    pub holder: u32 = 0
+    /// Not here at all for now. Nothing meets it.
+    pub gone: bool = false
+    /// Hangs from something, so nobody can stand on it.
+    pub hangs: bool = false
+    /// Lies still and costs nothing until something touches it.
+    pub asleep: bool = false
+    still: f32 = 0.0
+    /// One over mass, and over what resists turning about each of its own axes.
+    light: f32 = 0.0
+    loose: math.Vec3 = math.Vec3.ZERO
+    /// Travelled and turned since contacts were found in this tick.
+    moved: math.Vec3 = math.Vec3.ZERO
+    turned: math.Vec3 = math.Vec3.ZERO
+}
+
+pub fn Thing.box(at: math.Vec3, size: math.Vec3, mass: f32) -> Thing {
+    let h = size.scale(0.5)
+    let k = 3.0 / std.num.max(mass, 0.001)
+    Thing {
+        at,
+        half: h,
+        mass,
+        light: if mass > 0.0 { 1.0 / mass } else { 0.0 },
+        loose: if mass > 0.0 {
+            v3(k / (h.y * h.y + h.z * h.z), k / (h.x * h.x + h.z * h.z), k / (h.x * h.x + h.y * h.y))
+        } else { math.Vec3.ZERO },
+    }
+}
+
+pub fn Thing.ball(at: math.Vec3, radius: f32, mass: f32) -> Thing {
+    // Hollow, like balls that people play with.
+    let k = 1.5 / (std.num.max(mass, 0.001) * radius * radius)
+    Thing { at, radius, mass, light: 1.0 / mass, loose: v3(k, k, k), bounce: 0.6 }
+}
+
+pub fn Thing.turned(t: Thing, turn: math.Quat) -> Thing { Thing { turn, ..t } }
+
+pub fn Thing.feels(t: Thing, grip: f32, bounce: f32) -> Thing { Thing { grip, bounce, ..t } }
+
+/// Thin things spin so easily that joints cannot hold them. This makes them a little harder to turn.
+pub fn Thing.steady(t: Thing, least: f32) -> Thing {
+    let most = 1.0 / least
+    Thing { loose: v3(std.num.min(t.loose.x, most), std.num.min(t.loose.y, most), std.num.min(t.loose.z, most)), ..t }
+}
+
+/// One of the parts of something bigger; it passes through the parts whose bits are in `shuns`.
+pub fn Thing.belongs(t: Thing, group: u32, part: u32, shuns: u32) -> Thing { Thing { group, part, shuns, ..t } }
+
+pub fn Thing.is_ball(t: Thing) -> bool { t.radius > 0.0 }
+
+/// How far it reaches from its middle.
+pub fn Thing.reach(t: Thing) -> f32 { if t.radius > 0.0 { t.radius } else { t.half.length() } }
+
+pub fn Thing.axis(t: Thing, i: u64) -> math.Vec3 {
+    t.turn.mul_vec3(if i == 0 { v3(1.0, 0.0, 0.0) } else if i == 1 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) })
+}
+
+/// Speed of the point at `arm` from the middle.
+pub fn Thing.speed_at(t: Thing, arm: math.Vec3) -> math.Vec3 { t.velocity.add(t.spin.cross(arm)) }
+
+/// How a twist, given in the world, changes the spin.
+pub fn Thing.give(t: Thing, twist: math.Vec3) -> math.Vec3 {
+    if t.radius > 0.0 { return twist.scale(t.loose.x) }
+    let own = t.turn.conjugate().mul_vec3(twist)
+    t.turn.mul_vec3(v3(own.x * t.loose.x, own.y * t.loose.y, own.z * t.loose.z))
+}
+
+/// Pushes at a point `arm` from the middle, in newton seconds.
+pub fn Thing.push(mut t: Thing, impulse: math.Vec3, arm: math.Vec3) {
+    t.velocity = t.velocity.add(impulse.scale(t.light))
+    t.spin = t.spin.add(t.give(arm.cross(impulse)))
+}
+
+pub fn Thing.ignores(t: Thing, o: Thing) -> bool { t.group != 0 && t.group == o.group && (t.shuns >> o.part) & 1 != 0 }
+
+pub fn Thing.wake(mut t: Thing) {
+    t.asleep = false
+    t.still = 0.0
+}
+
+/// The nearest place on or in a box.
+pub fn Thing.nearest(t: Thing, p: math.Vec3) -> math.Vec3 {
+    let own = t.turn.conjugate().mul_vec3(p.sub(t.at))
+    let h = t.half
+    let q = v3(std.num.clamp(own.x, -h.x, h.x), std.num.clamp(own.y, -h.y, h.y), std.num.clamp(own.z, -h.z, h.z))
+    t.at.add(t.turn.mul_vec3(q))
+}
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+priv fn part(v: math.Vec3, i: u64) -> f32 { if i == 0 { v.x } else if i == 1 { v.y } else { v.z } }

@@ -1,0 +1,506 @@
+namespace people
+
+// Taking, carrying, putting down and throwing. What is carried stays a thing of the world with its own weight: the arms
+// pull it to where it is carried, with limited strength, so it still bumps into walls and can be knocked away. The
+// hands always go where the thing really is.
+
+@derive(Copy, Eq)
+pub enum Hold {
+    /// Between two flat hands, in front of the belly.
+    Both
+    /// By its handle, with the arm down.
+    Side
+    /// Upright in one fist.
+    Fist
+}
+
+@derive(Copy, Eq)
+pub enum Stage {
+    /// Walking up to it, then stretching the hands.
+    Reaching
+    Holding
+    Lowering
+    Throwing
+}
+
+/// Something in the hands, or about to be.
+@derive(Copy)
+pub struct Carry {
+    /// Its number in the world.
+    pub thing: u64
+    pub how: Hold
+    pub stage: Stage
+    seconds: f32 = 0.0
+    /// Where each palm lies and which way the surface faces there, as the thing sees it.
+    palms: [math.Vec3; 2]
+    faces: [math.Vec3; 2]
+    /// How it is turned, half its size and where its middle goes, as the walker sees it: x to the left, z ahead.
+    turn: math.Quat
+    half: math.Vec3
+    carried: math.Vec3
+    /// Where its middle should be now, on the way there.
+    spot: Spring3 = Spring3 {}
+    /// Where it goes when it is put down or thrown, in the world.
+    goal: math.Vec3 = math.Vec3.ZERO
+}
+
+/// A handle on top of a thing, in its own space.
+@derive(Copy)
+pub struct Handle {
+    pub thing: u64
+    pub at: math.Vec3
+}
+
+/// What one hand holds: the wrist's place, where fingers and palm point, and how far the fingers close.
+@derive(Copy)
+pub struct Grasp {
+    on: bool = false
+    wrist: math.Vec3 = math.Vec3.ZERO
+    fingers: math.Vec3 = math.Vec3.ZERO
+    palm: math.Vec3 = math.Vec3.ZERO
+    curl: f32 = 0.0
+}
+
+/// The heaviest thing that one person lifts, in kilograms.
+pub const LIFTS: f32 = 45.0
+/// The widest thing that fits between two hands, halved.
+const SPAN: f32 = 0.42
+/// Upper arm and forearm together, not quite straight.
+const ARM: f32 = 0.53
+const SHOULDER: math.Vec3 = math.Vec3 { x: 0.19, y: 1.44, z: 0.0 }
+/// From the wrist to the middle of the palm, and from the hand's bones to its skin.
+const PALM: f32 = 0.085
+const SKIN: f32 = 0.028
+const ARMS_AROUND: f32 = 0.22
+const THROW_AT: f32 = 0.17
+const THROW_ENDS: f32 = 0.28
+
+/// The thing this walker would take now, plus one, or 0.
+pub fn Place.takeable(p: Place, k: u64) -> u64 {
+    let w = p.walkers[k]
+    if w.carry.is_some() || w.fall.is_some() || w.rising.is_some() || w.onto.is_some() || w.rise != 0.0 { return 0 }
+    let ahead = w.ahead()
+    let (s, c) = std.f32.sin_cos(w.look)
+    let look = v3(s, 0.0, c)
+    let best: f32 = 3.0
+    let found: u64 = 0
+    for i in 0..p.world.things.len() {
+        let t = p.world.things[i]
+        if t.gone || t.hangs || t.mass == 0.0 || t.mass > LIFTS || t.group != 0 || t.holder != 0 { continue }
+        let d = v3(t.at.x - w.at.x, 0.0, t.at.z - w.at.z)
+        let far = d.length()
+        if far > 1.7 || t.at.y < w.at.y - 0.1 || t.at.y > w.at.y + 1.7 { continue }
+        let near = std.num.max(far - (if t.is_ball() { t.radius } else { t.reach() * 0.6 }), 0.0)
+        let way = d.normalize_or_zero()
+        if near > 0.95 || way.dot(ahead) < 0.3 { continue }
+        if !t.is_ball() && std.num.min(t.half.x, std.num.min(t.half.y, t.half.z)) > SPAN { continue }
+        // The nearest one, but looking straight at something counts for more.
+        let score = near + std.f32.sqrt(std.num.max(2.0 - 2.0 * way.dot(look), 0.0)) * 1.3
+        if score < best && !p.stood_on(i + 1) {
+            best = score
+            found = i + 1
+        }
+    }
+    found
+}
+
+priv fn Place.stood_on(p: Place, loose: u64) -> bool {
+    for k in 0..p.walkers.len() { if p.under(k) == loose { return true } }
+    false
+}
+
+/// Plans how to hold a thing: how to turn it, and where the hands go.
+pub fn Place.plan(p: Place, k: u64, i: u64) -> Carry {
+    let t = p.world.things[i]
+    let yaw = p.walkers[k].yaw
+    let seen = math.Quat.from_rotation_y(-yaw).mul(t.turn).normalize_or_identity()
+    let left = v3(1.0, 0.0, 0.0)
+    let handle: Option<math.Vec3> = .None
+    for h in p.handles { if h.thing == i { handle = .Some(h.at) } }
+    let sizes = [t.half.x, t.half.y, t.half.z]
+    let long: u64 = if t.is_ball() { 0 } else if sizes[1] >= sizes[0] && sizes[1] >= sizes[2] { 1 } else if sizes[0] >= sizes[2] { 0 } else { 2 }
+    let thick: f32 = 0.0
+    for j in 0..3u64 { if j != long { thick = std.num.max(thick, sizes[j]) } }
+    let small = if t.is_ball() { t.radius < 0.05 } else { thick < 0.05 && sizes[long] < 0.3 }
+    let how: Hold = if handle.is_some() { .Side } else if small { .Fist } else { .Both }
+
+    // The nearest way round in which it sits square to the body. Bottles and cases go upright.
+    let up = if handle is .Some(at) { at.normalize_or_zero() } else { unit(long) }
+    if how == .Both {
+        for j in 0..3u64 { if seen.mul_vec3(unit(j)).y.abs() > seen.mul_vec3(up).y.abs() { up = unit(j) } }
+    }
+    if how != .Side && seen.mul_vec3(up).y < 0.0 { up = up.neg() }
+    let turn = math.Quat.from_rotation_arc(seen.mul_vec3(up), math.Vec3.Y).mul(seen)
+    let side = turn.mul_vec3(if up.x.abs() > 0.5 { unit(1) } else { unit(0) })
+    let angle = std.f32.atan2(-side.z, side.x)
+    let quarter = std.f32.PI * 0.5
+    turn = math.Quat.from_rotation_y(std.f32.round(angle / quarter) * quarter - angle).mul(turn).normalize_or_identity()
+    // A ball has no wrong way round.
+    if t.is_ball() { turn = seen }
+    let half = t.spread(turn)
+    // Narrow side between the hands when the other does not fit, long side ahead for a case.
+    if (how == .Both && half.x > SPAN) || (how == .Side && half.x > half.z) {
+        turn = math.Quat.from_rotation_y(quarter).mul(turn)
+        half = v3(half.z, half.y, half.x)
+    }
+
+    let own = turn.conjugate()
+    let c = Carry { thing: i, how, stage: .Reaching, palms: [math.Vec3.ZERO; 2], faces: [math.Vec3.ZERO; 2], turn, half, carried: math.Vec3.ZERO }
+    match how {
+        .Side => {
+            let at = turn.mul_vec3(handle.unwrap_or(math.Vec3.ZERO))
+            c.carried = v3(-0.27, 0.84, 0.04).sub(at)
+            c.palms[1] = own.mul_vec3(at)
+            c.faces[1] = own.mul_vec3(left.neg())
+        }
+        .Fist => {
+            c.carried = v3(-0.23, 1.08, 0.34)
+            c.palms[1] = own.mul_vec3(v3(-half.x, -half.y * 0.25, 0.0))
+            c.faces[1] = own.mul_vec3(left.neg())
+        }
+        .Both => {
+            let high = -half.y * 0.25
+            let y = std.num.max(std.num.min(1.06 - high, 1.42 - half.y), half.y + 0.25)
+            let z = ARMS_AROUND + half.z
+            // As far round the sides as the arms reach.
+            let aside = half.x + SKIN - SHOULDER.x
+            let down = SHOULDER.y - (y + high)
+            let ahead = std.f32.sqrt(std.num.max(0.25 - aside * aside - down * down, 0.01))
+            c.carried = v3(0.0, y, z)
+            let round = t.is_ball()
+            let depth = std.num.clamp(ahead + PALM * 0.7 - z, -half.z * 0.8, 0.0)
+            for s in 0..2u64 {
+                let out: f32 = if s == 0 { 1.0 } else { -1.0 }
+                let face = if round { v3(out, -0.25, depth / half.z * 0.5).normalize_or_zero() } else { left.scale(out) }
+                c.palms[s] = own.mul_vec3(if round { face.scale(t.radius) } else { v3(out * half.x, high, depth) })
+                c.faces[s] = own.mul_vec3(face)
+            }
+        }
+    }
+    c
+}
+
+/// Half the room it takes along each axis when it is turned like this.
+priv fn physics.Thing.spread(t: physics.Thing, turn: math.Quat) -> math.Vec3 {
+    if t.is_ball() { return v3(t.radius, t.radius, t.radius) }
+    let (a, b, c) = (turn.mul_vec3(v3(t.half.x, 0.0, 0.0)), turn.mul_vec3(v3(0.0, t.half.y, 0.0)), turn.mul_vec3(v3(0.0, 0.0, t.half.z)))
+    v3(a.x.abs() + b.x.abs() + c.x.abs(), a.y.abs() + b.y.abs() + c.y.abs(), a.z.abs() + b.z.abs() + c.z.abs())
+}
+
+/// Starts, changes or ends a carry as asked, and gives back what the legs should do meanwhile.
+pub fn Place.handle_things(mut p: Place, k: u64, asked: Wish) -> Wish {
+    let wish = asked
+    let w = p.walkers[k].clone()
+    let free = w.fall.is_none() && w.rising.is_none() && w.onto.is_none()
+    let .Some(old) = w.carry else {
+        if !wish.take { return wish }
+        let found = p.takeable(k)
+        if found == 0 {
+            // Nothing to take, so the same button pushes.
+            wish.shove = true
+        } else {
+            p.walkers[k].carry = .Some(p.plan(k, found - 1))
+            p.world.things[found - 1].holder = k.to_u32() + 1
+        }
+        return wish
+    }
+    if !free || wish.drop {
+        p.let_go(k)
+        return wish
+    }
+    let c = old
+    c.seconds += TICK
+    let t = p.world.things[c.thing]
+    let ahead = w.ahead()
+    // Hands that are full do not climb.
+    if w.edge_ahead(p.ground).is_some() || t.mass > 10.0 { wish.jump = false }
+    wish.shove = false
+    if c.stage == .Reaching {
+        let to = v3(t.at.x - w.at.x, 0.0, t.at.z - w.at.z)
+        let far = to.length()
+        if wish.go.dot(to) < -0.3 * far || c.seconds > 3.0 || wish.take || t.gone {
+            p.let_go(k)
+            return wish
+        }
+        // Where to hold it changes while turning to it, and while it still rolls.
+        c = Carry { seconds: c.seconds, ..p.plan(k, c.thing) }
+        let low = std.num.clamp(0.9 - (t.at.y - w.at.y), 0.0, 0.8)
+        let stand = if c.how == .Both { c.carried.z + low * 0.2 } else { 0.42 }
+        let gap = far - stand
+        wish.jump = false
+        wish.crouch = false
+        wish.sprint = false
+        wish.walk = true
+        wish.go = if gap > 0.03 { to.normalize_or_zero().scale(std.num.clamp(gap * 3.0, 0.3, 1.0)) } else if gap < -0.1 { to.normalize_or_zero().scale(-0.7) } else { math.Vec3.ZERO }
+        wish.face = .Some(std.f32.atan2(to.x, to.z))
+        // The hands start on the last step.
+        let near = gap < 0.22 && gap > -0.2 && to.normalize_or_zero().dot(ahead) > 0.97
+        if near { p.walkers[k].stretch = true }
+        let there = w.stretch && w.has_reached(c)
+        if there {
+            c.stage = .Holding
+            c.seconds = 0.0
+            c.spot = Spring3 { at: w.seen_from(t.at) }
+        }
+    } else {
+        wish.load = t.mass
+        if c.stage == .Holding && wish.toss {
+            c.stage = .Throwing
+            c.seconds = 0.0
+        } else if c.stage == .Holding && wish.take && c.seconds > 0.25 {
+            c.stage = .Lowering
+            c.seconds = 0.0
+            c.goal = p.free_spot(k, c)
+        }
+        if c.stage == .Lowering {
+            // A step closer when it goes further away than the arms like.
+            let to = v3(c.goal.x - w.at.x, 0.0, c.goal.z - w.at.z)
+            let gap = to.length() - RADIUS - c.half.z - 0.24
+            wish.go = if gap > 0.0 { to.normalize_or_zero().scale(std.num.clamp(gap * 4.0, 0.25, 0.8)) } else { math.Vec3.ZERO }
+            wish.walk = true
+            wish.sprint = false
+            wish.jump = false
+            let d = t.at.sub(c.goal)
+            if (std.f32.hypot(d.x, d.z) < 0.05 && d.y < 0.012) || c.seconds > 1.6 {
+                p.world.things[c.thing].velocity = math.Vec3.ZERO
+                p.world.things[c.thing].spin = math.Vec3.ZERO
+                p.let_go(k)
+                return wish
+            }
+        }
+        if c.stage == .Throwing {
+            wish.sprint = false
+            wish.jump = false
+            wish.face = .Some(wish.look)
+            // Turns to where it goes before letting fly.
+            if wrap(wish.look - w.yaw).abs() > 0.5 { c.seconds = std.num.min(c.seconds, THROW_AT) }
+            if c.seconds >= THROW_ENDS {
+                let aim = if wish.aim == math.Vec3.ZERO { ahead } else { wish.aim.normalize_or_zero() }
+                // About as much work for anything heavy, and an arm is only so fast.
+                let pace = std.num.min(std.f32.sqrt((if c.how == .Both { 260.0 } else { 160.0 }) / t.mass), 13.0)
+                t.velocity = aim.scale(pace).add(v3(0.0, 0.8, 0.0)).add(w.velocity)
+                t.spin = if c.how == .Fist { v3(ahead.z, 0.0, -ahead.x).scale(9.0) } else { math.Vec3.ZERO }
+                p.world.things[c.thing] = t
+                p.let_go(k)
+                return wish
+            }
+        }
+    }
+    p.walkers[k].carry = .Some(c)
+    wish
+}
+
+/// Opens the hands. The thing goes on as it moves.
+pub fn Place.let_go(mut p: Place, k: u64) {
+    if p.walkers[k].carry is .Some(c) {
+        p.world.things[c.thing].holder = 0
+        p.world.things[c.thing].wake()
+    }
+    p.walkers[k].carry = .None
+    p.walkers[k].stretch = false
+    p.walkers[k].grasps = [Grasp {}; 2]
+}
+
+/// A place in the world as the walker sees it, and back.
+priv fn Walker.seen_from(w: Walker, at: math.Vec3) -> math.Vec3 { math.Quat.from_rotation_y(-w.shown_yaw()).mul_vec3(at.sub(w.middle())) }
+
+priv fn Walker.out_there(w: Walker, spot: math.Vec3) -> math.Vec3 { math.Quat.from_rotation_y(w.shown_yaw()).mul_vec3(spot).add(w.middle()) }
+
+priv fn Walker.shown_yaw(w: Walker) -> f32 { if w.gait.body.places.len() == 0 { w.yaw } else { w.gait.yaw } }
+
+/// On the floor below the hips that are shown, which sway around the walker's place.
+priv fn Walker.middle(w: Walker) -> math.Vec3 { w.at.add(w.sway) }
+
+/// Whether the hands arrived where they want to be.
+priv fn Walker.has_reached(w: Walker, c: Carry) -> bool {
+    // Without a body there are no arms to wait for.
+    if w.gait.body.places.len() == 0 { return c.seconds > 0.5 }
+    for s in 0..2u64 {
+        if !w.grasps[s].on { if c.how == .Both || s == 1 { return false } else { continue } }
+        if w.held[s].at < 0.94 { return false }
+        if w.gait.body.places[ARMS[s] + 2].distance(w.grasps[s].wrist) > (if c.seconds > 1.3 { 0.16 } else { 0.05 }) { return false }
+    }
+    true
+}
+
+/// Where a thing can be put down: with all of it on the same level, and rather on a table than on the floor before it.
+priv fn Place.free_spot(p: Place, k: u64, c: Carry) -> math.Vec3 {
+    let w = p.walkers[k]
+    let left = math.Vec3.Y.cross(w.ahead())
+    let from = w.at.add(left.scale(if c.how == .Both { 0.0 } else { -0.2 }))
+    // Heavy boxes keep people a little further away.
+    let room = RADIUS + c.half.z + (if p.world.things[c.thing].mass >= physics.FIRM { 0.18 } else { 0.06 })
+    let best = math.Vec3.ZERO
+    let level = false
+    for i in 0..9u64 {
+        let at = from.add(w.ahead().scale(room + i.to_f32() * 0.08))
+        let high: f32 = 0.0
+        let low: f32 = 100.0
+        for (x, z) in [(0.0f32, 0.0f32), (0.9, 0.9), (0.9, -0.9), (-0.9, 0.9), (-0.9, -0.9)] {
+            let q = at.add(left.scale(x * c.half.x)).add(w.ahead().scale(z * c.half.z))
+            let h = p.ground.height(q.x, q.z, w.at.y + 1.35)
+            high = std.num.max(high, h)
+            low = std.num.min(low, h)
+        }
+        let spot = v3(at.x, high + c.half.y + 0.004, at.z)
+        let flat = high - low < 0.02
+        if i == 0 || (flat && (!level || spot.y > best.y + 0.02)) { best = spot }
+        level = level || flat
+    }
+    best
+}
+
+/// The arms pull the thing to where it should be, as hard as arms can.
+pub fn Place.pull(mut p: Place, k: u64) {
+    let w = p.walkers[k]
+    let .Some(old) = w.carry else { return }
+    let c = old
+    if c.stage == .Reaching { return }
+    let t = p.world.things[c.thing]
+    let want = c.carried
+    let quick: f32 = 0.19 + t.mass * 0.003
+    match c.stage {
+        .Lowering => {
+            want = w.seen_from(c.goal)
+            // First above the place, then down onto it.
+            let off = std.f32.hypot(c.spot.at.x - want.x, c.spot.at.z - want.z)
+            // A little too low, so that it really arrives.
+            want.y -= 0.03
+            if off > 0.08 { want.y = std.num.max(want.y + 0.08, std.num.min(c.spot.at.y, 1.3)) }
+        }
+        .Throwing => {
+            quick = 0.045 + t.mass * 0.001
+            let back = c.seconds < THROW_AT
+            want = if c.how == .Both {
+                if back { v3(0.0, std.num.max(1.2, c.carried.y), c.carried.z - 0.02) } else { v3(0.0, 1.42, c.carried.z + 0.3) }
+            } else if c.how == .Fist {
+                if back { v3(-0.3, 1.62, -0.12) } else { v3(-0.16, 1.66, 0.42) }
+            } else {
+                if back { c.carried.add(v3(0.0, 0.1, -0.35)) } else { c.carried.add(v3(0.0, 0.3, 0.5)) }
+            }
+        }
+        _ => {
+            want.y -= w.crouch.at * 0.32
+            want.z += w.crouch.at * 0.1
+            // The step comes through a little, less in a hand that can even it out.
+            want.y += w.bob * (if c.how == .Side { 1.0 } else { 0.7 })
+            if c.how == .Side && w.free_hands[1] != math.Vec3.ZERO { want.z += std.num.clamp(w.free_hands[1].z * 0.35, -0.12, 0.12) }
+            // Up before in, over the edge of whatever it stood on.
+            if want.y - c.spot.at.y > 0.12 { want = v3(c.spot.at.x, want.y, std.num.max(c.spot.at.z, want.z)) }
+        }
+    }
+    c.spot.follow(want, quick)
+    let goal = w.out_there(c.spot.at)
+    let off = goal.sub(t.at)
+    let around = math.Quat.from_rotation_y(w.shown_yaw())
+    let pace = w.velocity.add(around.mul_vec3(c.spot.speed)).add(off.scale(14.0))
+    let change = pace.sub(t.velocity)
+    // Newtons that are left after holding it up.
+    let most = (12.0 + 420.0 / (t.mass + 2.0)) * TICK
+    if c.stage == .Throwing { most = most * 2.5 }
+    let size = change.length()
+    if size > most { change = change.scale(most / size) }
+    t.velocity = t.velocity.add(change).add(v3(0.0, GRAVITY * TICK, 0.0))
+    let twist = turn_vector(around.mul(c.turn).mul(t.turn.conjugate())).scale(12.0)
+    let turned = twist.sub(t.spin)
+    let firm = 40.0 * TICK
+    let sharp = turned.length()
+    t.spin = t.spin.add(if sharp > firm { turned.scale(firm / sharp) } else { turned })
+    t.wake()
+    p.world.things[c.thing] = t
+    p.walkers[k].carry = .Some(c)
+}
+
+/// After the world moved: the hands go to where the thing is now, or lose it.
+pub fn Place.grasp(mut p: Place, k: u64) {
+    p.walkers[k].low_goal = 0.0
+    let .Some(c) = p.walkers[k].carry else { return }
+    let t = p.world.things[c.thing]
+    if c.stage != .Reaching {
+        let off = p.walkers[k].out_there(c.spot.at).sub(t.at)
+        if off.length() > 0.5 {
+            p.let_go(k)
+            return
+        }
+        // What the thing runs into stops whoever carries it.
+        let flat = v3(off.x, 0.0, off.z)
+        let far = flat.length()
+        if far > 0.05 && c.stage == .Holding {
+            let way = flat.scale(1.0 / far)
+            let next = p.walkers[k].at.sub(way.scale((far - 0.05) * 0.3))
+            let free = p.ground.push_out(next, RADIUS, STEP, TALL)
+            p.walkers[k].at = v3(free.x, p.walkers[k].at.y, free.z)
+            let into = p.walkers[k].velocity.dot(way)
+            if into > 0.0 { p.walkers[k].velocity = p.walkers[k].velocity.sub(way.scale(into * std.num.min((far - 0.05) * 6.0, 1.0))) }
+        }
+    } else if !p.walkers[k].stretch {
+        return
+    }
+    let around = math.Quat.from_rotation_y(p.walkers[k].shown_yaw())
+    let ahead = around.mul_vec3(v3(0.0, 0.0, 1.0))
+    let low: f32 = 0.0
+    for s in 0..2u64 {
+        if s == 0 && c.how != .Both { continue }
+        let at = t.at.add(t.turn.mul_vec3(c.palms[s]))
+        let palm = t.turn.mul_vec3(c.faces[s]).neg().normalize_or_zero()
+        let shoulder = p.walkers[k].shoulder(s)
+        // A straight wrist, as far as the palm allows.
+        let along = at.sub(shoulder).normalize_or_zero().add(ahead.scale(if c.how == .Side { 0.0 } else { 0.7 }))
+        let fingers = along.sub(palm.scale(along.dot(palm))).normalize_or_zero()
+        let wrist = at.sub(fingers.scale(PALM)).sub(palm.scale(SKIN))
+        p.walkers[k].grasps[s] = Grasp { on: true, wrist, fingers, palm, curl: if c.how == .Both { 0.16 } else if c.how == .Side { 1.25 } else { 0.85 } }
+        // How far the shoulders have to come down for the arm to reach.
+        let d = p.walkers[k].seen_from(wrist)
+        let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+        let away = std.num.min(std.f32.hypot(d.x - SHOULDER.x * side, d.z), 0.5)
+        low = std.num.max(low, SHOULDER.y - std.f32.sqrt(ARM * ARM - away * away) - d.y)
+    }
+    p.walkers[k].low_goal = std.num.clamp(low, 0.0, 1.0)
+    // Leaning back against the weight.
+    if c.stage != .Reaching { p.walkers[k].lean.follow(ahead.scale(-std.num.min(t.mass * 0.0055, 0.2)), 0.13) }
+}
+
+priv fn Walker.shoulder(w: Walker, s: u64) -> math.Vec3 {
+    if w.gait.body.places.len() > 0 { return w.gait.body.places[ARMS[s]] }
+    w.out_there(v3(if s == 0 { SHOULDER.x } else { -SHOULDER.x }, SHOULDER.y, 0.0))
+}
+
+/// Puts the hands on what they hold, after everything else moved the arms.
+pub fn Walker.close_hands(mut w: Walker, m: Motion, mut body: Body) {
+    for s in 0..2u64 {
+        let g = w.grasps[s]
+        w.grip[s].follow(if g.on { 1.0 } else { 0.0 }, 0.07)
+        if g.on { w.kept[s] = g }
+        let share = std.num.clamp(w.grip[s].at, 0.0, 1.0)
+        if share < 0.004 { continue }
+        let k = w.kept[s]
+        let hand = ARMS[s] + 2
+        let out: f32 = if s == 0 { 1.0 } else { -1.0 }
+        // In the pose that bones are measured in, fingers point away from the body and palms down.
+        let x = k.fingers.scale(out)
+        let y = k.palm.neg()
+        let first = math.Quat.from_rotation_arc(v3(1.0, 0.0, 0.0), x)
+        let was = first.mul_vec3(math.Vec3.Y)
+        let hold = math.Quat.from_axis_angle(x, std.f32.atan2(x.dot(was.cross(y)), was.dot(y))).mul(first).normalize_or_identity()
+        let goal = hold.mul(m.rest(hand))
+        // The forearm takes half of the turn, as the two bones in it do.
+        let along = body.places[hand].sub(body.places[hand - 1]).normalize_or_zero()
+        let change = turn_vector(goal.mul(body.turns[hand].conjugate())).scale(share)
+        let twist = change.dot(along)
+        body.turns[hand - 1] = math.Quat.from_axis_angle(along, twist * 0.5).mul(body.turns[hand - 1]).normalize_or_identity()
+        let old = body.turns[hand]
+        body.turns[hand] = turn_from(change).mul(old).normalize_or_identity()
+        for j in 1..HAND_BONES {
+            let bone = hand + j
+            let thumb = j > 12
+            let bend = k.curl * (((j - 1) % 3) + 1).to_f32() * (if thumb { 0.25 } else { 0.85 })
+            let there = hold.mul(math.Quat.from_rotation_z(-out * bend)).mul(m.rest(bone))
+            let turned = old.conjugate().mul(body.turns[bone])
+            let here = body.turns[hand].mul(turned)
+            body.turns[bone] = turn_from(turn_vector(there.mul(here.conjugate())).scale(share)).mul(here).normalize_or_identity()
+        }
+        body.trail(m, hand + 1, hand + HAND_BONES)
+    }
+}
+
+priv fn unit(i: u64) -> math.Vec3 { if i == 0 { v3(1.0, 0.0, 0.0) } else if i == 1 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) } }

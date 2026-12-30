@@ -1,0 +1,187 @@
+namespace physics
+
+/// Where two things touch, or are about to.
+@derive(Copy)
+priv struct Spot {
+    at: math.Vec3
+    /// Metres between them there. Less than zero is overlap.
+    gap: f32
+}
+
+/// The way from the first thing to the second, and up to eight spots.
+priv struct Meeting {
+    way: math.Vec3
+    spots: Vec<Spot>
+}
+
+/// How far apart two boxes are along a direction from `a` to `b`.
+priv fn apart(a: Thing, b: Thing, ax: [math.Vec3; 3], bx: [math.Vec3; 3], way: math.Vec3) -> f32 {
+    let ra = ax[0].dot(way).abs() * a.half.x + ax[1].dot(way).abs() * a.half.y + ax[2].dot(way).abs() * a.half.z
+    let rb = bx[0].dot(way).abs() * b.half.x + bx[1].dot(way).abs() * b.half.y + bx[2].dot(way).abs() * b.half.z
+    b.at.sub(a.at).dot(way) - ra - rb
+}
+
+/// Tries the faces of both boxes and every pair of edges; the direction with the least overlap is where they meet.
+priv fn boxes(a: Thing, b: Thing, near: f32) -> Option<Meeting> {
+    let ax = [a.axis(0), a.axis(1), a.axis(2)]
+    let bx = [b.axis(0), b.axis(1), b.axis(2)]
+    let between = b.at.sub(a.at)
+    let best: f32 = -1000.0
+    let way = math.Vec3.Y
+    let face: u64 = 0
+    for i in 0..6u64 {
+        let n = if i < 3 { ax[i] } else { bx[i - 3] }
+        if n.dot(between) < 0.0 { n = n.neg() }
+        let gap = apart(a, b, ax, bx, n)
+        if gap > near { return .None }
+        // A little loyalty to the first ones keeps the answer from flickering.
+        if gap > best + (if i == 3 { 0.002 } else { 0.0005 }) {
+            best = gap
+            way = n
+            face = i
+        }
+    }
+    let edge = best
+    let edges: (u64, u64) = (9, 9)
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let n = ax[i].cross(bx[j])
+            let long = n.length()
+            if long < 0.05 { continue }
+            n = n.scale(1.0 / long)
+            if n.dot(between) < 0.0 { n = n.neg() }
+            let gap = apart(a, b, ax, bx, n)
+            if gap > near { return .None }
+            if gap > edge + 0.004 {
+                edge = gap
+                edges = (i, j)
+                way = n
+            }
+        }
+    }
+    if edges.0 < 3 { return .Some(edge_meeting(a, b, ax, bx, edges.0, edges.1, way, edge)) }
+    .Some(if face < 3 { face_meeting(a, b, ax, bx, face, way, near, false) } else {
+        face_meeting(b, a, bx, ax, face - 3, way.neg(), near, true)
+    })
+}
+
+/// Two edges cross in one spot.
+priv fn edge_meeting(a: Thing, b: Thing, ax: [math.Vec3; 3], bx: [math.Vec3; 3], i: u64, j: u64, way: math.Vec3, gap: f32) -> Meeting {
+    let p = a.at
+    let q = b.at
+    for k in 0..3u64 {
+        if k != i { p = p.add(ax[k].scale(if ax[k].dot(way) > 0.0 { part(a.half, k) } else { -part(a.half, k) })) }
+        if k != j { q = q.add(bx[k].scale(if bx[k].dot(way) < 0.0 { part(b.half, k) } else { -part(b.half, k) })) }
+    }
+    // Nearest places on the two lines.
+    let d = q.sub(p)
+    let c = ax[i].dot(bx[j])
+    let low = std.num.max(1.0 - c * c, 0.0001)
+    let s = (d.dot(ax[i]) - d.dot(bx[j]) * c) / low
+    let on_a = p.add(ax[i].scale(s))
+    Meeting { way, spots: [Spot { at: on_a.add(way.scale(gap * 0.5)), gap }] }
+}
+
+/// A face of `a` meets the face of `b` that looks at it most: what remains of the second inside the first.
+priv fn face_meeting(a: Thing, b: Thing, ax: [math.Vec3; 3], bx: [math.Vec3; 3], face: u64, way: math.Vec3, near: f32, swapped: bool) -> Meeting {
+    let other: u64 = 0
+    for k in 1..3u64 { if bx[k].dot(way).abs() > bx[other].dot(way).abs() { other = k } }
+    let out = if bx[other].dot(way) > 0.0 { -1.0f32 } else { 1.0 }
+    let middle = b.at.add(bx[other].scale(out * part(b.half, other)))
+    let u = (other + 1) % 3
+    let w = (other + 2) % 3
+    let us = bx[u].scale(part(b.half, u))
+    let ws = bx[w].scale(part(b.half, w))
+    let shape: Vec<math.Vec3> = [middle.add(us).add(ws), middle.sub(us).add(ws), middle.sub(us).sub(ws), middle.add(us).sub(ws)]
+    for k in [(face + 1) % 3, (face + 2) % 3] {
+        for side in [1.0f32, -1.0] {
+            let n = ax[k].scale(side)
+            shape = cut(shape, n, n.dot(a.at) + part(a.half, k))
+        }
+    }
+    let top = way.dot(a.at) + part(a.half, face)
+    let spots: Vec<Spot> = []
+    for p in shape {
+        let gap = way.dot(p) - top
+        if gap < near { spots.push(Spot { at: p.sub(way.scale(gap * 0.5)), gap }) }
+    }
+    Meeting { way: if swapped { way.neg() } else { way }, spots }
+}
+
+/// Keeps what lies below a plane.
+priv fn cut(shape: Vec<math.Vec3>, n: math.Vec3, limit: f32) -> Vec<math.Vec3> {
+    let out = Vec.with_capacity<math.Vec3>(8)
+    let count = shape.len()
+    for i in 0..count {
+        let p = shape[i]
+        let q = shape[(i + 1) % count]
+        let dp = n.dot(p) - limit
+        let dq = n.dot(q) - limit
+        if dp <= 0.0 { out.push(p) }
+        if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) { out.push(p.lerp(q, dp / (dp - dq))) }
+    }
+    out
+}
+
+/// From a box to a ball around `at`.
+priv fn box_ball(b: Thing, at: math.Vec3, radius: f32, near: f32) -> Option<Meeting> {
+    let on = b.nearest(at)
+    let d = at.sub(on)
+    let far = d.length()
+    if far - radius > near { return .None }
+    if far > 0.0001 {
+        let way = d.scale(1.0 / far)
+        return .Some(Meeting { way, spots: [Spot { at: on, gap: far - radius }] })
+    }
+    // The middle is inside: out through the nearest face.
+    let own = b.turn.conjugate().mul_vec3(at.sub(b.at))
+    let least: f32 = 1000.0
+    let way = math.Vec3.Y
+    for i in 0..3u64 {
+        let room = part(b.half, i) - part(own, i).abs()
+        if room < least {
+            least = room
+            way = b.axis(i).scale(if part(own, i) < 0.0 { -1.0 } else { 1.0 })
+        }
+    }
+    .Some(Meeting { way, spots: [Spot { at, gap: -least - radius }] })
+}
+
+priv fn meet(a: Thing, b: Thing, near: f32) -> Option<Meeting> {
+    if a.is_ball() && b.is_ball() {
+        let d = b.at.sub(a.at)
+        let far = d.length()
+        let gap = far - a.radius - b.radius
+        if gap > near || far < 0.0001 { return .None }
+        let way = d.scale(1.0 / far)
+        return .Some(Meeting { way, spots: [Spot { at: a.at.add(way.scale(a.radius + gap * 0.5)), gap }] })
+    }
+    if b.is_ball() { return box_ball(a, b.at, b.radius, near) }
+    if a.is_ball() {
+        return match box_ball(b, a.at, a.radius, near) {
+            .Some(m) => .Some(Meeting { way: m.way.neg(), ..m })
+            .None => .None
+        }
+    }
+    boxes(a, b, near)
+}
+
+/// The flat floor at height zero, seen from the floor.
+priv fn floor(b: Thing, near: f32) -> Option<Meeting> {
+    if b.is_ball() {
+        let gap = b.at.y - b.radius
+        if gap > near { return .None }
+        return .Some(Meeting { way: math.Vec3.Y, spots: [Spot { at: v3(b.at.x, gap * 0.5, b.at.z), gap }] })
+    }
+    let x = b.axis(0).scale(b.half.x)
+    let y = b.axis(1).scale(b.half.y)
+    let z = b.axis(2).scale(b.half.z)
+    if b.at.y - x.y.abs() - y.y.abs() - z.y.abs() > near { return .None }
+    let spots: Vec<Spot> = []
+    for i in 0..8u64 {
+        let p = b.at.add(if i & 1 == 0 { x } else { x.neg() }).add(if i & 2 == 0 { y } else { y.neg() })
+            .add(if i & 4 == 0 { z } else { z.neg() })
+        if p.y < near { spots.push(Spot { at: v3(p.x, p.y * 0.5, p.z), gap: p.y }) }
+    }
+    .Some(Meeting { way: math.Vec3.Y, spots })
+}

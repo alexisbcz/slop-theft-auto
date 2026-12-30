@@ -1,0 +1,157 @@
+namespace physics
+
+/// Ties two things together at a point, like a shoulder or a knee: how far it bends, and a muscle that pulls it towards
+/// a wanted bend.
+///
+/// Bends are told as turns of `b` seen from `a`. Build both so that they are not turned at rest.
+@derive(Copy)
+pub struct Joint {
+    pub a: u64
+    pub b: u64
+    /// The point, from the middle of each and along its own axes.
+    pub in_a: math.Vec3
+    pub in_b: math.Vec3
+    /// The least and most bend about each axis, in radians.
+    pub low: math.Vec3
+    pub high: math.Vec3
+    pub goal: math.Quat = math.Quat.IDENTITY
+    /// The strongest pull of the muscle in newton metres, and how eagerly it follows: swings per second.
+    pub strength: f32 = 0.0
+    pub quick: f32 = 3.0
+    /// Pushes given so far.
+    hold: math.Vec3 = math.Vec3.ZERO
+    pull: math.Vec3 = math.Vec3.ZERO
+}
+
+pub fn World.tie(mut w: World, a: u64, b: u64, low: math.Vec3, high: math.Vec3) {
+    w.joints.push(Joint { a, b, in_a: math.Vec3.ZERO, in_b: math.Vec3.ZERO, low, high })
+    w.things[b].hangs = true
+}
+
+/// The first joint that starts from this thing.
+pub fn World.first_tie(w: World, a: u64) -> u64 {
+    for i in 0..w.joints.len() { if w.joints[i].a == a { return i } }
+    w.joints.len()
+}
+
+/// Forgets how hard it pulled.
+pub fn Joint.fresh(j: Joint) -> Joint { Joint { hold: math.Vec3.ZERO, pull: math.Vec3.ZERO, ..j } }
+
+/// How a soft tie answers: speed asked for per metre of error, and shares of the mass and of the old push.
+@derive(Copy)
+priv struct Give {
+    rate: f32
+    mass: f32
+    old: f32
+}
+
+priv fn give_of(swings: f32, damping: f32) -> Give {
+    let omega = 2.0 * std.f32.PI * swings
+    let a1 = 2.0 * damping + STEP * omega
+    let a2 = STEP * omega * a1
+    let a3 = 1.0 / (1.0 + a2)
+    Give { rate: omega / a1, mass: a2 * a3, old: a3 }
+}
+
+pub fn World.pull_joints(mut w: World, first: bool, springy: bool) {
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        let a = w.things[j.a]
+        let b = w.things[j.b]
+        if a.gone || (a.asleep && b.asleep) { continue }
+        let arm_a = a.turn.mul_vec3(j.in_a)
+        let arm_b = b.turn.mul_vec3(j.in_b)
+        if first {
+            // What it took a moment ago is nearly what it takes now.
+            twist(mut a, mut b, j.pull)
+            tug(mut a, mut b, j.hold, arm_a, arm_b)
+        } else {
+            let bend = a.turn.conjugate().mul(b.turn)
+            let k = turning(a, b)
+            if springy && j.strength > 0.0 {
+                let g = give_of(j.quick, 1.0)
+                let miss = a.turn.mul_vec3(vector_of(j.goal.mul(bend.conjugate())))
+                let slow = miss.scale(g.rate).sub(b.spin.sub(a.spin))
+                let pull = j.pull.add(k.undo(slow).scale(g.mass)).sub(j.pull.scale(g.old))
+                let most = j.strength * STEP
+                let long = pull.length()
+                if long > most { pull = pull.scale(most / long) }
+                twist(mut a, mut b, pull.sub(j.pull))
+                j.pull = pull
+            }
+            // Past the end of a joint there is only the way back.
+            let v = vector_of(bend)
+            let ok = v3(std.num.clamp(v.x, j.low.x, j.high.x), std.num.clamp(v.y, j.low.y, j.high.y), std.num.clamp(v.z, j.low.z, j.high.z))
+            let over = ok.sub(v)
+            let deep = over.length()
+            if deep > 0.001 {
+                let n = a.turn.mul_vec3(over.scale(1.0 / deep))
+                let back = b.spin.sub(a.spin).dot(n)
+                let want = if springy { std.num.min(deep * 25.0, 6.0) } else { 0.0 }
+                if back < want { twist(mut a, mut b, n.scale((want - back) / std.num.max(k.felt(n), 0.0001))) }
+            }
+            let g = if springy { give_of(60.0, 3.0) } else { Give { rate: 0.0, mass: 1.0, old: 0.0 } }
+            let apart = b.at.add(arm_b).sub(a.at).sub(arm_a)
+            let slip = b.speed_at(arm_b).sub(a.speed_at(arm_a)).add(apart.scale(g.rate))
+            let hold = tying(a, b, arm_a, arm_b).undo(slip).scale(-g.mass).sub(j.hold.scale(g.old))
+            tug(mut a, mut b, hold, arm_a, arm_b)
+            j.hold = j.hold.add(hold)
+        }
+        w.things[j.a] = a
+        w.things[j.b] = b
+        w.joints[i] = j
+    }
+}
+
+priv fn twist(mut a: Thing, mut b: Thing, pull: math.Vec3) {
+    a.spin = a.spin.sub(a.give(pull))
+    b.spin = b.spin.add(b.give(pull))
+}
+
+priv fn tug(mut a: Thing, mut b: Thing, impulse: math.Vec3, arm_a: math.Vec3, arm_b: math.Vec3) {
+    a.push(impulse.neg(), arm_a)
+    b.push(impulse, arm_b)
+}
+
+/// Three columns: what comes out for a push along each axis.
+@derive(Copy)
+priv struct Matrix {
+    x: math.Vec3
+    y: math.Vec3
+    z: math.Vec3
+}
+
+priv fn Matrix.felt(m: Matrix, n: math.Vec3) -> f32 { m.x.scale(n.x).add(m.y.scale(n.y)).add(m.z.scale(n.z)).dot(n) }
+
+/// The push that brings out `v`.
+priv fn Matrix.undo(m: Matrix, v: math.Vec3) -> math.Vec3 {
+    let yz = m.y.cross(m.z)
+    let whole = m.x.dot(yz)
+    if whole.abs() < 0.0000000001 { return math.Vec3.ZERO }
+    v3(v.dot(yz), m.x.dot(v.cross(m.z)), m.x.dot(m.y.cross(v))).scale(1.0 / whole)
+}
+
+priv fn turning(a: Thing, b: Thing) -> Matrix {
+    Matrix { x: a.give(X).add(b.give(X)), y: a.give(Y).add(b.give(Y)), z: a.give(Z).add(b.give(Z)) }
+}
+
+priv fn tying(a: Thing, b: Thing, arm_a: math.Vec3, arm_b: math.Vec3) -> Matrix {
+    Matrix { x: moved_by(a, b, arm_a, arm_b, X), y: moved_by(a, b, arm_a, arm_b, Y), z: moved_by(a, b, arm_a, arm_b, Z) }
+}
+
+priv fn moved_by(a: Thing, b: Thing, arm_a: math.Vec3, arm_b: math.Vec3, n: math.Vec3) -> math.Vec3 {
+    n.scale(a.light + b.light).add(a.give(arm_a.cross(n)).cross(arm_a)).add(b.give(arm_b.cross(n)).cross(arm_b))
+}
+
+const X: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+const Y: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+const Z: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+
+/// A turn as its axis times its angle, the short way round.
+pub fn vector_of(q: math.Quat) -> math.Vec3 {
+    let c = if q.w < 0.0 { q.neg() } else { q }
+    let v = v3(c.x, c.y, c.z)
+    let sine = v.length()
+    if sine < 0.00001 { return v.scale(2.0) }
+    v.scale(2.0 * std.f32.atan2(sine, c.w) / sine)
+}

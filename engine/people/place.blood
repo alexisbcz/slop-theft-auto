@@ -1,0 +1,348 @@
+namespace people
+
+/// A piece of the world with everyone and everything loose in it. One tick moves them all and lets them meet.
+pub struct Place {
+    /// What people stand on and climb. Loose boxes that lie flat are added to it every tick.
+    pub ground: Ground
+    pub world: physics.World
+    pub walkers: Vec<Walker>
+    /// How many blocks are fixed.
+    fixed: u64
+    /// Number of the first body part of each walker.
+    parts: Vec<u64>
+    /// Things that are carried by a handle.
+    pub handles: Vec<Handle>
+}
+
+/// Sudden changes of speed that someone keeps their balance in, together within about a second, in metres per second.
+const BALANCE: f32 = 1.7
+/// The hardest landing that legs can take.
+const LEGS_TAKE: f32 = 7.9
+/// Strongest steady push, as the speed it could give the pusher in a second.
+const SHOVING: f32 = 6.0
+/// Seconds from stretching the arms to the push, and all of it.
+const SHOVE_HITS: f32 = 0.12
+const SHOVE_LASTS: f32 = 0.42
+
+pub fn Place.new(move ground: Ground) -> Place {
+    let w = physics.World.new()
+    for b in ground.blocks {
+        let size = b.high.sub(b.low)
+        let middle = b.low.lerp(b.high, 0.5)
+        if b.slope {
+            let tilt = math.Quat.from_rotation_x(std.f32.atan2(size.y, size.z))
+            let slab = physics.Thing.box(middle.sub(tilt.mul_vec3(v3(0.0, 0.15, 0.0))), v3(size.x, 0.3, std.f32.hypot(size.y, size.z)), 0.0)
+            w.add(slab.turned(tilt))
+        } else {
+            w.add(physics.Thing.box(middle, size, 0.0).turned(math.Quat.from_rotation_y(b.turn)))
+        }
+    }
+    let fixed = ground.blocks.len()
+    Place { fixed, ground, world: w, walkers: [], parts: [], handles: [] }
+}
+
+pub fn Place.add_walker(mut p: Place, at: math.Vec3, yaw: f32) {
+    p.walkers.push(Walker.new(at, yaw))
+    p.parts.push(add_parts(mut p.world, p.walkers.len().to_u32()))
+}
+
+/// Boxes that lie flat and still enough carry people, like any other block.
+pub fn Place.lay(mut p: Place) {
+    p.ground.blocks.truncate(p.fixed)
+    for i in 0..p.world.things.len() {
+        let t = p.world.things[i]
+        if t.gone || t.hangs || t.holder != 0 || t.mass < physics.FIRM || t.is_ball() || t.velocity.y.abs() > 0.5 || t.spin.length() > 1.0 { continue }
+        for up in 0..3u64 {
+            if t.axis(up).y.abs() < 0.985 { continue }
+            let a: u64 = if up == 0 { 1 } else { 0 }
+            let b: u64 = if up == 2 { 1 } else { 2 }
+            let sizes = [t.half.x, t.half.y, t.half.z]
+            let along = t.axis(a)
+            let half = v3(sizes[a], sizes[up], sizes[b])
+            p.ground.blocks.push(Block {
+                low: t.at.sub(half), high: t.at.add(half), turn: std.f32.atan2(-along.z, along.x), loose: i + 1,
+                gives: t.mass < physics.TOO_HEAVY,
+            })
+            break
+        }
+    }
+}
+
+/// One step of 1/60 s, with a wish for each walker.
+pub fn Place.tick(mut p: Place, m: Motion, wishes: Vec<Wish>) {
+    p.lay()
+    let before: Vec<math.Vec3> = []
+    let pushers: Vec<physics.Pusher> = []
+    for k in 0..p.walkers.len() {
+        let under = p.under(k)
+        if under > 0 {
+            // Whatever carries someone takes them along, and feels their weight.
+            let t = p.world.things[under - 1]
+            let climbing = p.walkers[k].onto.is_some()
+            if climbing {
+                // Whoever climbs something holds it still.
+                t.velocity = v3(t.velocity.x * 0.7, t.velocity.y, t.velocity.z * 0.7)
+                t.spin = t.spin.scale(0.7)
+                p.world.things[under - 1] = t
+            }
+            let step = v3(t.velocity.x * TICK, 0.0, t.velocity.z * TICK)
+            p.walkers[k].at = p.walkers[k].at.add(step)
+            if p.walkers[k].onto is .Some(o) {
+                let next = o
+                next.ledge.edge = next.ledge.edge.add(step)
+                p.walkers[k].onto = .Some(next)
+            }
+            let landing = if p.walkers[k].landed < TICK * 1.5 { p.walkers[k].impact * BODY_MASS * 0.5 } else { 0.0 }
+            // During a climb the walker is still beside it, where the weight would only tip it.
+            if !climbing { p.world.press(under - 1, p.walkers[k].at, BODY_MASS * GRAVITY * TICK + landing) }
+        }
+        before.push(p.walkers[k].at)
+        let wish = wishes[k]
+        if p.over_someone(k) {
+            // Nobody runs across a person on the floor.
+            wish.sprint = false
+            wish.walk = true
+        }
+        wish = p.handle_things(k, wish)
+        p.walkers[k].move_on(m, p.ground, wish)
+        if p.walkers[k].landed < TICK * 0.5 && p.walkers[k].impact > LEGS_TAKE {
+            let feet = p.walkers[k].at
+            p.walkers[k].fall_over(m, mut p.world, p.parts[k], v3(0.0, -1.0, 0.0), feet, false)
+        }
+        p.shove(m, k, wish)
+    }
+    p.bump_people(m)
+    for k in 0..p.walkers.len() { pushers.push(p.walkers[k].pusher(before[k], p.under(k))) }
+    let asked: Vec<math.Vec3> = []
+    for q in pushers { asked.push(q.velocity) }
+    for k in 0..p.walkers.len() {
+        if p.walkers[k].fall is .Some(f) { p.walkers[k].brace(m, p.ground, mut p.world, p.parts[k], f) }
+    }
+    for k in 0..p.walkers.len() { p.pull(k) }
+    let felt = p.world.tick(mut pushers)
+    for k in 0..p.walkers.len() {
+        if p.walkers[k].fall.is_some() {
+            p.walkers[k].lie(m, p.ground, mut p.world, p.parts[k])
+            continue
+        }
+        p.feel(m, k, asked[k], pushers[k], felt[k])
+        if p.walkers[k].fall.is_none() {
+            p.grasp(k)
+            p.walkers[k].animate(m, p.ground)
+        }
+    }
+}
+
+/// Whether someone lies right in front of this walker, or under them.
+pub fn Place.over_someone(p: Place, k: u64) -> bool {
+    let at = p.walkers[k].at.add(p.walkers[k].velocity.scale(0.2))
+    for j in 0..p.walkers.len() {
+        if j == k || (p.walkers[j].fall.is_none() && p.walkers[j].rising.is_none()) { continue }
+        for i in [HIPS, CHEST, LEG_PARTS[0] + 1] {
+            let d = p.world.things[p.parts[j] + i].at.sub(at)
+            if std.f32.hypot(d.x, d.z) < 0.55 && d.y.abs() < 1.2 { return true }
+        }
+    }
+    false
+}
+
+/// The loose thing that a walker stands on or climbs, plus one, or 0.
+pub fn Place.under(p: Place, k: u64) -> u64 {
+    let w = p.walkers[k]
+    if w.fall.is_some() { return 0 }
+    let at = w.at
+    let high = w.at.y
+    if w.onto is .Some(o) {
+        at = o.ledge.edge.add(o.ledge.inward.scale(0.05))
+        high = at.y
+    }
+    for i in p.fixed..p.ground.blocks.len() {
+        let b = p.ground.blocks[i]
+        if (b.high.y - high).abs() < 0.03 && b.over(at.x, at.z) { return b.loose }
+    }
+    0
+}
+
+/// What the things in the world feel of a walker during this tick.
+pub fn Walker.pusher(w: Walker, before: math.Vec3, held: u64) -> physics.Pusher {
+    let out = physics.Pusher {
+        at: before, velocity: math.Vec3.ZERO, radius: RADIUS, tall: TALL - w.crouch.at * (TALL - CROUCHED), mass: BODY_MASS, step: STEP, held, limbs: [],
+    }
+    if w.fall.is_some() {
+        // The parts of the body are in the world themselves.
+        out.at = v3(0.0, -1000.0, 0.0)
+        return out
+    }
+    let moved = w.at.sub(before).scale(1.0 / TICK)
+    out.velocity = v3(moved.x, 0.0, moved.z)
+    if w.gait.before.places.len() == 0 { return out }
+    for side in 0..2u64 {
+        for (a, b, radius) in [
+            (LEGS[side], LEGS[side] + 1, 0.08f32), (LEGS[side] + 1, LEGS[side] + 2, 0.055), (LEGS[side] + 2, LEGS[side] + 3, 0.05),
+            (ARMS[side] + 1, ARMS[side] + 2, 0.045),
+        ] {
+            let from = w.gait.body.places[a]
+            let to = w.gait.body.places[b]
+            out.limbs.push(physics.Limb {
+                from, to, radius,
+                from_speed: from.sub(w.gait.before.places[a]).scale(1.0 / TICK),
+                to_speed: to.sub(w.gait.before.places[b]).scale(1.0 / TICK),
+            })
+        }
+    }
+    out
+}
+
+/// People are round and do not pass through each other. A run into someone gives them half of its speed.
+pub fn Place.bump_people(mut p: Place, m: Motion) {
+    for i in 0..p.walkers.len() {
+        for j in i + 1..p.walkers.len() {
+            if p.walkers[i].fall.is_some() || p.walkers[j].fall.is_some() { continue }
+            let d = p.walkers[j].at.sub(p.walkers[i].at)
+            let far = std.f32.hypot(d.x, d.z)
+            if far > 0.5 || d.y.abs() > 1.5 || far < 0.001 { continue }
+            let way = v3(d.x / far, 0.0, d.z / far)
+            let meeting = p.walkers[i].velocity.sub(p.walkers[j].velocity).dot(way)
+            let apart = way.scale((0.5 - far) * 0.5)
+            p.walkers[i].at = p.walkers[i].at.sub(apart)
+            p.walkers[j].at = p.walkers[j].at.add(apart)
+            if meeting <= 0.0 { continue }
+            let half = way.scale(meeting * 0.55)
+            let spot = p.walkers[i].at.lerp(p.walkers[j].at, 0.5).add(v3(0.0, 1.25, 0.0))
+            // Whoever ran saw it coming.
+            let (mine, theirs) = (p.walkers[i].velocity.dot(way), -p.walkers[j].velocity.dot(way))
+            let braced: f32 = 0.45
+            p.jolt(m, i, half.neg(), if mine > theirs { braced } else { 1.0 }, spot)
+            p.jolt(m, j, half, if theirs > mine { braced } else { 1.0 }, spot)
+        }
+    }
+}
+
+/// A sudden push, as a change of speed. `share` says how much of it is a surprise.
+pub fn Place.jolt(mut p: Place, m: Motion, k: u64, change: math.Vec3, share: f32, spot: math.Vec3) {
+    let hard = change.length() * share
+    p.walkers[k].shaken += hard
+    // A fright opens the hands.
+    if hard > 1.1 { p.let_go(k) }
+    let balance = if p.walkers[k].rise != 0.0 || p.walkers[k].rising.is_some() { BALANCE * 0.6 } else { BALANCE }
+    if p.walkers[k].shaken > balance && hard > 0.4 {
+        p.walkers[k].fall_over(m, mut p.world, p.parts[k], change, spot, false)
+        if p.walkers[k].fall.is_some() { return }
+    }
+    p.walkers[k].velocity = p.walkers[k].velocity.add(change)
+    if hard > 0.5 { p.walkers[k].startled.speed = std.num.min(hard * 10.0, 16.0) }
+    if hard > 0.2 { p.walkers[k].lean.speed = p.walkers[k].lean.speed.add(change.scale(share * 3.2)) }
+}
+
+/// Brings back what the world did to a walker.
+pub fn Place.feel(mut p: Place, m: Motion, k: u64, asked: math.Vec3, q: physics.Pusher, felt: physics.Touch) {
+    p.walkers[k].shaken = p.walkers[k].shaken * 0.97
+    let steady = p.walkers[k].onto.is_some() || p.walkers[k].rising.is_some()
+    let change = q.velocity.sub(asked)
+    let size = change.length()
+    let lean = math.Vec3.ZERO
+    let hands: Option<[math.Vec3; 2]> = .None
+    if size > 0.0001 {
+        // Running into something is no surprise, being hit by it is.
+        let way = change.scale(1.0 / size)
+        let was = asked.dot(way)
+        let now = q.velocity.dot(way)
+        let thrown = std.num.max(now - std.num.max(was, 0.0), 0.0)
+        let stopped = if was < 0.0 { std.num.min(now, 0.0) - was } else { 0.0 }
+        if stopped > 3.5 { thrown += stopped * 0.4 }
+        if thrown > 0.25 { p.jolt(m, k, way.scale(thrown), 1.0, felt.at) }
+        if p.walkers[k].fall.is_some() { return }
+        if !steady {
+            let tall = q.tall
+            let free = p.ground.push_out(v3(q.at.x, p.walkers[k].at.y, q.at.z), RADIUS, STEP, tall)
+            p.walkers[k].at = v3(free.x, p.walkers[k].at.y, free.z)
+            if stopped > 0.0 { p.walkers[k].velocity = p.walkers[k].velocity.add(way.scale(std.num.min(size, stopped))) }
+        }
+    }
+    if felt.thing > 0 && !steady {
+        let t = p.world.things[felt.thing - 1]
+        if t.mass >= physics.FIRM && felt.force > 20.0 {
+            // Legs are only so strong, and a heavy thing is never pushed fast.
+            let push = p.walkers[k].push.dot(felt.way)
+            if push > SHOVING { p.walkers[k].push = p.walkers[k].push.sub(felt.way.scale(push - SHOVING)) }
+            let pace = p.walkers[k].velocity.dot(felt.way)
+            let most = 3.2 / (1.0 + t.mass / 40.0)
+            if pace > most { p.walkers[k].velocity = p.walkers[k].velocity.sub(felt.way.scale(pace - most)) }
+            if p.walkers[k].goal.dot(felt.way) > 0.3 && p.walkers[k].carry.is_none() {
+                hands = p.walkers[k].hands_on(t, felt.way)
+                // Down to where the hands go, and into it when it is heavy.
+                let down = std.num.clamp(1.3 - (t.top() - p.walkers[k].at.y), 0.0, 0.8)
+                if hands.is_some() { lean = felt.way.scale(std.num.min(0.12 + down * 0.75 + felt.force / 1500.0, 0.85)) }
+            }
+        }
+    }
+    if p.walkers[k].reaching > 0.0 {
+        let u = std.f32.sin(std.num.clamp(p.walkers[k].reaching / SHOVE_LASTS, 0.0, 1.0) * std.f32.PI)
+        let ahead = p.walkers[k].ahead()
+        let side = math.Vec3.Y.cross(ahead).scale(0.15)
+        let middle = p.walkers[k].at.add(ahead.scale(0.3 + 0.35 * u)).add(v3(0.0, 1.35, 0.0))
+        hands = .Some([middle.add(side), middle.sub(side)])
+        lean = ahead.scale(0.25 * u)
+    }
+    p.walkers[k].hold = hands
+    if p.walkers[k].carry.is_none() || p.walkers[k].stretch { p.walkers[k].lean.follow(lean, 0.13) }
+}
+
+/// Where the hands lie on something that is being pushed, if it is high enough.
+pub fn Walker.hands_on(w: Walker, t: physics.Thing, way: math.Vec3) -> Option<[math.Vec3; 2]> {
+    let high = std.num.min(t.top() - 0.14, w.at.y + 1.25)
+    if t.is_ball() || high < w.at.y + 0.5 { return .None }
+    let side = math.Vec3.Y.cross(way).scale(0.2)
+    let from = v3(w.at.x, high, w.at.z)
+    let out = [math.Vec3.ZERO; 2]
+    for i in 0..2u64 {
+        let p = from.add(if i == 0 { side } else { side.neg() })
+        // The wrist stays behind the palm that lies on the face.
+        out[i] = t.nearest(p).sub(way.scale(0.07))
+    }
+    .Some(out)
+}
+
+/// Stretches both arms, and pushes who or what is in front a moment later.
+pub fn Place.shove(mut p: Place, m: Motion, k: u64, wish: Wish) {
+    let busy = p.walkers[k].fall.is_some() || p.walkers[k].rising.is_some() || p.walkers[k].onto.is_some() || p.walkers[k].carry.is_some()
+    if busy {
+        p.walkers[k].reaching = 0.0
+        return
+    }
+    if wish.shove && p.walkers[k].reaching <= 0.0 { p.walkers[k].reaching = SHOVE_LASTS }
+    if p.walkers[k].reaching <= 0.0 { return }
+    let before = SHOVE_LASTS - p.walkers[k].reaching
+    p.walkers[k].reaching -= TICK
+    if before > SHOVE_HITS || before + TICK <= SHOVE_HITS { return }
+    let ahead = p.walkers[k].ahead()
+    let hands = p.walkers[k].at.add(v3(0.0, 1.3, 0.0))
+    for j in 0..p.walkers.len() {
+        if j == k || p.walkers[j].fall.is_some() { continue }
+        let d = p.walkers[j].at.sub(p.walkers[k].at)
+        let far = d.length()
+        if far > 1.05 || d.dot(ahead) < far * 0.6 { continue }
+        p.jolt(m, j, ahead.scale(2.3 + p.walkers[k].speed() * 0.4), 1.0, p.walkers[j].at.add(v3(0.0, 1.3, 0.0)))
+        return
+    }
+    let nearest: f32 = 0.95
+    let found: u64 = 0
+    let spot = math.Vec3.ZERO
+    for i in 0..p.world.things.len() {
+        let t = p.world.things[i]
+        if t.gone || t.mass == 0.0 || t.mass >= physics.TOO_HEAVY || t.at.distance(hands) > t.reach() + 1.4 { continue }
+        let on = if t.is_ball() { t.at } else { t.nearest(hands.add(ahead.scale(0.4))) }
+        let d = on.sub(hands)
+        let far = std.f32.hypot(d.x, d.z)
+        // Hands go down to about the hips.
+        if far > nearest || d.dot(ahead) < far * 0.6 || d.y < -0.75 || d.y > 0.6 { continue }
+        nearest = far
+        found = i + 1
+        spot = on
+    }
+    if found == 0 { return }
+    let t = p.world.things[found - 1]
+    t.wake()
+    t.push(ahead.scale(std.num.min(110.0, t.mass * 5.0)), spot.sub(t.at).scale(0.5))
+    p.world.things[found - 1] = t
+}

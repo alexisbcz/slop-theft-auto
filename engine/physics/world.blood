@@ -1,0 +1,347 @@
+namespace physics
+
+/// Something that has its own way and is not moved by things: a shin, a foot, a hand.
+@derive(Copy)
+pub struct Limb {
+    pub from: math.Vec3
+    pub to: math.Vec3
+    pub radius: f32
+    /// Speed of each end.
+    pub from_speed: math.Vec3
+    pub to_speed: math.Vec3
+}
+
+/// A person as the things feel them: an upright round body that is moved sideways, and limbs.
+pub struct Pusher {
+    /// On the floor between the feet.
+    pub at: math.Vec3
+    pub velocity: math.Vec3
+    pub radius: f32
+    pub tall: f32
+    pub mass: f32
+    /// Anything whose top is lower than this is stepped on, if it is heavy enough to carry a person.
+    pub step: f32
+    /// The thing under the feet or hands, plus one. It is not pushed.
+    pub held: u64
+    pub limbs: Vec<Limb>
+}
+
+/// What a person felt during a tick.
+@derive(Copy)
+pub struct Touch {
+    /// The heaviest thing pushed against, plus one, or 0.
+    pub thing: u64 = 0
+    /// From the person to that thing.
+    pub way: math.Vec3 = math.Vec3.ZERO
+    pub at: math.Vec3 = math.Vec3.ZERO
+    /// Newtons given to it, and the hardest single knock in newton seconds.
+    pub force: f32 = 0.0
+    pub knock: math.Vec3 = math.Vec3.ZERO
+}
+
+/// Things lighter than this are kicked and shoved aside. Heavier ones carry a person.
+pub const FIRM: f32 = 25.0
+/// Nobody moves more than this.
+pub const TOO_HEAVY: f32 = 150.0
+
+@derive(Copy)
+priv struct Contact {
+    /// Numbers of two things. `a` may also be [[FLOOR]], [[LIMB]] or [[PERSON]] plus a person's number.
+    a: u64
+    b: u64
+    way: math.Vec3
+    side: math.Vec3 = math.Vec3.ZERO
+    across: math.Vec3 = math.Vec3.ZERO
+    /// From each middle to the spot.
+    arm_a: math.Vec3 = math.Vec3.ZERO
+    arm_b: math.Vec3
+    gap: f32
+    /// Speed of a limb.
+    drive: math.Vec3 = math.Vec3.ZERO
+    grip: f32
+    bounce: f32
+    /// How fast they met.
+    met: f32 = 0.0
+    /// Mass felt along each direction, the push given so far, and the hardest one.
+    weight: f32 = 0.0
+    weight_side: f32 = 0.0
+    weight_across: f32 = 0.0
+    push: f32 = 0.0
+    push_side: f32 = 0.0
+    push_across: f32 = 0.0
+    most: f32 = 0.0
+    /// Never push harder than this.
+    limit: f32 = 1000.0
+}
+
+const FLOOR: u64 = 100000
+const LIMB: u64 = 100001
+const PERSON: u64 = 100002
+
+pub struct World {
+    /// Those without mass are walls.
+    pub things: Vec<Thing>
+    pub joints: Vec<Joint>
+    contacts: Vec<Contact>
+    people: Vec<Thing>
+    /// Seconds since contacts were found, for limbs that keep moving.
+    since: f32
+}
+
+pub fn World.new() -> World { World { things: [], joints: [], contacts: [], people: [], since: 0.0 } }
+
+pub fn World.add(mut w: World, t: Thing) -> u64 {
+    w.things.push(t)
+    w.things.len() - 1
+}
+
+/// One tick. Gives back what each person felt; their new places and speeds are in `people`.
+pub fn World.tick(mut w: World, mut people: Vec<Pusher>) -> Vec<Touch> {
+    let old = w.contacts.clone()
+    w.contacts.clear()
+    w.people.clear()
+    w.since = 0.0
+    for p in people { w.people.push(Thing { at: p.at, velocity: v3(p.velocity.x, 0.0, p.velocity.z), mass: p.mass, light: 1.0 / p.mass }) }
+    w.rouse()
+    w.find(old)
+    for k in 0..people.len() { w.find_person(people[k], k, old) }
+    for _ in 0..SPLIT {
+        for i in 0..w.things.len() {
+            let t = w.things[i]
+            if t.light == 0.0 || t.asleep || t.gone { continue }
+            t.velocity.y -= GRAVITY * STEP
+            // Air, and the give of a ball or a floor.
+            t.velocity = t.velocity.scale(1.0 - 0.05 * STEP)
+            t.spin = t.spin.scale(1.0 - (if t.is_ball() { 0.8 } else { 0.3 }) * STEP)
+            w.things[i] = t
+        }
+        w.pull_joints(true, true)
+        w.warm()
+        w.pull_joints(false, true)
+        w.solve(true)
+        w.move_all()
+        w.pull_joints(false, false)
+        w.solve(false)
+    }
+    w.bounce()
+    w.rest()
+    let felt: Vec<Touch> = []
+    for k in 0..people.len() {
+        let now = w.people[k]
+        people[k].at = v3(now.at.x, people[k].at.y, now.at.z)
+        people[k].velocity = v3(now.velocity.x, people[k].velocity.y, now.velocity.z)
+        felt.push(w.felt(k))
+    }
+    felt
+}
+
+/// Wakes whatever lies next to something that moves.
+pub fn World.rouse(mut w: World) {
+    for i in 0..w.things.len() {
+        let a = w.things[i]
+        if a.gone || a.light == 0.0 || a.asleep || a.velocity.length() + a.spin.length() * 0.3 < 0.12 { continue }
+        for j in 0..w.things.len() {
+            let b = w.things[j]
+            if b.gone || !b.asleep || a.at.distance(b.at) > a.reach() + b.reach() { continue }
+            if meet(a, b, INCH) is .Some(_) { w.things[j].wake() }
+        }
+    }
+}
+
+pub fn World.find(mut w: World, old: Vec<Contact>) {
+    let count = w.things.len()
+    for i in 0..count {
+        let a = w.things[i]
+        if a.gone { continue }
+        if a.light > 0.0 && !a.asleep {
+            let near = INCH + std.num.max(-a.velocity.y, 0.0) * TICK
+            if a.at.y - a.reach() < near && floor(a, near) is .Some(m) { w.join(FLOOR, i, m, old) }
+        }
+        for j in i + 1..count {
+            let b = w.things[j]
+            if b.gone || a.ignores(b) { continue }
+            if (a.light == 0.0 || a.asleep) && (b.light == 0.0 || b.asleep) { continue }
+            let near = INCH + a.velocity.sub(b.velocity).length() * TICK
+            let d = b.at.sub(a.at)
+            let reach = a.reach() + b.reach() + near
+            if d.dot(d) > reach * reach { continue }
+            if meet(a, b, near) is .Some(m) { w.join(i, j, m, old) }
+        }
+    }
+}
+
+/// The two that a contact is between. The floor and limbs are things without mass.
+pub fn World.one(w: World, i: u64) -> Thing {
+    if i < FLOOR { w.things[i] } else if i >= PERSON { w.people[i - PERSON] } else { Thing { at: math.Vec3.ZERO } }
+}
+
+pub fn World.join(mut w: World, i: u64, j: u64, m: Meeting, old: Vec<Contact>) {
+    let a = w.one(i)
+    let b = w.one(j)
+    let grip = if i == FLOOR { b.grip } else { std.f32.sqrt(a.grip * b.grip) }
+    let bounce = if i == FLOOR { b.bounce } else { std.num.max(a.bounce, b.bounce) }
+    for s in m.spots {
+        w.link(Contact {
+            a: i, b: j, way: m.way, arm_a: s.at.sub(a.at), arm_b: s.at.sub(b.at), gap: s.gap, grip, bounce,
+        }, old)
+    }
+}
+
+/// Works out how hard it is to move both at this spot, and remembers how hard they pushed here a tick ago.
+pub fn World.link(mut w: World, from: Contact, old: Vec<Contact>) {
+    let c = from
+    let a = w.one(c.a)
+    let b = w.one(c.b)
+    c.side = (if c.way.y.abs() < 0.7 { math.Vec3.Y } else { v3(1.0, 0.0, 0.0) }).cross(c.way).normalize_or_zero()
+    c.across = c.way.cross(c.side)
+    c.weight = resist(a, b, c, c.way)
+    c.weight_side = resist(a, b, c, c.side)
+    c.weight_across = resist(a, b, c, c.across)
+    c.met = b.speed_at(c.arm_b).sub(a.speed_at(c.arm_a)).sub(c.drive).dot(c.way)
+    for o in old {
+        if o.a == c.a && o.b == c.b && o.arm_b.distance(c.arm_b) < 0.04 && o.way.dot(c.way) > 0.9 && c.a != LIMB {
+            let slip = o.side.scale(o.push_side).add(o.across.scale(o.push_across))
+            c.push = o.push
+            c.push_side = slip.dot(c.side)
+            c.push_across = slip.dot(c.across)
+            break
+        }
+    }
+    w.contacts.push(c)
+}
+
+/// How much mass a push along `n` feels.
+priv fn resist(a: Thing, b: Thing, c: Contact, n: math.Vec3) -> f32 {
+    1.0 / std.num.max(live(a) + live(b) + free_turn(a, c.arm_a.cross(n)) + free_turn(b, c.arm_b.cross(n)), 0.000001)
+}
+
+priv fn live(t: Thing) -> f32 { if t.asleep { 0.0 } else { t.light } }
+
+priv fn free_turn(t: Thing, twist: math.Vec3) -> f32 { if t.asleep || t.light == 0.0 { 0.0 } else { t.give(twist).dot(twist) } }
+
+/// Gives both sides an impulse, opposite ways.
+pub fn World.shove(mut w: World, c: Contact, impulse: math.Vec3) {
+    if c.a < FLOOR {
+        if live(w.things[c.a]) > 0.0 { w.things[c.a].push(impulse.neg(), c.arm_a) }
+    } else if c.a >= PERSON {
+        let k = c.a - PERSON
+        w.people[k].velocity = w.people[k].velocity.sub(v3(impulse.x, 0.0, impulse.z).scale(w.people[k].light))
+    }
+    if live(w.things[c.b]) > 0.0 { w.things[c.b].push(impulse, c.arm_b) }
+}
+
+pub fn World.warm(mut w: World) {
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        w.shove(c, c.way.scale(c.push).add(c.side.scale(c.push_side)).add(c.across.scale(c.push_across)))
+    }
+}
+
+/// How fast the two sides leave each other at a contact.
+pub fn World.leaving(w: World, c: Contact) -> math.Vec3 {
+    let a = if c.a < FLOOR { w.things[c.a].speed_at(c.arm_a) } else if c.a >= PERSON { w.people[c.a - PERSON].velocity } else { c.drive }
+    w.things[c.b].speed_at(c.arm_b).sub(a)
+}
+
+/// Goes over every contact once. Overlap is undone like a stiff spring would, which keeps stacks quiet.
+pub fn World.solve(mut w: World, springy: bool) {
+    let omega: f32 = 2.0 * std.f32.PI * 30.0
+    let a1 = 2.0 * 10.0 + STEP * omega
+    let a2 = STEP * omega * a1
+    let a3 = 1.0 / (1.0 + a2)
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        let b = w.things[c.b]
+        let gone = b.moved.add(b.turned.cross(c.arm_b))
+        if c.a < FLOOR {
+            let a = w.things[c.a]
+            gone = gone.sub(a.moved.add(a.turned.cross(c.arm_a)))
+        } else if c.a >= PERSON {
+            gone = gone.sub(w.people[c.a - PERSON].moved)
+        } else if c.a == LIMB {
+            gone = gone.sub(c.drive.scale(w.since))
+        }
+        let gap = c.gap + gone.dot(c.way)
+        let bias: f32 = 0.0
+        let hard: f32 = 1.0
+        let soft: f32 = 0.0
+        if gap > 0.0 {
+            bias = gap / STEP
+        } else if springy {
+            bias = std.num.max(omega / a1 * (gap + 0.003), -3.0)
+            if gap > -0.003 { bias = 0.0 }
+            hard = a2 * a3
+            soft = a3
+        }
+        let v = w.leaving(c)
+        let push = std.num.max(c.push - c.weight * hard * (v.dot(c.way) + bias) - soft * c.push, 0.0)
+        push = std.num.min(push, c.limit)
+        w.shove(c, c.way.scale(push - c.push))
+        c.push = push
+        c.most = std.num.max(c.most, push)
+        if c.grip > 0.0 {
+            let slip = w.leaving(c)
+            let s = c.push_side - slip.dot(c.side) * c.weight_side
+            let t = c.push_across - slip.dot(c.across) * c.weight_across
+            let long = std.f32.hypot(s, t)
+            let limit = c.grip * c.push
+            if long > limit {
+                s = s * limit / long
+                t = t * limit / long
+            }
+            w.shove(c, c.side.scale(s - c.push_side).add(c.across.scale(t - c.push_across)))
+            c.push_side = s
+            c.push_across = t
+        }
+        w.contacts[i] = c
+    }
+}
+
+pub fn World.move_all(mut w: World) {
+    for i in 0..w.things.len() {
+        let t = w.things[i]
+        if t.light == 0.0 || t.asleep || t.gone { continue }
+        let step = t.velocity.scale(STEP)
+        t.at = t.at.add(step)
+        t.moved = t.moved.add(step)
+        let turn = t.spin.scale(STEP)
+        t.turned = t.turned.add(turn)
+        let half = math.Quat { x: turn.x * 0.5, y: turn.y * 0.5, z: turn.z * 0.5, w: 0.0 }.mul(t.turn)
+        t.turn = math.Quat { x: t.turn.x + half.x, y: t.turn.y + half.y, z: t.turn.z + half.z, w: t.turn.w + half.w }.normalize_or_identity()
+        w.things[i] = t
+    }
+    for k in 0..w.people.len() {
+        let step = w.people[k].velocity.scale(STEP)
+        w.people[k].at = w.people[k].at.add(step)
+        w.people[k].moved = w.people[k].moved.add(step)
+    }
+    w.since += STEP
+}
+
+pub fn World.bounce(mut w: World) {
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.bounce == 0.0 || c.met > -0.7 || c.most == 0.0 { continue }
+        let more = std.num.max(c.push - c.weight * (w.leaving(c).dot(c.way) + c.bounce * c.met), 0.0)
+        w.shove(c, c.way.scale(more - c.push))
+        c.push = more
+        w.contacts[i] = c
+    }
+}
+
+/// What hardly moves for half a second falls asleep.
+pub fn World.rest(mut w: World) {
+    for i in 0..w.things.len() {
+        let t = w.things[i]
+        if t.light == 0.0 || t.asleep || t.gone { continue }
+        t.moved = math.Vec3.ZERO
+        t.turned = math.Vec3.ZERO
+        if t.velocity.length() < 0.06 && t.spin.length() < 0.12 { t.still += TICK } else { t.still = 0.0 }
+        if t.still > 0.5 {
+            t.asleep = true
+            t.velocity = math.Vec3.ZERO
+            t.spin = math.Vec3.ZERO
+        }
+        w.things[i] = t
+    }
+}

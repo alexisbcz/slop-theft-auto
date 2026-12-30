@@ -1,0 +1,168 @@
+namespace heights
+
+/// How something loose looks.
+@derive(Copy)
+pub struct Look {
+    thing: u64
+    paint: u32
+    /// Kilograms to paint on the sides, or 0.
+    label: u64
+    kind: Kind = .Plain
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Plain
+    Bottle
+    Case
+}
+
+/// The table: its middle, size and height.
+const TABLE: math.Vec3 = math.Vec3 { x: 2.9, y: 0.78, z: 4.6 }
+const TABLE_LONG: f32 = 1.7
+const TABLE_WIDE: f32 = 0.7
+
+const PEOPLE: [(f32, f32); 3] = [(3.2, 2.4), (4.4, 1.7), (-2.4, 3.2)]
+const HOOK: math.Vec3 = math.Vec3 { x: 5.8, y: 5.2, z: 6.4 }
+const THROWN: u64 = 5
+/// Speed and weight of a thrown medicine ball.
+const THROW: f32 = 17.0
+const THROW_MASS: f32 = 9.0
+
+const WOOD: u32 = 0xb98a54
+const CARD: u32 = 0xc9a676
+const RED: u32 = 0xc8483c
+const TEAL: u32 = 0x2f8f8a
+
+/// Everything that can be pushed, kicked, knocked over or thrown.
+pub fn Demo.fill(mut d: Demo) {
+    // Crates to push. The first ones are light enough to run with, the last one stays where it is.
+    for (x, size, kilos) in [(4.0f32, 0.6f32, 10u64), (5.2, 0.75, 40), (6.5, 0.9, 80), (8.0, 1.1, 300)] {
+        d.put(physics.Thing.box(v(x, size * 0.5, -2.2), v(size, size, size), kilos.to_f32()).feels(0.45, 0.0), WOOD, kilos)
+    }
+    // Empty cardboard boxes, four in the bottom row.
+    for row in 0..4u64 {
+        for i in 0..4 - row {
+            let x = -4.6 + i.to_f32() * 0.44 + row.to_f32() * 0.22
+            d.put(physics.Thing.box(v(x, 0.2 + row.to_f32() * 0.4, -2.0), v(0.4, 0.4, 0.4), 1.5).feels(0.5, 0.05), CARD, 0)
+        }
+    }
+    // A row that falls one after the other.
+    for i in 0..9u64 {
+        d.put(physics.Thing.box(v(-3.2 - i.to_f32() * 0.42, 0.45, 0.8), v(0.1, 0.9, 0.5), 7.0).feels(0.4, 0.0), if i % 2 == 0 { TEAL } else { 0xe4e2dc }, 0)
+    }
+    d.put(physics.Thing.ball(v(1.5, 0.11, -1.2), 0.11, 0.43), 0xf0efea, 0)
+    d.put(physics.Thing.ball(v(2.2, 0.3, -0.2), 0.3, 1.2).feels(0.5, 0.7), RED, 0)
+    // Small things to take: bottles and a parcel on the table, a case beside it.
+    for (x, z, paint) in [(-0.6f32, 0.18f32, 0x2f7d4fu32), (-0.38, 0.12, 0x8a4b24), (-0.16, 0.2, 0x2f7d4f)] {
+        let n = d.put(physics.Thing.box(TABLE.add(v(x, 0.135, -z)), v(0.076, 0.27, 0.076), 0.9).feels(0.5, 0.1), paint, 0)
+        d.looks[d.looks.len() - 1].kind = .Bottle
+        d.place.world.things[n].turn = math.Quat.IDENTITY
+    }
+    d.put(physics.Thing.box(TABLE.add(v(0.45, 0.13, -0.08)), v(0.36, 0.26, 0.3), 3.0).feels(0.5, 0.0), CARD, 0)
+    let case = d.put(physics.Thing.box(TABLE.add(v(-1.25, 0.2 - TABLE.y, -0.1)), v(0.56, 0.4, 0.17), 12.0).feels(0.5, 0.0), 0x355a8a, 0)
+    d.looks[d.looks.len() - 1].kind = .Case
+    d.place.handles.push(people.Handle { thing: case, at: v(0.0, 0.245, 0.0) })
+    // The sack on a rope.
+    let hook = d.place.world.add(physics.Thing.box(HOOK, v(0.2, 0.2, 0.2), 0.0))
+    d.sack = d.put(physics.Thing.box(HOOK.sub(v(0.0, 3.9, 0.0)), v(0.5, 1.1, 0.5), 90.0).feels(0.4, 0.0), RED, 90)
+    d.place.world.tie(hook, d.sack, v(-1.4, -0.4, -1.4), v(1.4, 0.4, 1.4))
+    let rope = d.place.world.joints.len() - 1
+    d.place.world.joints[rope].in_b = v(0.0, 3.9, 0.0)
+    d.place.world.things[d.sack].velocity = v(0.0, 0.0, 4.6)
+    for i in 0..THROWN {
+        let n = d.put(physics.Thing.ball(v(0.0, -10.0, 0.0), 0.16, THROW_MASS).feels(0.6, 0.25), 0x3a3c44, 0)
+        d.place.world.things[n].gone = true
+        if i == 0 { d.throws = n }
+    }
+}
+
+pub fn Demo.put(mut d: Demo, t: physics.Thing, paint: u32, label: u64) -> u64 {
+    let n = d.place.world.add(t)
+    d.looks.push(Look { thing: n, paint, label })
+    n
+}
+
+/// Air slows the sack down a little; this gives back what is missing.
+pub fn Demo.swing(mut d: Demo) {
+    let t = d.place.world.things[d.sack]
+    let fall = t.at.y - (HOOK.y - 3.9)
+    let energy = t.velocity.dot(t.velocity) * 0.5 + 9.81 * fall
+    let flat = v(0.0, 0.0, t.velocity.z)
+    if energy < 10.5 && flat.length() > 0.3 { t.velocity = t.velocity.add(flat.normalize_or_zero().scale(0.03)) }
+    if energy < 0.05 { t.velocity.z += 0.02 }
+    t.wake()
+    d.place.world.things[d.sack] = t
+}
+
+/// Throws a heavy ball from the camera to the middle of the picture.
+pub fn Demo.throw(mut d: Demo) {
+    let n = d.throws + d.thrown % THROWN
+    d.thrown += 1
+    let t = d.place.world.things[n]
+    let eye = d.focus.at.sub(d.gaze().scale(d.distance))
+    let goal = d.focus.at.sub(eye)
+    let far = goal.length()
+    t.at = eye.add(d.gaze().scale(0.4))
+    t.at.y = std.num.max(t.at.y, 0.3)
+    // Up a little, for what it falls on the way.
+    t.velocity = d.gaze().scale(THROW).add(v(0.0, 4.9 * far / THROW, 0.0))
+    t.spin = math.Vec3.ZERO
+    t.gone = false
+    t.wake()
+    d.place.world.things[n] = t
+}
+
+priv fn draw_things(d: Demo, mut f: stage.Frame) {
+    let ink = stage.Color.hex(0x2b2c31)
+    for l in d.looks {
+        let t = d.place.world.things[l.thing]
+        if t.gone { continue }
+        let color = stage.Color.hex(l.paint)
+        if t.is_ball() {
+            f.add(stage.Shape.sphere(t.at, t.radius, color))
+            // Dots, so that rolling can be seen.
+            for (x, y, z) in [(1.0f32, 0.0f32, 0.0f32), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)] {
+                let out = t.turn.mul_vec3(v(x, y, z))
+                let dot = v(t.radius * 0.5, t.radius * 0.12, t.radius * 0.5)
+                f.add(stage.Shape.box(t.at.add(out.scale(t.radius * 0.955)), dot, 0.05, if l.paint == 0x3a3c44 { stage.Color.hex(0xffd60a) } else { ink })
+                    .turned(math.Quat.from_rotation_arc(math.Vec3.Y, out)))
+            }
+            continue
+        }
+        if l.kind == .Bottle {
+            let (low, high) = (t.half.y, t.axis(1))
+            f.add(stage.Shape.capsule(t.at.add(high.scale(0.036 - low)), t.at.add(high.scale(low * 0.28)), 0.036, color))
+            f.add(stage.Shape.capsule(t.at.add(high.scale(low * 0.4)), t.at.add(high.scale(low - 0.016)), 0.0145, color))
+            f.add(stage.Shape.capsule(t.at.add(high.scale(low - 0.02)), t.at.add(high.scale(low - 0.012)), 0.0165, stage.Color.hex(0xe8d9a8)))
+            f.add(stage.Shape.box(t.at.sub(high.scale(low * 0.25)), v(0.0745, 0.07, 0.0745), 0.037, stage.Color.hex(0xece7d8)).turned(t.turn))
+            continue
+        }
+        if l.kind == .Case {
+            f.add(stage.Shape.box(t.at, t.half.scale(2.0), 0.04, color).turned(t.turn))
+            let trim = stage.Color.hex(0x23252b)
+            for x in [-0.17f32, 0.17] { f.add(stage.Shape.box(t.at.add(t.turn.mul_vec3(v(x, 0.0, 0.0))), v(0.035, t.half.y * 2.0 + 0.008, t.half.z * 2.0 + 0.008), 0.02, trim).turned(t.turn)) }
+            let (a, b) = (t.at.add(t.turn.mul_vec3(v(-0.075, 0.245, 0.0))), t.at.add(t.turn.mul_vec3(v(0.075, 0.245, 0.0))))
+            f.add(stage.Shape.capsule(a, b, 0.013, trim))
+            for (end, side) in [(a, -0.075f32), (b, 0.075)] { f.add(stage.Shape.capsule(end, t.at.add(t.turn.mul_vec3(v(side, 0.19, 0.0))), 0.011, trim)) }
+            continue
+        }
+        f.add(stage.Shape.box(t.at, t.half.scale(2.0), 0.015, color).turned(t.turn))
+        if l.paint == CARD {
+            // The strip of tape over the flaps.
+            let up = t.axis(1).scale(t.half.y + 0.001)
+            f.add(stage.Shape.box(t.at.add(up), v(0.07, 0.004, t.half.z * 2.0 - 0.01), 0.0, stage.Color.hex(0xe6d3ae)).turned(t.turn))
+        }
+        if l.label > 0 {
+            for (side, out, half) in [(t.axis(0), t.axis(2), t.half.z), (t.axis(2).neg(), t.axis(0), t.half.x), (t.axis(0).neg(), t.axis(2).neg(), t.half.z), (t.axis(2), t.axis(0).neg(), t.half.x)] {
+                let tall = std.num.min(t.half.x * 0.5, 0.26)
+                f.paint("${l.label} kg", t.at.add(out.scale(half + 0.006)).sub(t.axis(1).scale(tall * 0.4)), side, t.axis(1), tall, ink)
+            }
+        }
+    }
+    let sack = d.place.world.things[d.sack]
+    let top = sack.at.add(sack.axis(1).scale(sack.half.y))
+    f.add(stage.Shape.capsule(HOOK, top, 0.02, ink))
+    for x in [-1.7f32, 1.7] { f.add(stage.Shape.capsule(v(HOOK.x + x, 0.0, HOOK.z), v(HOOK.x + x, HOOK.y, HOOK.z), 0.06, stage.Color.hex(BLOCK))) }
+    f.add(stage.Shape.capsule(v(HOOK.x - 1.7, HOOK.y, HOOK.z), v(HOOK.x + 1.7, HOOK.y, HOOK.z), 0.06, stage.Color.hex(BLOCK)))
+}

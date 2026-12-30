@@ -1,0 +1,347 @@
+namespace people
+
+// Falling over: the body becomes sixteen boxes tied together by joints with muscles. The muscles do what people do by
+// reflex: arms go out to where the ground comes from, the head stays away from it, knees give. Once everything lies
+// still, they pull the body to where a recorded person started to get up, and that recording takes over.
+
+/// One box of the body. Sizes are told in the standing pose with the arms out: x to the left, y up, z ahead.
+@derive(Copy)
+priv struct Part {
+    bone: u64
+    /// Number of the part it hangs on.
+    on: u64
+    /// Its middle, from the bone.
+    middle: math.Vec3
+    size: math.Vec3
+    mass: f32
+    /// How far the joint bends about x, y and z.
+    low: math.Vec3
+    high: math.Vec3
+    /// Strongest pull of the muscle, in newton metres.
+    strength: f32
+}
+
+const PART_COUNT: u64 = 16
+const HIPS: u64 = 0
+const CHEST: u64 = 2
+const SKULL: u64 = 3
+/// Upper arm of each side; the forearm and hand follow. Thigh of each side; the shin and foot follow.
+const ARM_PARTS: [u64; 2] = [4, 7]
+const LEG_PARTS: [u64; 2] = [10, 13]
+const BODY_MASS: f32 = 75.0
+
+priv fn part(i: u64) -> Part {
+    if i == 0 { return Part { bone: 0, on: 0, middle: v3(0.0, 0.04, 0.02), size: v3(0.31, 0.2, 0.2), mass: 11.0, low: math.Vec3.ZERO, high: math.Vec3.ZERO, strength: 0.0 } }
+    if i == 1 { return Part { bone: 1, on: 0, middle: v3(0.0, 0.12, 0.0), size: v3(0.27, 0.2, 0.18), mass: 10.0, low: v3(-0.3, -0.4, -0.35), high: v3(0.7, 0.4, 0.35), strength: 160.0 } }
+    if i == 2 { return Part { bone: 3, on: 1, middle: v3(0.0, 0.07, 0.01), size: v3(0.33, 0.28, 0.22), mass: 16.0, low: v3(-0.25, -0.45, -0.3), high: v3(0.5, 0.45, 0.3), strength: 160.0 } }
+    if i == 3 { return Part { bone: 5, on: 2, middle: v3(0.0, 0.1, 0.01), size: v3(0.15, 0.24, 0.19), mass: 5.0, low: v3(-0.6, -1.0, -0.5), high: v3(0.7, 1.0, 0.5), strength: 28.0 } }
+    // The right side is the left one in a mirror.
+    let right = (i >= 7 && i <= 9) || i >= 13
+    let p = match (if right { i - 3 } else { i }) {
+        4 => Part { bone: 7, on: 2, middle: v3(0.137, 0.0, 0.0), size: v3(0.26, 0.09, 0.09), mass: 2.2, low: v3(-1.3, -1.9, -1.6), high: v3(1.3, 0.7, 1.4), strength: 65.0 }
+        5 => Part { bone: 8, on: 4, middle: v3(0.13, 0.0, 0.0), size: v3(0.25, 0.075, 0.075), mass: 1.4, low: v3(-1.2, -2.5, -0.15), high: v3(1.2, 0.05, 0.15), strength: 45.0 }
+        6 => Part { bone: 9, on: 5, middle: v3(0.09, 0.0, 0.0), size: v3(0.17, 0.04, 0.09), mass: 0.6, low: v3(-0.3, -0.4, -1.1), high: v3(0.3, 0.4, 1.1), strength: 8.0 }
+        10 => Part { bone: 44, on: 0, middle: v3(0.0, -0.2, 0.0), size: v3(0.14, 0.38, 0.15), mass: 8.5, low: v3(-2.1, -0.6, -0.35), high: v3(0.4, 0.6, 0.9), strength: 150.0 }
+        11 => Part { bone: 45, on: 10, middle: v3(0.0, -0.21, -0.01), size: v3(0.105, 0.38, 0.11), mass: 3.6, low: v3(-0.02, -0.15, -0.1), high: v3(2.5, 0.15, 0.1), strength: 110.0 }
+        _ => Part { bone: 46, on: 11, middle: v3(0.0, -0.06, 0.08), size: v3(0.09, 0.07, 0.25), mass: 1.1, low: v3(-0.5, -0.3, -0.3), high: v3(0.8, 0.3, 0.3), strength: 30.0 }
+    }
+    if !right { return p }
+    Part {
+        bone: if i <= 9 { p.bone + 19 } else { p.bone + 4 },
+        on: if p.on >= 4 { p.on + 3 } else { p.on },
+        middle: v3(-p.middle.x, p.middle.y, p.middle.z),
+        low: v3(p.low.x, -p.high.y, -p.high.z),
+        high: v3(p.high.x, -p.low.y, -p.low.z),
+        ..p
+    }
+}
+
+/// The parts that this one may overlap: what it hangs on and what hangs there too. Forearms do rest on the chest.
+priv fn shuns(i: u64) -> u32 {
+    let out: u32 = 0
+    for j in 0..PART_COUNT {
+        let a = std.num.min(i, j)
+        let b = std.num.max(i, j)
+        let next = part(b).on == a || part(b).on == part(a).on || (part(part(b).on).on == a && a != CHEST)
+        if next { out = out | (1u32 << j.to_u32()) }
+    }
+    out
+}
+
+/// Someone who is down, or on the way there.
+@derive(Copy)
+pub struct Fall {
+    pub seconds: f32
+    /// Seconds without moving.
+    still: f32
+    /// The get-up recording that the muscles already work towards.
+    next: Option<Hop>
+    /// Goes down without a reflex.
+    pub limp: bool
+}
+
+/// Getting up again, from a place and heading.
+@derive(Copy)
+pub struct Rise {
+    hop: Hop
+    at: math.Vec3
+    yaw: f32
+}
+
+pub const GET_UP_FRONT: u32 = 5
+pub const GET_UP_BACK: u32 = 6
+
+/// Puts the sixteen parts of one more person into the world, out of the way until they are needed.
+pub fn add_parts(mut w: physics.World, group: u32) -> u64 {
+    let first = w.things.len()
+    for i in 0..PART_COUNT {
+        let p = part(i)
+        let t = physics.Thing.box(math.Vec3.ZERO, p.size, p.mass).feels(0.6, 0.0).steady(0.012).belongs(group, i.to_u32(), shuns(i))
+        t.gone = true
+        w.add(t)
+        if i > 0 { w.tie(first + p.on, first + i, p.low, p.high) }
+    }
+    first
+}
+
+/// How a bone is turned in the pose that parts are measured in.
+pub fn Motion.rest(m: Motion, j: u64) -> math.Quat { m.joints[j].undo.turn.conjugate() }
+
+/// Every bone as seen from the one above it.
+pub fn Body.locals(b: Body, m: Motion) -> Vec<math.Quat> {
+    let out: Vec<math.Quat> = [b.turns[0]]
+    for j in 1..b.turns.len() { out.push(b.turns[m.joints[j].parent.to_u64()].conjugate().mul(b.turns[j])) }
+    out
+}
+
+/// Lets go of the recording: from here on the body falls. `knock` is what pushed it, in metres per second, near `spot`.
+pub fn Walker.fall_over(mut w: Walker, m: Motion, mut world: physics.World, first: u64, knock: math.Vec3, spot: math.Vec3, limp: bool) {
+    if !m.ready() || w.fall.is_some() || w.gait.body.turns.len() == 0 { return }
+    let now = w.gait.body.clone()
+    let was = if w.gait.before.turns.len() > 0 { w.gait.before.clone() } else { now.clone() }
+    let nearest: u64 = CHEST
+    let least: f32 = 100.0
+    for i in 0..PART_COUNT {
+        let p = part(i)
+        let undo = m.rest(p.bone).conjugate()
+        let turn = now.turns[p.bone].mul(undo).normalize_or_identity()
+        let old = was.turns[p.bone].mul(undo).normalize_or_identity()
+        let t = world.things[first + i]
+        t.at = now.places[p.bone].add(turn.mul_vec3(p.middle))
+        t.turn = turn
+        let pace = t.at.sub(was.places[p.bone]).sub(old.mul_vec3(p.middle)).scale(1.0 / TICK)
+        t.velocity = pace.scale(std.num.min(1.0, 12.0 / std.num.max(pace.length(), 0.01))).add(knock.scale(0.6))
+        let spin = turn_vector(turn.mul(old.conjugate())).scale(1.0 / TICK)
+        t.spin = spin.scale(std.num.min(1.0, 15.0 / std.num.max(spin.length(), 0.01)))
+        t.gone = false
+        t.wake()
+        world.things[first + i] = t
+        let far = t.at.distance(spot)
+        if far < least && (i <= SKULL || i == LEG_PARTS[0] || i == LEG_PARTS[1]) {
+            least = far
+            nearest = i
+        }
+    }
+    // The part that was hit gets most of it, the others are dragged along.
+    let hit = world.things[first + nearest]
+    let extra = std.num.min(BODY_MASS / hit.mass * 0.4, 2.5)
+    hit.push(knock.scale(extra * hit.mass), spot.sub(hit.at).scale(std.num.min(1.0, 0.12 / std.num.max(least, 0.01))))
+    world.things[first + nearest] = hit
+    let lead = world.first_tie(first)
+    for i in 1..PART_COUNT {
+        let p = part(i)
+        let joint = now.places[p.bone]
+        let a = world.things[first + p.on]
+        let b = world.things[first + i]
+        let j = world.joints[lead + i - 1]
+        j.in_a = a.turn.conjugate().mul_vec3(joint.sub(a.at))
+        j.in_b = b.turn.conjugate().mul_vec3(joint.sub(b.at))
+        j.goal = a.turn.conjugate().mul(b.turn)
+        world.joints[lead + i - 1] = j.fresh()
+    }
+    w.fall = .Some(Fall { seconds: 0.0, still: 0.0, next: .None, limp })
+    w.gait.last = now.locals(m)
+    w.rising = .None
+    w.onto = .None
+    w.hop = .None
+    w.lean = Spring3 {}
+    w.hold = .None
+    w.grip = [Spring {}; 2]
+    w.low = Spring {}
+    w.held = [Spring {}; 2]
+    w.startled = Spring {}
+    w.rise = 0.0
+    w.crouch = Spring {}
+    w.doing = .Fallen
+}
+
+/// What reflexes and muscles want in this tick.
+pub fn Walker.brace(w: Walker, m: Motion, g: Ground, mut world: physics.World, first: u64, fall: Fall) {
+    let hips = world.things[first + HIPS]
+    let chest = world.things[first + CHEST]
+    let lead = world.first_tie(first)
+    let speed = hips.velocity.add(chest.velocity).scale(0.5)
+    let high = chest.at.y - g.height(chest.at.x, chest.at.z, chest.at.y)
+    let falling = high > 0.42 || speed.length() > 1.6
+    let goals: Vec<math.Quat> = Vec.filled(PART_COUNT, math.Quat.IDENTITY)
+    let effort: f32 = 0.35
+    let quick: f32 = 2.5
+    if fall.next is .Some(n) {
+        let start = m.stand(m.frame(m.leaps[n.leap].first, 2, 0.0), math.Vec3.ZERO, math.Quat.IDENTITY, 0.0, 0.0)
+        for i in 1..PART_COUNT {
+            let p = part(i)
+            let up = part(p.on).bone
+            let a = start.turns[up].mul(m.rest(up).conjugate())
+            goals[i] = a.conjugate().mul(start.turns[p.bone]).mul(m.rest(p.bone).conjugate())
+        }
+        effort = 0.6
+        quick = 1.6
+    } else {
+        let flat = v3(speed.x, 0.0, speed.z)
+        let ahead = chest.turn.mul_vec3(v3(0.0, 0.0, 1.0))
+        // Where the ground will come from: below, and the way the body tips.
+        let tip = chest.at.sub(hips.at).normalize_or_zero()
+        let from = v3(flat.x * 0.25 + tip.x, -1.0, flat.z * 0.25 + tip.z).normalize_or_zero()
+        let forward = from.dot(ahead)
+        let air = high > 1.7
+        let wave = if air { std.f32.sin(fall.seconds * 9.0) } else { 0.0 }
+        goals[1] = bend_by(if falling { 0.22 } else { 0.12 }, 0.0, 0.0)
+        goals[2] = bend_by(if falling { 0.18 } else { 0.08 }, 0.0, 0.0)
+        // Chin in when going down backwards, head up when going down on the face.
+        goals[SKULL] = bend_by(if !falling { 0.1 } else if forward < 0.0 { 0.6 } else { -0.45 }, 0.0, 0.0)
+        for s in 0..2u64 {
+            let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let arm = ARM_PARTS[s]
+            let leg = LEG_PARTS[s]
+            if falling {
+                let way = chest.turn.conjugate().mul_vec3(from)
+                // Not through the chest: a little to its own side, and never far behind the back.
+                let out = v3(way.x * 0.7 + side * 0.45, way.y * 0.6, std.num.max(way.z, -0.35) + 0.15 + wave * side * 0.5).normalize_or_zero()
+                goals[arm] = math.Quat.from_rotation_arc(v3(side, 0.0, 0.0), out)
+                goals[arm + 1] = bend_by(0.0, -side * 0.45, 0.0)
+                goals[arm + 2] = bend_by(0.0, 0.0, side * 0.5)
+                // Legs hold for as long as they are under the body, one of them trying a step, and give way later.
+                let up = if air { 0.3 } else { std.f32.smoothstep(0.75, 1.15, high) }
+                let step = if s == 0 { 0.5 } else { -0.15 } * (if forward < 0.0 { -0.5 } else { 1.0 })
+                goals[leg] = bend_by(-0.45 * (1.0 - up) - step * up + wave * side * 0.4, 0.0, side * 0.12)
+                goals[leg + 1] = bend_by(0.85 - 0.6 * up - wave * side * 0.3, 0.0, 0.0)
+            } else {
+                goals[arm] = bend_by(0.0, -side * 0.5, -side * 0.9)
+                goals[arm + 1] = bend_by(0.0, -side * 0.9, 0.0)
+                goals[leg] = bend_by(-0.3 - side * 0.15, 0.0, side * 0.1)
+                goals[leg + 1] = bend_by(0.5 + side * 0.2, 0.0, 0.0)
+            }
+        }
+        if falling {
+            effort = if fall.limp { 0.06 } else { 0.75 }
+            quick = 3.2
+        }
+    }
+    for i in 0..PART_COUNT { world.things[first + i].wake() }
+    for i in 1..PART_COUNT {
+        let j = world.joints[lead + i - 1]
+        j.goal = goals[i]
+        j.strength = part(i).strength * effort
+        j.quick = quick
+        world.joints[lead + i - 1] = j
+    }
+}
+
+/// After the world moved: takes the body from its parts, and gets up when it has been still for a moment.
+pub fn Walker.lie(mut w: Walker, m: Motion, g: Ground, mut world: physics.World, first: u64) {
+    let .Some(fall) = w.fall else { return }
+    let hips = world.things[first + HIPS]
+    let chest = world.things[first + CHEST]
+    let body = Body { turns: [], places: [] }
+    let driven: Vec<u64> = Vec.filled(stage.PERSON_BONES, PART_COUNT)
+    for i in 0..PART_COUNT { driven[part(i).bone] = i }
+    for j in 0..stage.PERSON_BONES {
+        let up = if j == 0 { 0 } else { m.joints[j].parent.to_u64() }
+        body.places.push(if j == 0 { hips.at.sub(hips.turn.mul_vec3(part(0).middle)) } else { body.places[up].add(body.turns[up].mul_vec3(m.joints[j].offset)) })
+        body.turns.push(if driven[j] < PART_COUNT { world.things[first + driven[j]].turn.mul(m.rest(j)) } else { body.turns[up].mul(w.gait.last[j]).normalize_or_identity() })
+    }
+    w.at = v3(hips.at.x, g.height(hips.at.x, hips.at.z, hips.at.y + 0.1), hips.at.z)
+    w.velocity = v3(hips.velocity.x, 0.0, hips.velocity.z)
+    w.goal = math.Vec3.ZERO
+    w.push = math.Vec3.ZERO
+    w.turning = 0.0
+    w.doing = .Fallen
+    w.landed = 10.0
+    w.impact = 0.0
+
+    fall.seconds += TICK
+    let calm = hips.velocity.length() < 0.35 && chest.velocity.length() < 0.35 && hips.spin.length() < 1.2
+    fall.still = if calm { fall.still + TICK } else { 0.0 }
+    let locals = body.locals(m)
+    if fall.next.is_none() {
+        if fall.still > 0.35 && fall.seconds > 0.9 {
+            let on_back = chest.turn.mul_vec3(v3(0.0, 0.0, 1.0)).y > 0.0
+            fall.next = m.choose_hop(if on_back { GET_UP_BACK } else { GET_UP_FRONT }, 0, locals)
+            fall.still = 0.0
+        }
+    } else if !calm && hips.velocity.length() > 1.2 {
+        fall.next = .None
+    }
+    // Forgets how fast the body moved: getting up starts from rest.
+    w.gait.last = locals.clone()
+    w.gait.last[0] = math.Quat.from_rotation_y(-w.yaw).mul(body.turns[0])
+    w.gait.last_hips = math.Quat.from_rotation_y(-w.yaw).mul_vec3(body.places[0].sub(w.at))
+    w.gait.older = w.gait.last.clone()
+    w.gait.older_hips = w.gait.last_hips
+    w.gait.last_root = w.at
+    w.gait.last_yaw = w.yaw
+    w.gait.style = 0
+    w.gait.yaw = w.yaw
+    w.gait.base = Spring { at: w.at.y }
+    w.gait.sink = Spring {}
+    w.gait.roam.settle(w.at, w.yaw)
+    w.gait.feet = [Foot {}, Foot {}]
+    w.gait.grips = [Grip {}, Grip {}]
+    w.gait.before = w.gait.body.clone()
+    w.gait.body = body
+    w.fall = .Some(fall)
+
+    let .Some(n) = fall.next else { return }
+    if fall.still < 0.45 && fall.seconds < 7.0 { return }
+    // The recorded person lay the same way round.
+    let first_pose = m.frame(m.leaps[n.leap].first, 2, 0.0)
+    let rest = m.stand(first_pose, math.Vec3.ZERO, math.Quat.IDENTITY, 0.0, 0.0)
+    let theirs = rest.places[3].sub(rest.places[0])
+    let ours = w.gait.body.places[3].sub(w.gait.body.places[0])
+    let yaw = wrap(std.f32.atan2(ours.x, ours.z) - std.f32.atan2(theirs.x, theirs.z))
+    let shift = math.Quat.from_rotation_y(yaw).mul_vec3(first_pose.hips)
+    let place = w.gait.body.places[0].sub(shift)
+    w.rising = .Some(Rise { hop: n, at: v3(place.x, w.at.y, place.z), yaw })
+    w.fall = .None
+    w.doing = .Rising
+    for i in 0..PART_COUNT { world.things[first + i].gone = true }
+}
+
+pub fn Walker.get_up(mut w: Walker, m: Motion, g: Ground, was: Rise, wish: Wish) {
+    let r = was
+    r.hop.frame += TICK * RATE * 1.1
+    let l = m.leaps[r.hop.leap]
+    let p = m.frame(l.first, l.count, r.hop.frame)
+    let before = w.at
+    let next = r.at.add(math.Quat.from_rotation_y(r.yaw).mul_vec3(p.root))
+    let free = g.push_out(next, RADIUS, STEP, 0.8)
+    r.at = r.at.add(free.sub(next))
+    w.at = v3(free.x, g.height(free.x, free.z, w.at.y + STEP), free.z)
+    w.yaw = wrap(r.yaw + p.turn)
+    let moved = w.at.sub(before).scale(1.0 / TICK)
+    let first = r.hop.frame < 1.5
+    w.velocity = if first { math.Vec3.ZERO } else { v3(moved.x, 0.0, moved.z) }
+    w.goal = w.velocity
+    w.push = math.Vec3.ZERO
+    w.turning = 0.0
+    w.doing = .Rising
+    w.rising = .Some(r)
+    let done = r.hop.frame >= (l.count - 1).to_f32() || (r.hop.frame >= l.land.to_f32() && wish.go.length() > 0.1)
+    if done {
+        w.rising = .None
+        w.doing = .Standing
+        w.gait.roam.settle(w.at, w.yaw)
+    }
+}
+
+priv fn bend_by(x: f32, y: f32, z: f32) -> math.Quat { turn_from(v3(x, y, z)) }

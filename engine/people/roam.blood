@@ -1,0 +1,161 @@
+namespace people
+
+/// Walking and running by looking up the recorded moment that fits best: what the body does now, and where it should be
+/// within the next second. The recording then plays on until another moment fits clearly better.
+pub struct Roam {
+    /// Frame that is playing, and the end of its stretch.
+    frame: f32
+    end: u64
+    /// Ticks until the next search.
+    wait: u32
+    /// Where the recorded person stands and faces. The walker's own place pulls on it gently.
+    pub at: math.Vec3
+    pub yaw: f32
+}
+
+/// Path and headings after 1/3, 2/3 and 1 second, relative to the walker.
+@derive(Copy)
+pub struct Ahead {
+    pub places: [math.Vec3; 3]
+    pub yaws: [f32; 3]
+}
+
+/// Ankles, their speeds and the speed of the hips, relative to the root: the part of the search about the body.
+@derive(Copy)
+pub struct Feel {
+    pub feet: [math.Vec3; 2]
+    pub speeds: [math.Vec3; 2]
+    pub hips: math.Vec3
+}
+
+const SEARCH_EVERY: u32 = 6
+/// How much better another moment must be before it is worth a change.
+const WORTH: f32 = 0.35
+/// How far the shown body may be from the walker's own place.
+const LEASH: f32 = 0.14
+
+pub fn Roam.new(at: math.Vec3, yaw: f32) -> Roam { Roam { frame: -1.0, end: 0, wait: 0, at, yaw } }
+
+/// Goes on by one tick. Gives the pose, and whether it does not follow from the last one.
+pub fn Roam.step(mut r: Roam, m: Motion, feel: Feel, ahead: Ahead, at: math.Vec3, yaw: f32, fresh: bool) -> (Pose, bool) {
+    let jumped = false
+    r.frame += TICK * RATE
+    let over = r.frame < 0.0 || r.frame + 1.0 >= r.end.to_f32()
+    if fresh || over || r.wait == 0 {
+        let now = std.num.max(r.frame, 0.0).to_u64()
+        let steady = !fresh && !over
+        let query = if steady { m.recall(now) } else { m.describe(feel) }
+        m.look_ahead(mut query, ahead)
+        let (best, cost) = m.search(query, now, steady)
+        if !steady || cost < m.miss(query, now) - WORTH {
+            // The same moment, or one a few frames away, is no change at all.
+            if !steady || best > now + 6 || best + 6 < now {
+                r.frame = best.to_f32()
+                r.end = m.stretch_end(best)
+                jumped = true
+            }
+        }
+        r.wait = SEARCH_EVERY
+    }
+    r.wait -= 1
+    let pose = m.frame(r.frame.to_u64(), 2, r.frame - r.frame.to_u64().to_f32())
+
+    // Walk the way the recorded person walked, held to the walker's place by a short leash.
+    let share = TICK * RATE
+    r.at = r.at.add(math.Quat.from_rotation_y(r.yaw).mul_vec3(pose.root.scale(share)))
+    r.yaw = wrap(r.yaw + pose.turn * share)
+    let gap = v3(at.x - r.at.x, 0.0, at.z - r.at.z)
+    let pull = gap.scale(1.0 - std.f32.exp(-TICK * 6.0))
+    let left = gap.sub(pull)
+    let far = left.length()
+    if far > LEASH { left = left.scale(LEASH / far) }
+    r.at = v3(at.x - left.x, at.y, at.z - left.z)
+    let aside = wrap(yaw - r.yaw)
+    let kept = std.num.clamp(aside * std.f32.exp(-TICK * 6.0), -0.5, 0.5)
+    r.yaw = wrap(yaw - kept)
+    (pose, jumped)
+}
+
+/// Starts again from a place, after something else moved the body.
+pub fn Roam.settle(mut r: Roam, at: math.Vec3, yaw: f32) {
+    r.at = at
+    r.yaw = yaw
+    r.wait = 0
+}
+
+pub fn Motion.stretch_end(m: Motion, frame: u64) -> u64 {
+    for s in m.roaming {
+        if frame >= s.first && frame < s.first + s.count { return s.first + s.count }
+    }
+    frame + 1
+}
+
+/// The search numbers of a recorded frame.
+pub fn Motion.recall(m: Motion, frame: u64) -> Vec<f32> {
+    let from = (frame - m.roam_first) * FEATURES
+    let out = Vec.with_capacity<f32>(FEATURES)
+    for k in 0..FEATURES { out.push(m.features[from + k]) }
+    out
+}
+
+/// The search numbers of a body that does not come from a recorded frame.
+pub fn Motion.describe(m: Motion, feel: Feel) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(FEATURES)
+    for v in [feel.feet[0], feel.feet[1], feel.speeds[0], feel.speeds[1], feel.hips] {
+        for x in [v.x, v.y, v.z] { out.push(m.scaled(out.len(), x)) }
+    }
+    while out.len() < FEATURES { out.push(0.0) }
+    out
+}
+
+pub fn Motion.look_ahead(m: Motion, mut query: Vec<f32>, ahead: Ahead) {
+    for i in 0..3u64 {
+        query[15 + i * 2] = m.scaled(15 + i * 2, ahead.places[i].x)
+        query[16 + i * 2] = m.scaled(16 + i * 2, ahead.places[i].z)
+        let (s, c) = std.f32.sin_cos(ahead.yaws[i])
+        query[21 + i * 2] = m.scaled(21 + i * 2, s)
+        query[22 + i * 2] = m.scaled(22 + i * 2, c)
+    }
+}
+
+pub fn Motion.scaled(m: Motion, k: u64, x: f32) -> f32 { (x - m.mean[k]) * m.gain[k] }
+
+pub fn Motion.miss(m: Motion, query: Vec<f32>, frame: u64) -> f32 {
+    let from = (frame - m.roam_first) * FEATURES
+    let sum: f32 = 0.0
+    for k in 0..FEATURES {
+        let d = m.features[from + k] - query[k]
+        sum += d * d
+    }
+    sum
+}
+
+/// The frame with the smallest difference. Stretches end with frames that nobody should start from.
+pub fn Motion.search(m: Motion, query: Vec<f32>, now: u64, steady: bool) -> (u64, f32) {
+    let best = m.roam_first
+    let least: f32 = 1000000.0
+    let all = m.features.view_of()
+    let q = query.view_of()
+    for s in m.roaming {
+        if s.count < 24 { continue }
+        for i in 0..s.count - 20 {
+            let from = (s.first + i - m.roam_first) * FEATURES
+            // The path ahead rules out most frames, so it goes first.
+            let sum: f32 = 0.0
+            for k in 15..FEATURES {
+                let d = all[from + k] - q[k]
+                sum += d * d
+            }
+            if sum >= least { continue }
+            for k in 0..15u64 {
+                let d = all[from + k] - q[k]
+                sum += d * d
+            }
+            if sum < least {
+                least = sum
+                best = s.first + i
+            }
+        }
+    }
+    (best, least)
+}

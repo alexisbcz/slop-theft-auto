@@ -1,0 +1,53 @@
+namespace people
+
+/// Seconds in one tick.
+pub const TICK: f32 = 1.0 / 60.0
+
+/// A value that glides to its goal without overshooting. It covers half the way in about `half_life` seconds.
+@derive(Copy)
+pub struct Spring {
+    pub at: f32 = 0.0
+    pub speed: f32 = 0.0
+}
+
+pub fn Spring.follow(mut s: Spring, goal: f32, half_life: f32) {
+    let y = 1.3862944 / half_life
+    let from = s.at - goal
+    let pull = s.speed + from * y
+    let fade = std.f32.exp(-y * TICK)
+    s.at = fade * (from + pull * TICK) + goal
+    s.speed = fade * (s.speed - pull * y * TICK)
+}
+
+@derive(Copy)
+pub struct Spring3 {
+    pub at: math.Vec3 = math.Vec3.ZERO
+    pub speed: math.Vec3 = math.Vec3.ZERO
+}
+
+pub fn Spring3.follow(mut s: Spring3, goal: math.Vec3, half_life: f32) {
+    let y = 1.3862944 / half_life
+    let from = s.at.sub(goal)
+    let pull = s.speed.add(from.scale(y))
+    let fade = std.f32.exp(-y * TICK)
+    s.at = from.add(pull.scale(TICK)).scale(fade).add(goal)
+    s.speed = s.speed.sub(pull.scale(y * TICK)).scale(fade)
+}
+
+/// The same angle in -pi..pi, so that a turn takes the short way round.
+pub fn wrap(angle: f32) -> f32 { std.f32.rem_euclid(angle + std.f32.PI, std.f32.TAU) - std.f32.PI }
+
+/// A turn as an axis times its angle, which can be faded out like any other vector.
+priv fn turn_vector(q: math.Quat) -> math.Vec3 {
+    let c = if q.w < 0.0 { q.neg() } else { q }
+    let v = v3(c.x, c.y, c.z)
+    let sine = v.length()
+    if sine < 0.00001 { return v.scale(2.0) }
+    v.scale(2.0 * std.f32.atan2(sine, c.w) / sine)
+}
+
+priv fn turn_from(v: math.Vec3) -> math.Quat {
+    let angle = v.length()
+    if angle < 0.00001 { return math.Quat.IDENTITY }
+    math.Quat.from_axis_angle(v.scale(1.0 / angle), angle)
+}

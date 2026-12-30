@@ -1,0 +1,124 @@
+namespace physics
+
+/// Finds everything a person bumps into. Their trunk is pushed back; limbs go where they want.
+pub fn World.find_person(mut w: World, p: Pusher, k: u64, old: Vec<Contact>) {
+    for i in 0..w.things.len() {
+        let t = w.things[i]
+        if t.gone || t.light == 0.0 || t.mass >= TOO_HEAVY || t.holder == k.to_u32() + 1 { continue }
+        let away = v3(t.at.x - p.at.x, 0.0, t.at.z - p.at.z).length()
+        if away > t.reach() + 1.6 || t.at.y - t.reach() > p.at.y + 2.4 || t.at.y + t.reach() < p.at.y - 0.3 { continue }
+        let firm = t.mass >= FIRM
+        if i + 1 != p.held && !(firm && t.top() <= p.at.y + p.step) { w.meet_trunk(p, k, i, old) }
+        if firm { continue }
+        for l in p.limbs { w.meet_limb(l, i, old) }
+    }
+}
+
+/// The highest point.
+pub fn Thing.top(t: Thing) -> f32 {
+    if t.is_ball() { return t.at.y + t.radius }
+    t.at.y + t.axis(0).y.abs() * t.half.x + t.axis(1).y.abs() * t.half.y + t.axis(2).y.abs() * t.half.z
+}
+
+pub fn World.meet_trunk(mut w: World, p: Pusher, k: u64, i: u64, old: Vec<Contact>) {
+    let t = w.things[i]
+    // Legs move on their own among light things, so there the trunk only starts above the knees.
+    let light = t.mass < FIRM
+    let low = p.at.y + (if light { 0.55 } else { 0.1 })
+    let high = p.at.y + p.tall - 0.1
+    // Whoever pushes a heavy box stands back a little, or the knees would be in it.
+    let radius = if light { p.radius * 0.75 } else if t.top() < p.at.y + 1.2 { p.radius + 0.16 } else { p.radius }
+    // The place on the trunk's axis that is nearest.
+    let on = v3(p.at.x, std.num.clamp(t.at.y, low, high), p.at.z)
+    let near = t.at
+    for _ in 0..4u64 {
+        near = if t.is_ball() { t.at.add(on.sub(t.at).normalize_or_zero().scale(t.radius)) } else { t.nearest(on) }
+        on.y = std.num.clamp(near.y, low, high)
+    }
+    if (near.y - on.y).abs() > 0.1 { return }
+    let flat = v3(near.x - on.x, 0.0, near.z - on.z)
+    let far = flat.length()
+    let margin = INCH + p.velocity.sub(t.velocity).length() * TICK
+    if far - radius > margin { return }
+    let way = if far > 0.02 { flat.scale(1.0 / far) } else { v3(t.at.x - p.at.x, 0.0, t.at.z - p.at.z).normalize_or_zero() }
+    if way.length() < 0.5 { return }
+    if p.velocity.sub(t.velocity).dot(way) > 0.05 || far < radius - 0.01 { w.things[i].wake() }
+    w.link(Contact {
+        a: PERSON + k, b: i, way,
+        arm_b: near.sub(t.at), gap: far - radius, drive: math.Vec3.ZERO,
+        grip: if light { 0.2 } else { 0.0 }, bounce: 0.0,
+    }, old)
+}
+
+/// The most that a limb gives to someone's body in a quarter of a tick, in newton seconds.
+const SOFTLY: f32 = 0.8
+
+pub fn World.meet_limb(mut w: World, l: Limb, i: u64, old: Vec<Contact>) {
+    let t = w.things[i]
+    let along = l.to.sub(l.from)
+    let long = along.dot(along)
+    let u: f32 = 0.5
+    let on = l.from.lerp(l.to, u)
+    for _ in 0..4u64 {
+        let near = if t.is_ball() { t.at } else { t.nearest(on) }
+        u = if long > 0.0001 { std.num.clamp(near.sub(l.from).dot(along) / long, 0.0, 1.0) } else { 0.0 }
+        on = l.from.lerp(l.to, u)
+    }
+    let drive = l.from_speed.lerp(l.to_speed, u)
+    let margin = INCH + drive.sub(t.velocity).length() * TICK
+    let found = if t.is_ball() {
+        let d = t.at.sub(on)
+        let far = d.length()
+        if far < 0.001 { return }
+        let way = d.scale(1.0 / far)
+        (way, on.add(way.scale(l.radius)), far - l.radius - t.radius)
+    } else {
+        let .Some(m) = box_ball(t, on, l.radius, margin) else { return }
+        (m.way.neg(), m.spots[0].at, m.spots[0].gap)
+    }
+    if found.2 > margin { return }
+    if t.asleep {
+        // Brushing past is no reason to wake.
+        if found.2 > 0.0 && drive.dot(found.0) < 0.3 { return }
+        w.things[i].wake()
+    }
+    // A limb gives a little, so a deep overlap does not turn into a shot.
+    w.link(Contact {
+        a: LIMB, b: i, way: found.0,
+        arm_b: found.1.sub(t.at), gap: std.num.max(found.2, -0.03), drive, grip: 0.3,
+        bounce: t.bounce * 0.4,
+        // Another person's body stops a leg sooner than a ball does.
+        limit: if t.group != 0 { SOFTLY } else { 1000.0 },
+    }, old)
+}
+
+pub fn World.felt(w: World, k: u64) -> Touch {
+    let out = Touch {}
+    let heaviest: f32 = 0.0
+    for c in w.contacts {
+        if c.a != PERSON + k || c.most <= 0.0 { continue }
+        let t = w.things[c.b]
+        out.knock = out.knock.sub(c.way.scale(c.most * SPLIT.to_f32()))
+        out.force += c.push * SPLIT.to_f32() / TICK
+        if t.mass > heaviest {
+            heaviest = t.mass
+            out.thing = c.b + 1
+            out.way = c.way
+            out.at = t.at.add(c.arm_b)
+        }
+    }
+    out
+}
+
+/// Weight or a landing on top of a thing, in newton seconds.
+pub fn World.press(mut w: World, i: u64, at: math.Vec3, impulse: f32) {
+    let t = w.things[i]
+    if t.light == 0.0 || t.mass >= TOO_HEAVY { return }
+    // Standing in the middle of something at rest changes nothing worth waking it for.
+    let arm = at.sub(t.at)
+    let edge = std.num.max(arm.x.abs() / std.num.max(t.half.x, 0.01), arm.z.abs() / std.num.max(t.half.z, 0.01))
+    if t.asleep && edge < 0.6 && impulse < 40.0 { return }
+    t.wake()
+    t.push(v3(0.0, -impulse, 0.0), arm)
+    w.things[i] = t
+}

@@ -1,0 +1,325 @@
+namespace people
+
+pub const RADIUS: f32 = 0.28
+/// Walked over without a jump.
+pub const STEP: f32 = 0.42
+/// The highest edge a standing jump can reach and climb.
+pub const REACH: f32 = 2.3
+/// The same from the middle of a jump, whose rise is already used up.
+const AIR_REACH: f32 = 1.6
+const TALL: f32 = 1.8
+const CROUCHED: f32 = 1.2
+const GRAVITY: f32 = 9.81
+const JUMP: f32 = 2.7
+
+// Speeds that the recorded people really went, so that every step has a real one to follow.
+const CROUCH_SPEED: f32 = 1.2
+const CROUCH_RUN: f32 = 3.0
+const WALK_SPEED: f32 = 1.3
+const JOG_SPEED: f32 = 3.0
+const SPRINT_SPEED: f32 = 5.2
+/// How far ahead a wall is noticed.
+const NOTICE: f32 = 0.6
+/// Seconds that half of a change of speed or heading takes.
+const EFFORT: f32 = 0.17
+
+/// What a walker is asked to do during one tick.
+@derive(Copy)
+pub struct Wish {
+    /// Direction over the ground, with a length of 0..1.
+    pub go: math.Vec3 = math.Vec3.ZERO
+    /// The way the player looks, as a turn around the vertical.
+    pub look: f32 = 0.0
+    pub jump: bool = false
+    pub sprint: bool = false
+    pub walk: bool = false
+    pub crouch: bool = false
+    pub shove: bool = false
+    /// Takes what is in front, or puts down what is in the hands. Without either it is a shove.
+    pub take: bool = false
+    /// Throws what is in the hands, along `aim`, or just opens them.
+    pub toss: bool = false
+    pub drop: bool = false
+    pub aim: math.Vec3 = math.Vec3.ZERO
+    /// Turns this way even when standing, and kilograms to carry.
+    face: Option<f32> = .None
+    load: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Doing {
+    Standing
+    Walking
+    Jogging
+    Sprinting
+    Crouching
+    Jumping
+    Falling
+    Climbing
+    Landing
+    Fallen
+    Rising
+}
+
+pub fn Doing.label(d: Doing) -> str {
+    match d {
+        .Standing => "STANDING"
+        .Walking => "WALKING"
+        .Jogging => "JOGGING"
+        .Sprinting => "SPRINTING"
+        .Crouching => "CROUCHING"
+        .Jumping => "JUMPING"
+        .Falling => "FALLING"
+        .Climbing => "CLIMBING"
+        .Landing => "LANDING"
+        .Fallen => "FALLEN"
+        .Rising => "GETTING UP"
+    }
+}
+
+/// One person. Moving and climbing work on their own; [[Walker.animate]] then finds a body that fits the movement.
+pub struct Walker {
+    pub at: math.Vec3
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    pub yaw: f32 = 0.0
+    pub doing: Doing = .Standing
+    /// Upward speed while in the air.
+    pub rise: f32 = 0.0
+    pub air_seconds: f32 = 0.0
+    /// 0 upright, 1 crouched.
+    pub crouch: Spring = Spring {}
+    push: math.Vec3 = math.Vec3.ZERO
+    turning: f32 = 0.0
+    /// The speed asked for.
+    goal: math.Vec3 = math.Vec3.ZERO
+    onto: Option<Onto> = .None
+    hop: Option<Hop> = .None
+    /// Seconds for which a jump asked for a little early still counts.
+    wanted: f32 = 0.0
+    /// Seconds since a landing and how hard it was, in metres per second.
+    landed: f32 = 10.0
+    impact: f32 = 0.0
+    look: f32 = 0.0
+    pub fall: Option<Fall> = .None
+    pub rising: Option<Rise> = .None
+    /// Sudden pushes of the last moments, fading.
+    shaken: f32 = 0.0
+    /// How much the arms are thrown out to keep the balance, 0..1.
+    startled: Spring = Spring {}
+    /// Which way and how far the back tilts, in radians.
+    lean: Spring3 = Spring3 {}
+    /// Where the hands should be, where they last were seen from the walker, and how firmly.
+    hold: Option<[math.Vec3; 2]> = .None
+    hands: [Spring3; 2] = [Spring3 {}; 2]
+    held: [Spring; 2] = [Spring {}; 2]
+    /// Seconds left of a shove.
+    reaching: f32 = 0.0
+    pub carry: Option<Carry> = .None
+    /// The hands are on their way to what is being taken.
+    stretch: bool = false
+    grasps: [Grasp; 2] = [Grasp {}; 2]
+    /// The last grasp of each hand and how much of it still shows.
+    kept: [Grasp; 2] = [Grasp {}; 2]
+    grip: [Spring; 2] = [Spring {}; 2]
+    /// How far the shoulders come down for low things.
+    low_goal: f32 = 0.0
+    low: Spring = Spring {}
+    /// Where the hips are over the walker's place, how much higher than usual, and the usual.
+    sway: math.Vec3 = math.Vec3.ZERO
+    bob: f32 = 0.0
+    usual: Spring = Spring {}
+    /// Where the recording would have the hands, seen by the walker.
+    free_hands: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    pub gait: Gait
+}
+
+pub fn Walker.new(at: math.Vec3, yaw: f32) -> Walker { Walker { at, yaw, look: yaw, gait: Gait.new(at, yaw) } }
+
+pub fn Walker.ahead(w: Walker) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(w.yaw)
+    v3(s, 0.0, c)
+}
+
+pub fn Walker.speed(w: Walker) -> f32 { std.f32.hypot(w.velocity.x, w.velocity.z) }
+
+/// The edge this walker would get onto if asked to jump now.
+pub fn Walker.edge_ahead(w: Walker, g: Ground) -> Option<Ledge> {
+    if w.onto.is_some() { return .None }
+    g.ledge(w.at, w.ahead(), 0.85 + w.speed() * 0.6, STEP)
+}
+
+/// One step of 1/60 s.
+pub fn Walker.move_on(mut w: Walker, m: Motion, g: Ground, wish: Wish) {
+    w.look = wish.look
+    w.landed += TICK
+    w.wanted = if wish.jump { 0.5 } else { w.wanted - TICK }
+    if w.fall.is_some() { return }
+    if w.rising is .Some(r) {
+        w.get_up(m, g, r, wish)
+    } else if w.onto is .Some(o) {
+        w.climb_on(m, g, o, wish)
+    } else if w.doing == .Jumping || w.doing == .Falling {
+        w.fly(m, g, wish)
+    } else {
+        w.run(m, g, wish)
+    }
+}
+
+pub fn Walker.run(mut w: Walker, m: Motion, g: Ground, wish: Wish) {
+    // Nobody stands up into a ceiling.
+    let low = g.ceiling(w.at, RADIUS, w.at.y + 0.5) < w.at.y + TALL
+    let crouched = wish.crouch || low
+    w.crouch.follow(if crouched { 1.0 } else { 0.0 }, 0.1)
+    let busy = w.hop_on_ground(m, wish)
+    if w.doing == .Jumping { return }
+    if w.wanted > 0.0 && w.hop.is_none() && !low {
+        if w.edge_ahead(g) is .Some(ledge) && (ledge.free || ledge.deep < 0.6) && ledge.edge.y - w.at.y <= REACH {
+            // Someone who asked early runs on until the edge is near enough.
+            let over = w.can_vault(g, ledge)
+            if (over || ledge.free) && w.try_climb(m, g, ledge, over) { return }
+        } else {
+            w.start_hop(m)
+            if w.doing == .Jumping { return }
+        }
+    }
+    let push = if busy { 0.0 } else { std.num.min(wish.go.length(), 1.0) }
+    let top = if crouched {
+        if wish.sprint { CROUCH_RUN } else if wish.walk { CROUCH_SPEED * 0.7 } else { CROUCH_SPEED }
+    } else if wish.sprint {
+        SPRINT_SPEED
+    } else if wish.walk {
+        WALK_SPEED
+    } else {
+        JOG_SPEED
+    }
+    // A load slows people down long before they cannot lift it.
+    if wish.load > 2.0 { top = std.num.min(top, SPRINT_SPEED / (1.0 + (wish.load - 2.0) / 13.0)) }
+    let goal = wish.go.normalize_or_zero().scale(top * push)
+    if wish.face is .Some(way) {
+        let turn = Spring { at: 0.0, speed: w.turning }
+        turn.follow(wrap(way - w.yaw), 0.11)
+        w.yaw = wrap(w.yaw + turn.at)
+        w.turning = turn.speed
+    } else if push > 0.05 {
+        // Someone who has to turn round slows down first.
+        let along = w.ahead().dot(goal.normalize_or_zero())
+        goal = goal.scale(std.num.clamp(0.55 + along * 0.6, 0.15, 1.0))
+        let turn = Spring { at: 0.0, speed: w.turning }
+        turn.follow(wrap(std.f32.atan2(goal.x, goal.z) - w.yaw), EFFORT)
+        w.yaw = wrap(w.yaw + turn.at)
+        w.turning = turn.speed
+    } else {
+        w.turning = w.turning * 0.8
+    }
+    goal = w.mind_walls(g, goal, if crouched { CROUCHED } else { TALL })
+    let v = Spring3 { at: w.velocity, speed: w.push }
+    v.follow(goal, EFFORT)
+    w.velocity = v.at
+    w.push = v.speed
+    w.goal = goal
+
+    w.slide(g, if crouched { CROUCHED } else { TALL })
+    let floor = g.height(w.at.x, w.at.z, w.at.y + STEP)
+    if floor < w.at.y - 0.45 {
+        w.step_off(m)
+        return
+    }
+    w.at.y = floor
+    let s = w.speed()
+    w.doing = if s < 0.25 {
+        if crouched { .Crouching } else if w.is_landing() { .Landing } else { .Standing }
+    } else if crouched {
+        .Crouching
+    } else if s < 2.0 {
+        .Walking
+    } else if s < 4.6 {
+        .Jogging
+    } else {
+        .Sprinting
+    }
+}
+
+/// People slow down for a wall instead of running into it. Speed along the wall is kept.
+pub fn Walker.mind_walls(w: Walker, g: Ground, goal: math.Vec3, tall: f32) -> math.Vec3 {
+    let probe = w.at.add(goal.normalize_or_zero().scale(NOTICE))
+    let back = g.push_out(probe, RADIUS, STEP, tall).sub(probe)
+    let deep = back.length()
+    if deep < 0.001 { return goal }
+    let out = back.scale(1.0 / deep)
+    let into = std.num.min(goal.dot(out), 0.0)
+    goal.sub(out.scale(into * std.num.min(deep / NOTICE * 1.15, 1.0)))
+}
+
+/// A hard landing from standing still takes a moment to get up from.
+pub fn Walker.is_landing(w: Walker) -> bool { w.landed < 0.9 && w.impact > 3.0 }
+
+/// Moves over the ground, stopping at walls. Speed into a wall is lost, speed along it is kept.
+pub fn Walker.slide(mut w: Walker, g: Ground, tall: f32) {
+    let next = w.at.add(w.velocity.scale(TICK))
+    let free = g.push_out(next, RADIUS, STEP, tall)
+    if free != next {
+        let out = free.sub(next).normalize_or_zero()
+        let into = std.num.min(w.velocity.dot(out), 0.0)
+        w.velocity = w.velocity.sub(out.scale(into))
+        w.push = w.push.sub(out.scale(std.num.min(w.push.dot(out), 0.0)))
+    }
+    w.at = v3(free.x, w.at.y, free.z)
+}
+
+pub fn Walker.fly(mut w: Walker, m: Motion, g: Ground, wish: Wish) {
+    w.air_seconds += TICK
+    // Whoever flies towards an edge reaches for it.
+    if wish.go.dot(w.ahead()) > 0.3 {
+        if w.edge_ahead(g) is .Some(ledge) && ledge.edge.y - w.at.y <= AIR_REACH {
+            let over = w.can_vault(g, ledge)
+            if (over || ledge.free) && w.try_climb(m, g, ledge, over) { return }
+        }
+    }
+    w.rise -= GRAVITY * TICK
+    // A little steering in the air, but no gain in speed beyond a jog.
+    let before = w.speed()
+    let steered = w.velocity.add(wish.go.scale(3.0 * TICK))
+    let most = std.num.max(before, std.num.min(JOG_SPEED, steered.length()))
+    w.velocity = steered.normalize_or_zero().scale(std.num.min(steered.length(), most))
+    w.at.y += w.rise * TICK
+    let fast = std.num.max(-w.rise * TICK, 0.0)
+    let next = w.at.add(w.velocity.scale(TICK))
+    let free = g.push_out(next, RADIUS, 0.05, TALL)
+    if free != next {
+        // Someone who just stepped off an edge still overlaps the wall below it, and slips past instead of being thrown.
+        let push = free.sub(next)
+        let out = push.normalize_or_zero()
+        free = next.add(out.scale(std.num.min(push.length(), std.num.max(w.speed(), 1.5) * TICK)))
+        w.velocity = w.velocity.sub(out.scale(std.num.min(w.velocity.dot(out), 0.0)))
+    }
+    w.velocity.y = 0.0
+    w.at = v3(free.x, w.at.y, free.z)
+    let floor = g.height(w.at.x, w.at.z, w.at.y + fast + 0.05)
+    if w.rise <= 0.0 && w.at.y <= floor {
+        w.impact = -w.rise
+        w.at.y = floor
+        w.rise = 0.0
+        w.touch_down(m)
+    }
+}
+
+/// Where the speed and heading springs will have taken the walker, seen from the shown body.
+pub fn Walker.ahead_of(w: Walker, from: math.Vec3, yaw: f32) -> Ahead {
+    let out = Ahead { places: [math.Vec3.ZERO; 3], yaws: [0.0; 3] }
+    let y = 1.3862944 / EFFORT
+    let start = w.velocity.sub(w.goal)
+    let bend = w.push.add(start.scale(y))
+    let undo = math.Quat.from_rotation_y(-yaw)
+    let heading = if w.goal.length() > 0.05 { wrap(std.f32.atan2(w.goal.x, w.goal.z) - w.yaw) } else { 0.0 }
+    for i in 0..3u64 {
+        let t = (i + 1).to_f32() / 3.0
+        let fade = std.f32.exp(-y * t)
+        let settle = bend.scale(1.0 / (y * y)).add(start.scale(1.0 / y))
+        let place = settle.sub(settle.add(bend.scale(t / y)).scale(fade)).add(w.goal.scale(t)).add(w.at)
+        let gap = undo.mul_vec3(place.sub(from))
+        out.places[i] = v3(gap.x, 0.0, gap.z)
+        let turned = heading + fade * (-heading + (w.turning - heading * y) * t)
+        out.yaws[i] = wrap(w.yaw + turned - yaw)
+    }
+    out
+}

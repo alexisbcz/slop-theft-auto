@@ -1,0 +1,113 @@
+namespace people
+
+/// A jump or a fall: which recording, and the frame it is at. It lasts from bending the knees to standing again.
+@derive(Copy)
+pub struct Hop {
+    pub leap: u64
+    pub frame: f32
+}
+
+/// Slower than this, a jump goes straight up and a landing stays where it is.
+const ON_THE_SPOT: f32 = 1.4
+/// Landing faster than this takes deep knees.
+const HARD: f32 = 5.0
+
+pub fn Motion.kind_of(m: Motion, h: Option<Hop>) -> u32 { if h is .Some(o) { m.leaps[o.leap].kind } else { LEAP } }
+
+/// The recording of one kind, and the frame in `early` before the ground is left, that fit the body best.
+pub fn Motion.choose_hop(m: Motion, kind: u32, early: u64, turns: Vec<math.Quat>) -> Option<Hop> {
+    let least: f32 = 100.0
+    let best: Option<Hop> = .None
+    for n in 0..m.leaps.len() {
+        let l = m.leaps[n]
+        if l.kind != kind { continue }
+        for i in l.off - std.num.min(early, l.off)..=l.off - std.num.min(early / 4, l.off) {
+            let cost = m.unlike(l.first + i, turns)
+            if cost < least {
+                least = cost
+                best = .Some(Hop { leap: n, frame: i.to_f32() })
+            }
+        }
+    }
+    best
+}
+
+/// Bends the knees for a jump.
+pub fn Walker.start_hop(mut w: Walker, m: Motion) {
+    w.wanted = 0.0
+    w.hop = if w.speed() < ON_THE_SPOT {
+        m.choose_hop(JUMP_UP, 9, w.gait.last)
+    } else {
+        m.choose_hop(LEAP, 7, w.gait.last)
+    }
+    if w.hop.is_none() { w.leave_ground(JUMP) }
+}
+
+pub fn Walker.leave_ground(mut w: Walker, rise: f32) {
+    w.rise = rise
+    w.air_seconds = 0.0
+    w.doing = if rise > 0.0 { .Jumping } else { .Falling }
+}
+
+/// Walking or running over an edge.
+pub fn Walker.step_off(mut w: Walker, m: Motion) {
+    w.hop = m.choose_hop(if w.speed() < ON_THE_SPOT { STEP_OFF } else { RUN_OFF }, 0, w.gait.last)
+    w.leave_ground(0.0)
+}
+
+/// One tick of a jump while the feet are on the ground: before it, or after landing. Tells whether the walker is still
+/// busy with it and should stay where they are.
+pub fn Walker.hop_on_ground(mut w: Walker, m: Motion, wish: Wish) -> bool {
+    let .Some(h) = w.hop else { return false }
+    let l = m.leaps[h.leap]
+    let next = h.frame + TICK * RATE
+    w.hop = .Some(Hop { frame: next, ..h })
+    if h.frame >= l.land.to_f32() {
+        // Getting up can be cut short by walking on, once the knees took the weight.
+        let enough = next > (l.land + 7).to_f32() && (wish.go.length() > 0.1 || w.wanted > 0.0)
+        if enough || next >= (l.count - 1).to_f32() { w.hop = .None }
+        return w.hop.is_some()
+    }
+    if next >= l.off.to_f32() {
+        w.leave_ground(JUMP)
+        return true
+    }
+    l.kind == JUMP_UP
+}
+
+/// Chooses what the body does with the ground it just met.
+pub fn Walker.touch_down(mut w: Walker, m: Motion) {
+    w.landed = 0.0
+    w.doing = .Landing
+    let kind = m.kind_of(w.hop)
+    let was = w.hop
+    w.hop = .None
+    if w.speed() > ON_THE_SPOT || w.impact < 1.0 { return }
+    w.hop = if w.impact > HARD { m.choose_hop(HARD_LANDING, 0, []) } else if kind == JUMP_UP || kind == STEP_OFF { was } else { m.choose_hop(STEP_OFF, 0, []) }
+    if w.hop is .Some(h) {
+        w.hop = .Some(Hop { frame: m.leaps[h.leap].land.to_f32(), ..h })
+        w.velocity = math.Vec3.ZERO
+        w.push = math.Vec3.ZERO
+        w.goal = math.Vec3.ZERO
+    }
+}
+
+/// The pose in the air. The recording leaves the ground and lands at its own speed. In between it takes as long as the
+/// engine does, because falls differ in height.
+pub fn Walker.in_the_air(w: Walker, m: Motion, g: Ground) -> Pose {
+    let h = w.hop.unwrap_or(Hop { leap: 0, frame: 0.0 })
+    let l = m.leaps[h.leap]
+    let frame = h.frame
+    if w.doing == .Jumping || w.doing == .Falling {
+        let under = w.at.y - g.height(w.at.x, w.at.z, w.at.y + 0.05)
+        let left = (w.rise + std.f32.sqrt(std.num.max(w.rise * w.rise + 2.0 * GRAVITY * under, 0.0))) / GRAVITY
+        let all = std.num.max(w.air_seconds + left, 0.05)
+        let u = std.num.clamp(w.air_seconds / all, 0.0, 1.0)
+        let span = (l.land - l.off).to_f32()
+        // Slope at both ends, so that legs push and reach as fast as they really did.
+        let ends = std.num.clamp(all * RATE / span, 0.5, 2.8)
+        let share = ((2.0 * ends - 2.0) * u + 3.0 - 3.0 * ends) * u * u + ends * u
+        frame = l.off.to_f32() + share * span
+    }
+    m.frame(l.first, l.count, frame)
+}
