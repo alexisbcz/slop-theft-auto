@@ -1,0 +1,112 @@
+namespace building
+
+// The rooms of rooms_flat.blood with woven rugs and damask. `house_room` follows `build_room` step by step: only the
+// curtains and the rugs are other ones.
+
+fn house_room(mut model: stage.Model, p: Plan, room: u64, detail: Detail, seed: u32) -> FlatRoom {
+    let r = p.rooms[room].clone()
+    let s = room_style(p, room)
+    let near = detail == .Near
+    let copies: Vec<stage.Placement> = []
+    let shell: Vec<stage.Placement> = []
+    let above: Vec<stage.Placement> = []
+    let plain = stage.Color.hex(0xffffff)
+    let open_air = r.kind == .Court
+    let walls = wall_shell(p, room, if s.dado > 0.0 { s.dado - 0.02 } else { 0.0 }, if open_air { RENDER } else if r.kind == .Stair { PLASTER } else { PAINT })
+    let bare = open_air || r.kind == .Stair
+    fixed(mut model, walls.lower.mesh, if bare { plain } else { s.lower }, mut shell)
+    fixed(mut model, walls.upper.mesh, if bare { plain } else { s.upper }, mut shell)
+    fixed(mut model, walls.rest.mesh, plain, mut shell)
+    if bare { return FlatRoom { copies: move copies, shell: move shell, above: move above } }
+
+    let (slab, ceiling) = slab_and_ceiling(p, room)
+    fixed(mut model, slab, plain, mut shell)
+    fixed(mut model, ceiling, s.ceiling, mut above)
+    if near {
+        for c in lay_floor(mut model, p, room, FloorSizes {}, s.oak, seed) { copies.push(c) }
+    } else {
+        let flat = Maker.new(if r.floor == .ClayTiles { TERRACOTTA } else if r.floor == .SmallTiles { FLOOR_STONE } else { OAK })
+        flat.quad(v3(r.x0, 0.0, r.front), v3(r.x1, 0.0, r.front), v3(r.x1, 0.0, r.back), v3(r.x0, 0.0, r.back))
+        fixed(mut model, flat.mesh, s.oak, mut copies)
+    }
+
+    let faces = faces_of(p, room)
+    let stop = stops(p, faces)
+    let trim = Maker.new(PAINT)
+    let tiled = r.kind == .Kitchen || r.kind == .Bath || r.kind == .Toilet
+    run_round(mut trim, faces, stop, if s.tall_skirting { skirting_tall() } else { skirting_low() }, 0.0)
+    if s.dado > 0.0 && !tiled { run_round(mut trim, faces, stop, dado_rail(), s.dado - 0.07) }
+    let skirting: f32 = if s.tall_skirting { 0.22 } else { 0.11 }
+    if near {
+        let bosses = wall_panels(mut trim, p, faces, stop, s.panels, skirting, s.dado, cornice_drop(s.cornice), if s.radiator { radiator_spot(faces, stop) } else { .None })
+        if !bosses.is_empty() {
+            let boss = model.add(panel_boss(detail), .Solid)
+            for f in bosses { copies.push(on(f, boss, s.joinery)) }
+        }
+    }
+    fixed(mut model, trim.mesh, s.joinery, mut copies)
+    if tiled && near { fixed(mut model, wall_tiles(faces, stop, skirting, s.dado), s.lower, mut copies) }
+
+    let (cornice, line) = cornice_meshes(p, faces, s.cornice)
+    fixed(mut model, cornice, s.ceiling, mut above)
+    fixed(mut model, line, paint_tint(0xb0aeaa), mut above)
+    if near { for c in carve_cornice(mut model, p, faces, s.cornice, s.ceiling) { above.push(c) } }
+    if s.rose > 0.0 {
+        above.push(stage.Placement { part: model.add(ceiling_rose(s.rose, detail), .Solid), position: ceiling_middle(p, room), tint: s.ceiling })
+    }
+
+    for i in 0..p.windows.len() {
+        let w = p.windows[i].clone()
+        if w.room == room { house_curtains(mut model, p, w, s, detail, seed + i.to_u32(), mut copies) }
+    }
+    if s.radiator { put_radiator(mut model, p, faces, stop, detail, mut copies) }
+    if near { house_rug(mut model, p, room, seed, mut copies) }
+    FlatRoom { copies: move copies, shell: move shell, above: move above }
+}
+
+fn house_curtains(mut model: stage.Model, p: Plan, w: RoomWindow, s: RoomStyle, detail: Detail, seed: u32, mut copies: Vec<stage.Placement>) {
+    let f = w.inner_frame()
+    copies.push(on(f, model.add(window_case(p, w, detail), .Solid), s.joinery))
+    let places = shutter_places(p, w, 0.0)
+    if !places.is_empty() {
+        let low = model.add(shutter_leaf(w.width / 6.0, SHUTTER_SPLIT - w.sill - 0.014, detail), .Solid)
+        let high = model.add(shutter_leaf(w.width / 6.0, w.sill + w.height - SHUTTER_SPLIT - 0.014, detail), .Solid)
+        for (row, position, rotation) in places { copies.push(stage.Placement { part: if row == 0 { low } else { high }, position, rotation, tint: s.joinery }) }
+    }
+    if !s.curtains { return }
+    let y = std.f32.min(w.sill + w.height + LINING + ARCHITRAVE_OUT + 0.06, p.clear - cornice_drop(s.cornice) - 0.04)
+    let length = w.width + 0.56
+    let white = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+    copies.push(on(Frame { origin: f.point(v3(0.0, y, 0.11)), ..f }, model.add(curtain_pole(length, 7), .Solid), white))
+    let tied = w.street
+    let kind = p.rooms[w.room].kind
+    // Damask in the salons, plain cloth elsewhere.
+    let (stuff, cloth) = match kind {
+        .GrandSalon => (DAMASK, DAMASK_RED)
+        .PetitSalon => (DAMASK, DAMASK_GOLD)
+        .Dining => (DAMASK, DAMASK_GREEN)
+        _ => (CLOTH, stage.Color.hex(0xf0e6cc))
+    }
+    for side in [-1.0f32, 1.0] {
+        let mesh = curtain(Curtain { width: 0.38, height: y - 0.04, depth: 0.042, tied, seed: seed + if side > 0.0 { 50 } else { 0 } }, detail)
+        let m = Maker.new(stuff)
+        m.append(dressed(move mesh, stuff), Frame { x: math.Vec3.X.scale(-side), ..Frame {} })
+        copies.push(on(Frame { origin: f.point(v3((length * 0.5 - 0.085) * side, y - 0.034, 0.11)), ..f }, model.add(m.mesh, .Solid), cloth))
+    }
+}
+
+/// The large carpet of the salon, a smaller one next door, a long runner in the gallery. None lies quite straight.
+fn house_rug(mut model: stage.Model, p: Plan, room: u64, seed: u32, mut copies: Vec<stage.Placement>) {
+    let r = p.rooms[room].clone()
+    // Fringes count up from the seed and overflow with large ones.
+    let small = seed % 97
+    // The long side of each lies along X.
+    let (mesh, bend) = match r.kind {
+        .GrandSalon => (woven_rug(3.0, 4.0, .French, small, .Near), 0.012f32)
+        .PetitSalon => (woven_rug(1.9, 2.85, .Persian, small, .Near), -0.02f32)
+        .Gallery => (laid_runner(0.9, r.x1 - r.x0 - 1.2, RUNNER_SCROLL, small, .Near), 0.001f32)
+        _ => return
+    }
+    let turn = if r.kind == .PetitSalon { 0.0f32 } else { std.f32.HALF_PI }
+    copies.push(stage.Placement { part: model.add(mesh, .Solid), position: r.middle(), rotation: math.Quat.from_rotation_y(turn + bend) })
+}

@@ -1,0 +1,82 @@
+namespace building
+
+/// A mesh with the colour it is painted.
+pub struct StairPart {
+    pub mesh: stage.Mesh
+    pub layer: stage.Layer
+    pub tint: stage.Color
+}
+
+@derive(Copy)
+pub struct StairCopy {
+    pub part: u64
+    pub position: math.Vec3 = math.Vec3.ZERO
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    pub seed: u32 = 0
+}
+
+/// Several meshes that belong together, and where the copies of each one stand.
+pub struct StairKit {
+    pub parts: Vec<StairPart>
+    pub copies: Vec<StairCopy>
+}
+
+pub fn StairKit.new() -> StairKit { StairKit { parts: [], copies: [] } }
+
+/// A mesh that is not placed yet. Gives its number.
+pub fn StairKit.part(mut k: StairKit, move mesh: stage.Mesh, layer: stage.Layer, tint: stage.Color) -> u64 {
+    k.parts.push(StairPart { mesh: move mesh, layer, tint })
+    k.parts.len() - 1
+}
+
+/// A mesh that stands once, where it was drawn.
+pub fn StairKit.add(mut k: StairKit, move mesh: stage.Mesh, layer: stage.Layer, tint: stage.Color) {
+    if mesh.indices.is_empty() { return }
+    let part = k.part(move mesh, layer, tint)
+    k.copies.push(StairCopy { part })
+}
+
+pub fn StairKit.join(mut k: StairKit, move other: StairKit) {
+    let first = k.parts.len()
+    for p in move other.parts { k.parts.push(move p) }
+    for c in other.copies { k.copies.push(StairCopy { part: first + c.part, ..c }) }
+}
+
+/// Triangles on the screen when the kit stands once.
+pub fn StairKit.triangles(k: StairKit) -> u64 {
+    let sum: u64 = 0
+    for c in k.copies { sum += k.parts[c.part].mesh.triangles() }
+    sum
+}
+
+/// Adds the meshes to a model once and places the whole kit at every given spot.
+pub fn StairKit.place(k: StairKit, mut model: stage.Model, mut out: Vec<stage.Placement>, places: [math.Vec3]) {
+    let ids = k.load(mut model)
+    for at in places { k.put(ids, mut out, at, math.Quat.IDENTITY) }
+}
+
+/// Adds the meshes to a model. Keep the answer for [[StairKit.put]].
+pub fn StairKit.load(k: StairKit, mut model: stage.Model) -> Vec<stage.PartId> { [model.add(p.mesh, p.layer) for p in k.parts] }
+
+/// Places a loaded kit, turned around its origin. Things that move are put again for every picture.
+pub fn StairKit.put(k: StairKit, ids: [stage.PartId], mut out: Vec<stage.Placement>, at: math.Vec3, turn: math.Quat) {
+    for c in k.copies {
+        out.push(stage.Placement {
+            part: ids[c.part],
+            position: turn.mul_vec3(c.position).add(at),
+            rotation: turn.mul(c.rotation),
+            tint: k.parts[c.part].tint,
+            seed: c.seed,
+        })
+    }
+}
+
+pub fn stair_white() -> stage.Color { stage.Color { r: 1.0, g: 1.0, b: 1.0 } }
+
+/// The turn around the vertical that carries +X onto a level direction.
+pub fn stair_turn(x: math.Vec3) -> math.Quat { math.Quat.from_rotation_y(std.f32.atan2(-x.z, x.x)) }
+
+priv fn stair_mesh_copy(m: stage.Mesh) -> stage.Mesh { stage.Mesh { vertices: m.vertices.clone(), indices: m.indices.clone() } }
+
+/// Gives a mesh another material.
+pub fn StairPart.repaint(mut p: StairPart, material: u32) { for v in mut p.mesh.vertices { v.material = material } }

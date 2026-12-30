@@ -1,0 +1,159 @@
+namespace building
+
+/// Fills a flat outline of any shape without holes, on the plane of a frame. `front` faces along the frame's z.
+pub fn Maker.polygon(mut m: Maker, outline: [math.Vec2], f: Frame, front: bool) {
+    if outline.len() < 3 { return }
+    let counter_clockwise = signed_area(outline) > 0.0
+    let normal = if front { f.x.cross(f.y).normalize_or_zero() } else { f.y.cross(f.x).normalize_or_zero() }
+    let first = m.mesh.vertices.len().to_u32()
+    for p in outline { let _ = m.vertex(f.origin.add(f.x.scale(p.x)).add(f.y.scale(p.y)), normal, p) }
+    for t in ears(outline, counter_clockwise) {
+        if front { m.triangle(first + t.0, first + t.1, first + t.2) } else { m.triangle(first + t.0, first + t.2, first + t.1) }
+    }
+}
+
+/// A flat shape with thickness, standing on the frame's xy plane and growing along its z.
+pub fn Maker.plate(mut m: Maker, outline: [math.Vec2], f: Frame, depth: f32) {
+    let shape: Vec<math.Vec2> = outline.to_vec()
+    if signed_area(shape) < 0.0 { shape.reverse() }
+    m.polygon(shape, Frame { origin: f.origin.add(f.z.scale(depth)), ..f }, true)
+    m.polygon(shape, f, false)
+    m.wall(shape, f, 0.0, depth)
+}
+
+/// A plate with openings cut through it: grilles, brackets, pierced panels.
+pub fn Maker.plate_with_holes(mut m: Maker, outline: [math.Vec2], holes: [Vec<math.Vec2>], f: Frame, depth: f32) {
+    let shape: Vec<math.Vec2> = outline.to_vec()
+    if signed_area(shape) < 0.0 { shape.reverse() }
+    m.polygon_with_holes(shape, holes, Frame { origin: f.origin.add(f.z.scale(depth)), ..f }, true)
+    m.polygon_with_holes(shape, holes, f, false)
+    m.wall(shape, f, 0.0, depth)
+    for h in holes {
+        let hole: Vec<math.Vec2> = h.clone()
+        if signed_area(hole) > 0.0 { hole.reverse() }
+        m.wall(hole, f, 0.0, depth)
+    }
+}
+
+/// The sides of an extruded outline. A clockwise outline makes the inside of a hole.
+pub fn Maker.wall(mut m: Maker, outline: [math.Vec2], f: Frame, from: f32, to: f32) {
+    let n = outline.len()
+    let u: f32 = 0.0
+    for j in 0..n {
+        let (p, q) = (outline[j], outline[(j + 1) % n])
+        let length = p.distance(q)
+        if length <= 0.0 { continue }
+        let (np, nq) = edge_normals(outline, j, true, m.crease)
+        let first = m.mesh.vertices.len().to_u32()
+        for (point, normal, z, along) in [(p, np, from, u), (q, nq, from, u + length), (q, nq, to, u + length), (p, np, to, u)] {
+            let _ = m.vertex(f.point(v3(point.x, point.y, z)), f.direction(v3(normal.x, normal.y, 0.0)), v2(along, z))
+        }
+        m.triangle(first, first + 1, first + 2)
+        m.triangle(first, first + 2, first + 3)
+        u += length
+    }
+}
+
+/// Fills an outline that has holes in it, such as a wall with windows.
+pub fn Maker.polygon_with_holes(mut m: Maker, outline: [math.Vec2], holes: [Vec<math.Vec2>], f: Frame, front: bool) {
+    m.polygon(bridge(outline, holes), f, front)
+}
+
+pub fn signed_area(outline: [math.Vec2]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()])
+        sum += a.x * b.y - b.x * a.y
+    }
+    sum * 0.5
+}
+
+/// Joins every hole to the outline with a cut of no width, which leaves one outline without holes.
+priv fn bridge(outline: [math.Vec2], holes: [Vec<math.Vec2>]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = outline.to_vec()
+    if signed_area(out) < 0.0 { out.reverse() }
+    // From the right-most hole to the left-most, so that a cut never crosses a hole still to come.
+    let left: Vec<u64> = [i for i in 0..holes.len() if holes[i].len() >= 3]
+    while !left.is_empty() {
+        let pick: u64 = 0
+        for i in 0..left.len() {
+            if right_end(holes[left[i]]).x > right_end(holes[left[pick]]).x { pick = i }
+        }
+        let hole: Vec<math.Vec2> = holes[left[pick]].clone()
+        let _ = std.Vec.try_remove(mut left, pick)
+        if signed_area(hole) > 0.0 { hole.reverse() }
+        let start: u64 = 0
+        for i in 0..hole.len() { if hole[i].x > hole[start].x { start = i } }
+        let from = hole[start]
+        let best: u64 = 0
+        let found: f32 = 1e30
+        for i in 0..out.len() {
+            let gap = out[i].distance_sq(from)
+            if gap < found && sees(from, out[i], out) {
+                found = gap
+                best = i
+            }
+        }
+        let next: Vec<math.Vec2> = []
+        for i in 0..=best { next.push(out[i]) }
+        for i in 0..=hole.len() { next.push(hole[(start + i) % hole.len()]) }
+        for i in best..out.len() { next.push(out[i]) }
+        out = next
+    }
+    out
+}
+
+priv fn right_end(hole: [math.Vec2]) -> math.Vec2 {
+    let best = hole[0]
+    for p in hole { if p.x > best.x { best = p } }
+    best
+}
+
+priv fn sees(a: math.Vec2, b: math.Vec2, outline: [math.Vec2]) -> bool {
+    for i in 0..outline.len() {
+        let (p, q) = (outline[i], outline[(i + 1) % outline.len()])
+        if p == b || q == b { continue }
+        if turn(a, b, p) * turn(a, b, q) < 0.0 && turn(p, q, a) * turn(p, q, b) < 0.0 { return false }
+    }
+    true
+}
+
+/// Twice the area of a triangle; positive when it turns to the left.
+priv fn turn(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// Cuts an outline into triangles by clipping ears, always the best-shaped one first.
+priv fn ears(outline: [math.Vec2], counter_clockwise: bool) -> Vec<(u32, u32, u32)> {
+    let left: Vec<u64> = [if counter_clockwise { i } else { outline.len() - 1 - i } for i in 0..outline.len()]
+    let out: Vec<(u32, u32, u32)> = []
+    while left.len() > 3 {
+        let n = left.len()
+        let best = n
+        let shape: f32 = -1.0
+        for i in 0..n {
+            let (ia, ib, ic) = (left[(i + n - 1) % n], left[i], left[(i + 1) % n])
+            let (a, b, c) = (outline[ia], outline[ib], outline[ic])
+            let area = turn(a, b, c)
+            if area <= 0.0 { continue }
+            let longest = std.f32.max(a.distance_sq(b), std.f32.max(b.distance_sq(c), c.distance_sq(a)))
+            let quality = area / longest
+            if quality <= shape { continue }
+            let clear = for k in left {
+                let p = outline[k]
+                if p == a || p == b || p == c { continue }
+                if turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0 {
+                    break false
+                }
+            } else { true }
+            if clear {
+                shape = quality
+                best = i
+            }
+        }
+        // Only slivers of no area are left.
+        if best == n { return out }
+        out.push((left[(best + n - 1) % n].to_u32(), left[best].to_u32(), left[(best + 1) % n].to_u32()))
+        let _ = std.Vec.try_remove(mut left, best)
+    }
+    if left.len() == 3 { out.push((left[0].to_u32(), left[1].to_u32(), left[2].to_u32())) }
+    out
+}

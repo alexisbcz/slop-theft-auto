@@ -1,0 +1,152 @@
+namespace building
+
+// One whole house from two facts: the table of storeys and the window axes of its front. Everything else (rooms, stairs,
+// roof, courtyard) is worked out here from those, so that all parts meet. `house_build` turns the numbers into meshes.
+//
+// Axes: X along the street from the left end of the front, Y up from the pavement, Z out from the wall face. The house
+// reaches back to Z = -HOUSE_DEPTH, where the courtyard starts. Inside, from the street to the yard: rooms, the spine wall
+// that carries the floors, a gallery, and a row of small rooms with the two stairs.
+
+pub struct House {
+    pub front: Facade
+    pub roof: Roof
+    /// One for each storey, on its own floor level. The ground floor and the attic are among them.
+    pub flats: Vec<Plan>
+    /// The main stair, flight by flight, from the hall to the last full storey.
+    pub stair: Vec<Stair>
+    /// Every hole in the courtyard wall.
+    pub yard: Vec<HouseOpening>
+    pub seed: u32
+}
+
+/// A hole in the courtyard wall, as seen from the yard.
+pub struct HouseOpening {
+    pub storey: u64
+    pub kind: HouseHole
+    /// Bottom middle on the wall face; z towards the yard.
+    pub frame: Frame
+    pub width: f32
+    pub height: f32
+    /// Counter-clockwise round the hole: x along the wall as seen from the yard, y above the pavement.
+    pub outline: Vec<math.Vec2>
+}
+
+@derive(Copy, Eq)
+pub enum HouseHole { Window, Stair, Door, Passage }
+
+pub const HOUSE_DEPTH: f32 = 12.4
+/// The hall and the stair stand one step above the passage.
+pub const HOUSE_STEP: f32 = DOOR_STEP
+/// The room side of a window needs its frame at a set depth. The plans take the wall to start here, a little behind the
+/// stone face, which leaves room for folding shutters in the reveal.
+pub const HOUSE_LINE: f32 = -0.04
+const HOUSE_INNER: f32 = -0.53
+/// Depth of the stone in front of the window frames, on the street and on the yard.
+pub const HOUSE_REVEAL: f32 = WINDOW_BACK - HOUSE_LINE
+pub const HOUSE_YARD_WALL: f32 = 0.4
+pub const HOUSE_YARD_REVEAL: f32 = 0.22
+/// The house's own half of each party wall.
+const HOUSE_SIDE: f32 = 0.3
+const HOUSE_SPINE: (f32, f32) = (-5.3, -5.7)
+const HOUSE_GALLERY: f32 = -7.1
+/// Front wall of the stair cage, on the side of the stair.
+pub const HOUSE_CAGE: f32 = -7.35
+const HOUSE_CAGE_LEFT: f32 = 5.45
+/// Bays from the left: rooms, rooms, the small salon, the carriage door, rooms.
+pub const HOUSE_GATE: u64 = 3
+/// How wide the carriage passage is between its walls, and how high it is open to the yard.
+pub const HOUSE_PASSAGE: f32 = 3.0
+pub const HOUSE_ARCH: (f32, f32) = (2.6, 3.2)
+
+/// A rich house of about 1875: five bays, a carriage door in the fourth, six full storeys and an attic.
+pub fn carriage_house(seed: u32) -> House {
+    let bay = StoneBay {}
+    let gate = StoneBay { width: 3.6, door_width: 2.6, door_height: 3.4 }
+    let front = Facade { bays: [bay, bay, bay, gate, bay], wall: HOUSE_REVEAL - 0.002, seed, ..rich_house() }
+    house_of(move front, seed)
+}
+
+/// Everything that follows from a front of five bays.
+pub fn house_of(move front: Facade, seed: u32) -> House {
+    let stair = house_flights(front)
+    let flats: Vec<Plan> = [house_plan(front, i) for i in 0..front.storeys.len()]
+    let yard = house_yard(front, flats, stair)
+    let base = rich_roof(front.bays.len())
+    let roof = Roof {
+        bays: [RoofBay { width: front.bays[i].width, ..base.bays[i] } for i in 0..front.bays.len()],
+        court: [RoofBay { width: front.bays[i].width, ..base.court[i] } for i in 0..front.bays.len()],
+        depth: HOUSE_DEPTH,
+        profile: mansard(HOUSE_DEPTH),
+        eaves: front.eaves,
+        strip: front.left.strip(),
+        cornice: roof_line(front)[0].z,
+        seed,
+        ..base
+    }
+    House { front: move front, roof: move roof, flats: move flats, stair: move stair, yard: move yard, seed }
+}
+
+/// Height of the floor a flight of the main stair starts from.
+pub fn House.flight_foot(h: House, flight: u64) -> f32 { house_foot(h.front, flight) }
+
+fn house_foot(f: Facade, flight: u64) -> f32 { if flight == 0 { HOUSE_STEP } else { f.storeys[flight].floor } }
+
+/// Front left corner of the stair cage, on the floor a flight starts from. The axes of the flight are those of the house.
+pub fn House.flight_at(h: House, flight: u64) -> math.Vec3 { v3(HOUSE_CAGE_LEFT, h.flight_foot(flight), HOUSE_CAGE) }
+
+/// One flight up to every full storey. The attic has the service stair only.
+fn house_flights(f: Facade) -> Vec<Stair> {
+    let last = f.walls() - 2
+    let out: Vec<Stair> = []
+    for i in 0..=last {
+        let s = Stair.oval(i)
+        out.push(Stair { climb: f.storeys[i + 1].floor - house_foot(f, i), head: if i == last { .Wall } else { .Through }, ..s })
+    }
+    out
+}
+
+/// Where the outside of a room of the plans lies on the axes of the house.
+pub fn House.floor(h: House, storey: u64) -> f32 { h.front.storeys[storey].floor }
+
+/// Middle of the carriage passage.
+pub fn House.gate(h: House) -> f32 { h.front.axis(HOUSE_GATE) }
+
+/// Which storey a height belongs to.
+pub fn House.storey_at(h: House, y: f32) -> u64 {
+    let best: u64 = 0
+    for i in 0..h.front.storeys.len() { if y > h.front.storeys[i].floor - 0.2 { best = i } }
+    best
+}
+
+/// All holes of the courtyard wall: the windows of the plans, the leaded windows of the stair, and two doors.
+fn house_yard(f: Facade, flats: [Plan], stair: [Stair]) -> Vec<HouseOpening> {
+    let out: Vec<HouseOpening> = []
+    let wide = f.width()
+    for i in 0..f.walls() {
+        for w in flats[i].windows {
+            if w.street { continue }
+            // Openings that start on the ground are the two ways out to the yard.
+            let kind: HouseHole = if w.sill > 0.0 { .Window } else if w.width > 2.0 { .Passage } else { .Door }
+            out.push(yard_hole(wide, i, kind, w.center, f.storeys[i].floor + w.sill, w.width, w.height))
+        }
+    }
+    for i in 0..stair.len() - 1 {
+        // The leaded window follows the flight, so its sill climbs.
+        let foot = house_foot(f, i)
+        let outline = [v2(wide - HOUSE_CAGE_LEFT - p.x, p.y + foot) for p in stair[i].window(stair[i + 1])]
+        let (low, high) = stair[i].window_box(stair[i + 1])
+        let hole = yard_hole(wide, i, .Stair, HOUSE_CAGE_LEFT + (low.x + high.x) * 0.5, foot + low.y, high.x - low.x, high.y - low.y)
+        outline.reverse()
+        out.push(HouseOpening { outline, ..hole })
+    }
+    out
+}
+
+/// A square hole. Seen from the yard, x runs the other way.
+fn yard_hole(wide: f32, storey: u64, kind: HouseHole, x: f32, low: f32, w: f32, tall: f32) -> HouseOpening {
+    HouseOpening {
+        storey, kind, width: w, height: tall,
+        frame: Frame { origin: v3(x, low, -HOUSE_DEPTH), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z },
+        outline: rectangle(v2(wide - x - w * 0.5, low), v2(wide - x + w * 0.5, low + tall)),
+    }
+}

@@ -1,0 +1,77 @@
+namespace windows
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    turn: f32
+}
+
+/// How long the camera stays at each place.
+pub const STAY: u64 = 60
+
+/// Where the camera stands, what it looks at and how wide it sees.
+@derive(Copy)
+struct View { eye: math.Vec3, target: math.Vec3, fov: f32, sun: math.Vec3 = math.Vec3 { x: 0.55, y: 0.62, z: 0.55 }, night: bool = false }
+
+/// The rich house starts at x = 0, the plain one at x = -24 with its courtyard side behind it, samples at x = -60.
+fn views() -> [View; 26] {
+    let low_sun = building.v3(0.93, 0.33, 0.16)
+    let back_sun = building.v3(-0.4, 0.7, -0.5)
+    [
+        View { eye: building.v3(10.6, 5.0, 30.0), target: building.v3(10.6, 9.6, 0.0), fov: 38.0 },
+        View { eye: building.v3(5.6, 10.6, 5.5), target: building.v3(4.6, 11.7, 0.0), fov: 42.0 },
+        View { eye: building.v3(5.4, 11.6, 1.8), target: building.v3(4.7, 11.6, -0.2), fov: 45.0 },
+        View { eye: building.v3(4.9, 11.0, 0.5), target: building.v3(4.6, 10.75, -0.24), fov: 45.0, sun: low_sun },
+        View { eye: building.v3(4.9, 12.2, -1.8), target: building.v3(4.6, 11.6, -0.24), fov: 60.0 },
+        View { eye: building.v3(12.6, 9.0, 17.0), target: building.v3(10.6, 11.0, 0.0), fov: 40.0, night: true },
+        View { eye: building.v3(6.6, 8.6, 6.5), target: building.v3(4.6, 9.4, 0.0), fov: 45.0, night: true },
+        View { eye: building.v3(10.6, 1.8, 7.0), target: building.v3(10.6, 1.9, 0.0), fov: 40.0 },
+        View { eye: building.v3(11.9, 1.7, 1.6), target: building.v3(11.1, 1.35, -0.25), fov: 48.0 },
+        View { eye: building.v3(5.6, 1.7, 6.0), target: building.v3(4.6, 1.8, 0.0), fov: 42.0 },
+        View { eye: building.v3(5.3, 1.75, 1.9), target: building.v3(4.4, 2.2, 0.0), fov: 50.0, sun: low_sun },
+        View { eye: building.v3(16.4, 1.7, 7.5), target: building.v3(15.4, 1.9, 0.0), fov: 48.0 },
+        View { eye: building.v3(-22.35, 1.7, 5.2), target: building.v3(-22.35, 1.7, 0.0), fov: 42.0 },
+        View { eye: building.v3(-21.6, 1.65, 1.4), target: building.v3(-22.2, 1.45, -0.25), fov: 50.0, sun: low_sun },
+        View { eye: building.v3(-17.0, 6.2, 7.5), target: building.v3(-18.6, 6.4, 0.0), fov: 45.0 },
+        View { eye: building.v3(-19.0, 4.0, -26.0), target: building.v3(-18.3, 7.0, -12.0), fov: 50.0, sun: back_sun },
+        View { eye: building.v3(-18.9, 5.6, -17.0), target: building.v3(-19.4, 5.6, -12.0), fov: 45.0, sun: back_sun },
+        View { eye: building.v3(-18.7, 5.6, -10.3), target: building.v3(-19.2, 5.5, -12.0), fov: 60.0, sun: back_sun },
+        View { eye: building.v3(-53.7, 2.0, 9.5), target: building.v3(-53.7, 2.0, 0.0), fov: 48.0 },
+        View { eye: building.v3(9.0, 8.0, 9.0), target: building.v3(12.0, 7.6, 0.0), fov: 40.0, night: true },
+        View { eye: building.v3(-49.3, 1.9, 2.8), target: building.v3(-48.9, 1.7, 0.0), fov: 50.0 },
+        View { eye: building.v3(0.7, 1.6, 2.4), target: building.v3(0.3, 1.2, 0.0), fov: 50.0 },
+        View { eye: building.v3(-53.0, 2.2, 33.0), target: building.v3(-53.0, 1.9, 20.0), fov: 42.0 },
+        View { eye: building.v3(-58.9, 1.9, 24.6), target: building.v3(-59.9, 1.6, 20.0), fov: 48.0 },
+        View { eye: building.v3(8.0, 13.0, 1.5), target: building.v3(7.4, 12.0, -0.2), fov: 50.0 },
+        View { eye: building.v3(2.9, 8.4, 2.6), target: building.v3(1.8, 7.7, -0.2), fov: 45.0, sun: low_sun },
+    ]
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo { Demo { ticks: 0, scene: Scene.new(), turn: 0.0 } }
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    d.turn += input.look_x * 0.03 + input.mouse_x * 0.004
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = views()
+    let v = all[(d.ticks / STAY) % all.len()]
+    let away = math.Quat.from_rotation_y(d.turn).mul_vec3(v.eye.sub(v.target))
+    f.camera = stage.Camera { eye: v.target.add(away), target: v.target, fov: v.fov }
+    f.mood = stage.Mood {
+        sun: v.sun,
+        sun_strength: if v.night { 0.012 } else { 2.1 },
+        sky_strength: if v.night { 0.012 } else { 0.5 },
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: std.f32.clamp(away.length() * 1.6, 3.0, 40.0),
+        far_shadow_area: 70.0,
+        exposure: if v.night { 2.0 } else { 0.9 },
+        ..stage.Mood.studio()
+    }
+    let copies = d.scene.copies.clone()
+    for c in if v.night { d.scene.night.view_of() } else { d.scene.day.view_of() } { copies.push(c) }
+    if v.night { for l in d.scene.lamps { f.lamps.push(l) } }
+    f.place(d.scene.model, copies)
+}

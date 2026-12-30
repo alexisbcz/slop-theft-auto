@@ -1,0 +1,513 @@
+namespace building
+
+// Windows that stand out of a slope. Drawn around the bottom centre of the hole, on the plane of the front: x along
+// the street, y up, z out. The slope they stand in is given by the profile of the roof.
+
+/// `front` is the stone, wood or zinc that can be tinted; `metal` the zinc that keeps the rain out.
+struct DormerMeshes { front: stage.Mesh, metal: stage.Mesh }
+
+/// Sizes that follow from the kind of dormer.
+@derive(Copy)
+struct DormerSizes {
+    /// Half the width of the body.
+    half: f32
+    /// Top of the front wall, then top of the cornice, where the head starts.
+    wall: f32
+    spring: f32
+    /// How far cornice and head stand out, sideways and to the front.
+    out: f32
+    /// Height of the head in the middle.
+    rise: f32
+    /// Thickness of the front wall.
+    deep: f32
+}
+
+fn Dormer.sizes(d: Dormer) -> DormerSizes {
+    if d.oval { return DormerSizes { half: d.width * 0.5 + 0.2, wall: d.height, spring: d.height * 0.5, out: 0.18, rise: d.height * 0.5 + 0.22, deep: 0.12 } }
+    let half = d.width * 0.5
+    match d.make {
+        .Stone => {
+            let rise: f32 = if d.head == .Flat { 0.0 } else if d.head == .Curved { 0.4 } else { 0.43 }
+            DormerSizes { half: half + 0.25, wall: d.height + 0.36, spring: d.height + 0.55, out: 0.15, rise, deep: 0.33 }
+        }
+        .Timber => {
+            let rise: f32 = if d.head == .Flat { 0.24 } else if d.head == .Curved { 0.27 } else { 0.42 }
+            DormerSizes { half: half + 0.16, wall: d.height + 0.14, spring: d.height + 0.24, out: if d.head == .Flat { 0.15 } else { 0.11 }, rise, deep: 0.16 }
+        }
+        .Zinc => {
+            // A round head springs from the sides of the hole.
+            if d.head == .Curved { return DormerSizes { half: half + 0.18, wall: d.height - half, spring: d.height - half, out: 0.15, rise: half + 0.18, deep: 0.16 } }
+            DormerSizes { half: half + 0.12, wall: d.height + 0.12, spring: d.height + 0.16, out: if d.head == .Flat { 0.09 } else { 0.1 }, rise: if d.head == .Flat { 0.14 } else { 0.36 }, deep: 0.14 }
+        }
+    }
+}
+
+/// Place of the slope behind the front at a height, as z. Positive below the point where the front comes out of it.
+fn Dormer.slope(d: Dormer, p: RoofProfile, y: f32) -> f32 { d.face - p.setback(y + d.sill) }
+
+/// What a dormer cuts out of the slope.
+fn Dormer.gaps(d: Dormer, p: RoofProfile, axis: f32) -> Vec<RoofGap> {
+    let s = d.sizes()
+    if d.oval {
+        // Steps that stay hidden behind the ring.
+        let (a, b) = (d.width * 0.5 + 0.17, d.height * 0.5 + 0.17)
+        let middle = d.sill + d.height * 0.5
+        let steps: Vec<RoofGap> = []
+        for i in 0..10u64 {
+            let low = i.to_f32() / 5.0 - 1.0
+            let high = low + 0.2
+            let far = std.f32.max(low.abs(), high.abs())
+            let half = a * std.f32.sqrt(std.f32.max(1.0 - far * far, 0.0))
+            if half < 0.05 { continue }
+            steps.push(RoofGap { left: axis - half, right: axis + half, low: p.along(middle + low * b), high: p.along(middle + high * b), through: true })
+        }
+        return steps
+    }
+    let out: Vec<RoofGap> = [RoofGap { left: axis - s.half, right: axis + s.half, low: -0.1, high: p.along(d.sill + s.spring), through: true }]
+    if d.hole() == .RoundHead {
+        // Steps that stay hidden under the arch.
+        for i in 0..5u64 {
+            let y = s.half * i.to_f32() / 5.0
+            let top = s.half * (i + 1).to_f32() / 5.0 - 0.005
+            let half = std.f32.sqrt(s.half * s.half - top * top)
+            out.push(RoofGap { left: axis - half, right: axis + half, low: p.along(d.sill + s.spring + y), high: p.along(d.sill + s.spring + top + 0.005), through: true })
+        }
+    }
+    out
+}
+
+/// Top line of the head from left to right.
+fn DormerSizes.crown(s: DormerSizes, head: DormerHead, round: bool, steps: u64) -> Vec<math.Vec2> {
+    let half = s.half + s.out
+    if round { return roof_arch(s.half, s.spring, s.half, steps) }
+    match head {
+        .Flat => [v2(-half, s.spring), v2(half, s.spring)]
+        .Triangle => [v2(-half, s.spring), v2(0.0, s.spring + s.rise), v2(half, s.spring)]
+        .Curved => roof_arch(half, s.spring, s.rise, steps)
+    }
+}
+
+/// An arch from left to right over an opening of `half` times two, `rise` high.
+fn roof_arch(half: f32, spring: f32, rise: f32, steps: u64) -> Vec<math.Vec2> {
+    let radius = (half * half + rise * rise) / (2.0 * rise)
+    let angle = std.f32.atan2(half, radius - rise)
+    let out: Vec<math.Vec2> = []
+    for i in 0..=steps {
+        let (s, c) = std.f32.sin_cos(angle * (i.to_f32() / steps.to_f32() * 2.0 - 1.0))
+        out.push(v2(radius * s, spring + rise - radius + radius * c))
+    }
+    out
+}
+
+fn dormer_meshes(d: Dormer, p: RoofProfile, detail: Detail) -> DormerMeshes {
+    if d.oval { return oval_meshes(d, p, detail) }
+    let near = detail == .Near
+    let s = d.sizes()
+    let stuff = match d.make {
+        .Stone => STONE
+        .Timber => PAINT
+        .Zinc => ZINC
+    }
+    let front = Maker.new(stuff)
+    let metal = Maker.new(ZINC)
+    let round = d.hole() == .RoundHead
+    let half = d.width * 0.5
+    let steps: u64 = if near { 20 } else { 6 }
+    let bottom = 0.125 - d.sill
+    let bevel: f32 = if near { 0.005 } else { 0.0 }
+
+    // The wall round the hole.
+    let hole: Vec<math.Vec2> = [v2(-half, 0.0), v2(half, 0.0)]
+    let wall: Vec<math.Vec2> = [v2(-s.half, bottom), v2(s.half, bottom)]
+    if round {
+        let inner = roof_arch(half, s.spring, half, steps)
+        let outer = roof_arch(s.half, s.spring, s.half, steps)
+        inner.reverse()
+        outer.reverse()
+        for q in inner { hole.push(q) }
+        for q in outer { wall.push(q) }
+    } else {
+        hole.push(v2(half, d.height))
+        hole.push(v2(-half, d.height))
+        wall.push(v2(s.half, s.spring))
+        wall.push(v2(-s.half, s.spring))
+    }
+    front.roof_slab(wall, [hole], Frame {}, s.deep, bevel)
+    let crown = s.crown(d.head, round, steps)
+    front.next_piece()
+    if near {
+        front.dormer_surround(d, s, round, steps)
+    }
+    if !round { front.dormer_cornice(d, s, near) }
+    if !round && d.head != .Flat { front.dormer_head(d, s, crown, near) }
+    if round {
+        let hood = if near {
+            [(0.0f32, -10.0f32), (0.0, 150.0), (20.0, 150.0), (28.0, 138.0), (28.0, 118.0), (50.0, 100.0), (62.0, 60.0), (66.0, 38.0), (90.0, 34.0), (92.0, -10.0)].to_vec()
+        } else {
+            [(0.0f32, -10.0f32), (0.0, 150.0), (30.0, 150.0), (92.0, -10.0)].to_vec()
+        }
+        front.roof_band(roof_points(hood), crown, 0.0, false)
+    }
+    metal.dormer_roof(d, s, p, crown, round, near)
+    metal.dormer_sides(d, s, p, near)
+    DormerMeshes { front: move front.mesh, metal: move metal.mesh }
+}
+
+/// The raised frame round the hole, the sill, and what decorates the posts.
+priv fn Maker.dormer_surround(mut m: Maker, d: Dormer, s: DormerSizes, round: bool, steps: u64) {
+    let half = d.width * 0.5
+    let section = match d.make {
+        // Listed from the hole outwards: (inwards is negative here, out).
+        .Stone => [(-165.0f32, -5.0f32), (-165.0f32, 34.0f32), (-150.0f32, 40.0f32), (-120.0f32, 38.0f32), (-104.0f32, 24.0f32), (-100.0f32, 18.0f32), (-52.0f32, 18.0f32), (-48.0f32, 10.0f32), (0.0f32, 10.0f32), (0.0f32, -5.0f32)].to_vec()
+        .Timber => [(-120.0f32, -5.0f32), (-120.0f32, 14.0f32), (-112.0f32, 20.0f32), (-30.0f32, 20.0f32), (-18.0f32, 12.0f32), (-4.0f32, 10.0f32), (-4.0f32, -5.0f32)].to_vec()
+        .Zinc => [(-85.0f32, -5.0f32), (-85.0f32, 16.0f32), (-70.0f32, 24.0f32), (-45.0f32, 18.0f32), (-36.0f32, 8.0f32), (-10.0f32, 8.0f32), (-2.0f32, 3.0f32), (-2.0f32, -5.0f32)].to_vec()
+    }
+    let path: Vec<math.Vec2> = [v2(-half, 0.0)]
+    if round {
+        for q in roof_arch(half, s.spring, half, steps) { path.push(q) }
+    } else {
+        path.push(v2(-half, d.height))
+        path.push(v2(half, d.height))
+    }
+    path.push(v2(half, 0.0))
+    m.roof_band(roof_points(section), path, 0.0, false)
+    m.next_piece()
+    let wide = half + if d.make == .Stone { 0.2 } else { 0.08 }
+    let sill = [v2(-0.12, 0.012), v2(-0.12, -0.05), v2(0.055, -0.07), v2(0.062, -0.062), v2(0.062, -0.022), v2(0.05, -0.012)]
+    m.sweep(Sweep { section: roof_turning_left(sill.to_vec()), path: [v3(-wide, 0.0, 0.0), v3(wide, 0.0, 0.0)] })
+    match d.make {
+        .Stone => {
+            for side in [-1.0f32, 1.0f32] {
+                m.next_piece()
+                m.dormer_scroll(d, s, side)
+            }
+            if d.head == .Curved {
+                // A keystone that reaches up into the cornice.
+                m.next_piece()
+                m.roof_slab([v2(-0.075, d.height - 0.03), v2(0.075, d.height - 0.03), v2(0.115, s.wall + 0.02), v2(-0.115, s.wall + 0.02)], [], Frame.at(v3(0.0, 0.0, 0.085)), 0.09, 0.012)
+                m.next_piece()
+                m.roof_slab([v2(-0.03, d.height + 0.02), v2(0.03, d.height + 0.02), v2(0.055, s.wall - 0.03), v2(-0.055, s.wall - 0.03)], [], Frame.at(v3(0.0, 0.0, 0.105)), 0.03, 0.01)
+            }
+        }
+        .Timber => {
+            // Posts with a small block under the lintel, as carpenters cut them.
+            for side in [-1.0f32, 1.0f32] {
+                let x = side * (s.half - 0.035)
+                m.next_piece()
+                m.block(v3(x - 0.035, 0.02, -0.01), v3(x + 0.035, d.height + 0.02, 0.03), 0.004)
+                m.next_piece()
+                m.block(v3(x - 0.045, d.height - 0.1, -0.01), v3(x + 0.045, d.height + 0.03, 0.045), 0.006)
+            }
+        }
+        .Zinc => {}
+    }
+}
+
+/// The curled side piece that joins a stone dormer to the wall below it.
+priv fn Maker.dormer_scroll(mut m: Maker, d: Dormer, s: DormerSizes, side: f32) {
+    let x = s.half
+    let r = 0.15f32
+    let middle = v2(x + r + 0.01, r - 0.02)
+    // From the top down along a hollow curve, round the scroll, and back along the wall.
+    let line = bezier(v2(x, d.height * 0.72), v2(x + 0.03, d.height * 0.42), v2(x + 0.05, 0.42), v2(middle.x + 0.02, middle.y + r), 10)
+    for q in arc(middle, r, 1.45, -1.5707964, 12) { line.push(q) }
+    let outline = line.clone()
+    outline.push(v2(x, middle.y - r))
+    let flip = v2(side, 1.0)
+    m.roof_slab([q.mul(flip) for q in outline], [], Frame.at(v3(0.0, 0.0, -0.02)), 0.2, 0.008)
+    // The rim, which winds inwards twice.
+    let rim: Vec<math.Vec2> = []
+    for i in 0..10u64 { rim.push(line[i].sub(v2(0.012, 0.0))) }
+    for i in 0..=44u64 {
+        let t = i.to_f32() / 44.0
+        let radius = std.f32.lerp(r - 0.016, 0.028, std.f32.sqrt(t) * 0.4 + t * 0.6)
+        let (sn, cs) = std.f32.sin_cos(1.5 - t * 11.0)
+        rim.push(middle.add(v2(cs, sn).scale(radius)))
+    }
+    let path = [v3(q.x * side, q.y, -0.02) for q in rim]
+    if side < 0.0 { path.reverse() }
+    m.sweep(Sweep { section: [v2(-0.012, -0.005), v2(0.012, -0.005), v2(0.009, 0.018), v2(-0.009, 0.018)], path, up: math.Vec3.Z })
+    let knob = arc(math.Vec2.ZERO, 0.026, 0.0, 1.5707964, 4)
+    m.lathe(Frame { origin: v3(middle.x * side, middle.y, -0.02), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, knob, 10)
+}
+
+/// The level moulding on top of the front wall, returned along both sides.
+priv fn Maker.dormer_cornice(mut m: Maker, d: Dormer, s: DormerSizes, near: bool) {
+    let h = s.spring - s.wall
+    let o = s.out
+    // (out from the wall, up from the top of the front wall), from below to the top edge.
+    let section = if !near {
+        [v2(-0.05, 0.0), v2(0.02, 0.0), v2(o, h * 0.55), v2(o, h), v2(-0.05, h)].to_vec()
+    } else if d.make == .Stone {
+        [v2(-0.05, -0.02), v2(0.012, -0.02), v2(0.018, 0.0), v2(0.035, 0.035), v2(0.062, 0.055), v2(0.062, 0.07), v2(0.088, 0.07), v2(0.1, 0.062), v2(0.108, 0.062), v2(0.108, 0.125), v2(0.118, 0.135), v2(0.138, 0.15), v2(o, 0.165), v2(o, h), v2(-0.05, h)].to_vec()
+    } else {
+        [v2(-0.05, 0.0), v2(0.024, 0.0), v2(0.028, h * 0.2), v2(0.05, h * 0.42), v2(o * 0.72, h * 0.5), v2(o * 0.76, h * 0.56), v2(o, h * 0.6), v2(o, h), v2(-0.05, h)].to_vec()
+    }
+    m.next_piece()
+    m.sweep(Sweep { section, path: [v3(-s.half, s.wall, -0.3), v3(-s.half, s.wall, 0.0), v3(s.half, s.wall, 0.0), v3(s.half, s.wall, -0.3)] })
+}
+
+/// The gable or arch over the cornice: a field set back behind a moulding that follows the edge.
+priv fn Maker.dormer_head(mut m: Maker, d: Dormer, s: DormerSizes, crown: [math.Vec2], near: bool) {
+    m.next_piece()
+    let field = crown.to_vec()
+    m.roof_slab(field, [], Frame.at(v3(0.0, -0.012, 0.012)), 0.1, 0.0)
+    let o = s.out * 1000.0
+    let section = if !near {
+        [(0.0f32, 0.0f32), (0.0f32, o), (30.0f32, o), (100.0f32, 0.0f32)].to_vec()
+    } else if d.make == .Stone {
+        [(0.0f32, -20.0f32), (0.0f32, o), (28.0f32, o), (40.0f32, o - 14.0), (52.0f32, o - 36.0), (54.0f32, o - 44.0), (92.0f32, o - 44.0), (94.0f32, o - 74.0), (108.0f32, o - 84.0), (126.0f32, 30.0f32), (134.0f32, 12.0f32), (134.0f32, -20.0f32)].to_vec()
+    } else {
+        [(0.0f32, -20.0f32), (0.0f32, o), (45.0f32, o), (50.0f32, o - 10.0), (62.0f32, o - 28.0), (66.0f32, o - 46.0), (118.0f32, o - 46.0), (124.0f32, o - 56.0), (124.0f32, -20.0f32)].to_vec()
+    }
+    m.next_piece()
+    m.roof_band(roof_points(section), crown, 0.0, false)
+    if !near { return }
+    let y = s.spring + s.rise * 0.36
+    m.next_piece()
+    if d.make == .Stone {
+        // A round boss with two leaves in the field.
+        let boss = [v2(0.0, 0.035), v2(0.035, 0.03), v2(0.052, 0.012), v2(0.058, 0.02), v2(0.075, 0.02), v2(0.08, 0.0)]
+        let rows: Vec<math.Vec2> = boss.to_vec()
+        rows.reverse()
+        m.lathe(Frame { origin: v3(0.0, y, 0.012), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, rows, 20)
+        for side in [-1.0f32, 1.0f32] {
+            let leaf = bezier(v2(0.09, 0.0), v2(0.2, 0.1), v2(0.3, 0.02), v2(0.46, -0.075), 8)
+            let path = [v3(q.x * side, y + q.y, 0.012) for q in leaf]
+            if side < 0.0 { path.reverse() }
+            m.sweep(Sweep { section: [v2(-0.022, -0.003), v2(0.022, -0.003), v2(0.0, 0.026)], path, up: math.Vec3.Z })
+        }
+    } else {
+        // A small raised eyebrow, a carpenter's usual ornament here.
+        let brow = arc(v2(0.0, y - 0.05), 0.085, 3.0, 0.14, 8)
+        m.roof_band([v2(0.0, -0.002), v2(0.0, 0.016), v2(0.03, 0.016), v2(0.03, -0.002)].to_vec(), brow, 0.012, false)
+    }
+}
+
+/// The zinc over the head, running back until it meets the slope.
+priv fn Maker.dormer_roof(mut m: Maker, d: Dormer, s: DormerSizes, p: RoofProfile, crown: [math.Vec2], round: bool, near: bool) {
+    let front = s.out + 0.012
+    let lip = 0.03f32
+    if !round && d.head == .Flat && d.make != .Stone {
+        m.dormer_hood(d, s, p, near)
+        return
+    }
+    let lift = v2(0.0, 0.006)
+    let count = crown.len()
+    let fore: Vec<math.Vec3> = []
+    let back: Vec<math.Vec3> = []
+    let edge: Vec<math.Vec3> = []
+    let center = v2(0.0, s.spring)
+    for i in 0..count {
+        let q = crown[i].add(lift)
+        // Round heads turn down at the sides, so their lip points to the middle.
+        let down = if round { center.sub(q).normalize_or_zero().scale(lip) } else { v2(0.0, -lip) }
+        fore.push(v3(q.x, q.y, front))
+        back.push(v3(q.x, q.y, std.f32.min(d.slope(p, q.y) - 0.08, 0.0)))
+        edge.push(v3(q.x + down.x, q.y + down.y, front))
+    }
+    m.next_piece()
+    m.roof_ridged(fore, back)
+    m.roof_ridged(edge, fore)
+    // Underneath, where the head hangs over the slope at the sides.
+    let under: Vec<math.Vec3> = [v3(q.x, q.y - 0.014, q.z) for q in back]
+    let below: Vec<math.Vec3> = [v3(q.x, q.y - 0.014, q.z) for q in fore]
+    m.roof_ridged(under, below)
+    if !near { return }
+    // One batten along the middle, or two over a wide arch.
+    let top = crown[count / 2]
+    let along = [v3(0.0, top.y + 0.004, front - 0.01), v3(0.0, top.y + 0.004, d.slope(p, top.y) - 0.05)]
+    m.next_piece()
+    m.sweep(Sweep { section: roof_cap_section(), path: along.to_vec() })
+}
+
+fn roof_cap_section() -> Vec<math.Vec2> {
+    [v2(-0.034, -0.01), v2(0.034, -0.01), v2(0.028, 0.006), v2(0.017, 0.036), v2(-0.017, 0.036), v2(-0.028, 0.006)]
+}
+
+/// Quads between two lines that go from left to right, `low` in front, seen from above. Bends stay soft on arches.
+fn Maker.roof_ridged(mut m: Maker, low: [math.Vec3], high: [math.Vec3]) {
+    let n = low.len()
+    let normals = [low[i + 1].sub(low[i]).cross(high[i].sub(low[i])).normalize_or_zero() for i in 0..n - 1]
+    let limit = std.f32.cos(m.crease)
+    let u: f32 = 0.0
+    for i in 0..n - 1 {
+        let own = normals[i]
+        let start = if i > 0 && normals[i - 1].dot(own) > limit { own.add(normals[i - 1]).normalize_or_zero() } else { own }
+        let end = if i + 2 < n && normals[i + 1].dot(own) > limit { own.add(normals[i + 1]).normalize_or_zero() } else { own }
+        let next = u + low[i].distance(low[i + 1])
+        let first = m.vertex(low[i], start, v2(u, 0.0))
+        let _ = m.vertex(low[i + 1], end, v2(next, 0.0))
+        let _ = m.vertex(high[i + 1], end, v2(next, low[i + 1].distance(high[i + 1])))
+        let _ = m.vertex(high[i], start, v2(u, low[i].distance(high[i])))
+        m.triangle(first, first + 1, first + 2)
+        m.triangle(first, first + 2, first + 3)
+        u = next
+    }
+}
+
+/// The low zinc hood of a plain dormer: a flat pyramid on timber, a single sloping sheet on zinc.
+priv fn Maker.dormer_hood(mut m: Maker, d: Dormer, s: DormerSizes, p: RoofProfile, near: bool) {
+    let half = s.half + s.out + 0.012
+    let front = if d.make == .Zinc { 0.2 } else { s.out + 0.03 }
+    let y = s.spring + 0.004
+    let a = v3(-half, y, front)
+    let b = v3(half, y, front)
+    let drop = v3(0.0, -0.035, 0.0)
+    let high = y + s.rise
+    let (left, right) = (v3(-half, y, d.slope(p, y) - 0.06), v3(half, y, d.slope(p, y) - 0.06))
+    m.next_piece()
+    if d.make == .Zinc {
+        let (c, e) = (v3(half, high, d.slope(p, high) - 0.03), v3(-half, high, d.slope(p, high) - 0.03))
+        m.quad(a, b, c, e)
+        m.flat(b, right, c)
+        m.flat(left, a, e)
+        // A rolled front edge.
+        m.sweep(Sweep { section: circle(v2(0.0, -0.012), 0.017, if near { 8 } else { 4 }), path: [a, b] })
+        m.quad(left, right, b.add(v3(0.0, -0.004, 0.0)), a.add(v3(0.0, -0.004, 0.0)))
+        return
+    }
+    let top = v3(0.0, high, std.f32.max(front - half * 0.75, d.slope(p, high) + 0.02))
+    let end = v3(0.0, high, d.slope(p, high) - 0.06)
+    m.flat(a, b, top)
+    m.next_piece()
+    m.quad(b, right, end, top)
+    m.next_piece()
+    m.quad(left, a, top, end)
+    m.quad(a.add(drop), b.add(drop), b, a)
+    m.quad(b.add(drop), right.add(drop), right, b)
+    m.quad(left.add(drop), a.add(drop), a, left)
+    m.quad(left.add(drop), right.add(drop), b.add(drop), a.add(drop))
+    if !near { return }
+    for from in [a, b] {
+        m.next_piece()
+        m.sweep(Sweep { section: [v2(q.x * 0.7, q.y * 0.7) for q in roof_cap_section()], path: [from, top] })
+    }
+    m.next_piece()
+    m.sweep(Sweep { section: roof_cap_section(), path: [top.add(v3(0.0, 0.0, 0.03)), end] })
+}
+
+/// Cheeks from the front back to the slope, the lined recess in front of the hole, and strips beside both.
+priv fn Maker.dormer_sides(mut m: Maker, d: Dormer, s: DormerSizes, p: RoofProfile, near: bool) {
+    let bottom = 0.125 - d.sill
+    let foot = p.points[0].y - d.sill
+    let round = d.hole() == .RoundHead
+    let top = s.spring + if round { 0.05 } else { 0.0 }
+    // Where the front comes out of the slope.
+    let rise = bottom
+    while d.slope(p, rise) > 0.0 && rise < top { rise += 0.01 }
+    let line: Vec<math.Vec2> = []
+    for i in 0..=8u64 {
+        let y = std.f32.lerp(rise, top, i.to_f32() / 8.0)
+        line.push(v2(std.f32.min(d.slope(p, y) - 0.03, 0.02 - s.deep), y))
+    }
+    let cheek: Vec<math.Vec2> = [v2(0.02 - s.deep, rise)]
+    for q in line { cheek.push(q) }
+    cheek.push(v2(0.02 - s.deep, top))
+    let gutter = v2(d.face + 0.02, 0.11 - d.sill)
+    let recess: Vec<math.Vec2> = [v2(0.0, bottom - 0.02), gutter, v2(d.face - p.points[0].x, foot)]
+    if d.slope(p, foot) > 0.01 { recess.push(v2(0.0, rise)) }
+    for side in [-1.0f32, 1.0f32] {
+        m.next_piece()
+        m.roof_upright(cheek, side * (s.half + 0.004), side)
+        m.next_piece()
+        m.roof_upright(recess, side * (s.half - 0.004), -side)
+        m.roof_upright(recess, side * (s.half + 0.016), side)
+        // The strip that covers the cut edge of the slates.
+        let strip: Vec<math.Vec3> = []
+        // Beside a stone dormer the scroll hides its lower end.
+        let start = foot + 0.01
+        while d.make == .Stone && start < top && d.slope(p, start) > -0.24 { start += 0.02 }
+        let steps: u64 = if near { 10 } else { 2 }
+        for i in 0..=steps {
+            let y = std.f32.lerp(start, top, i.to_f32() / steps.to_f32())
+            strip.push(v3(side * (s.half + 0.028), y, d.slope(p, y) + 0.012))
+        }
+        m.next_piece()
+        let wide = if near {
+            [v2(-0.045, -0.02), v2(0.045, -0.02), v2(0.045, 0.004), v2(0.014, 0.01), v2(0.01, 0.03), v2(-0.01, 0.03), v2(-0.014, 0.01), v2(-0.045, 0.004)].to_vec()
+        } else {
+            [v2(-0.04, 0.0), v2(0.04, 0.0), v2(0.0, 0.03)].to_vec()
+        }
+        m.sweep(Sweep { section: wide, path: strip, up: math.Vec3.Z })
+    }
+    m.next_piece()
+    m.quad(v3(-s.half, gutter.y, gutter.x), v3(s.half, gutter.y, gutter.x), v3(s.half, bottom + 0.004, -0.02), v3(-s.half, bottom + 0.004, -0.02))
+}
+
+/// A flat shape on an upright plane across the front, seen from the side `facing` points to. x of the outline is z.
+fn Maker.roof_upright(mut m: Maker, outline: [math.Vec2], x: f32, facing: f32) {
+    if facing > 0.0 {
+        m.polygon([v2(-q.x, q.y) for q in outline], Frame { origin: v3(x, 0.0, 0.0), x: math.Vec3.Z.neg(), y: math.Vec3.Y, z: math.Vec3.X }, true)
+    } else {
+        m.polygon(outline, Frame { origin: v3(x, 0.0, 0.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X.neg() }, true)
+    }
+}
+
+/// An ellipse from its left end over the top and all the way round.
+fn roof_oval(center: math.Vec2, a: f32, b: f32, steps: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..steps {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / steps.to_f32() * TURN)
+        out.push(center.add(v2(-a * c, b * s)))
+    }
+    out
+}
+
+/// An oval window: a deep moulded ring, a hood with two shoulders over its upper half, and a ball on top.
+priv fn oval_meshes(d: Dormer, p: RoofProfile, detail: Detail) -> DormerMeshes {
+    let near = detail == .Near
+    let steps: u64 = if near { 40 } else { 12 }
+    let (a, b) = (d.width * 0.5, d.height * 0.5)
+    let center = v2(0.0, b)
+    let front = Maker.new(ZINC)
+    let metal = Maker.new(ZINC)
+    let ring = if near {
+        [(-200.0f32, -20.0f32), (-200.0f32, 20.0f32), (-190.0f32, 34.0f32), (-160.0f32, 40.0f32), (-146.0f32, 30.0f32), (-140.0f32, 16.0f32), (-96.0f32, 4.0f32), (-88.0f32, 12.0f32), (-74.0f32, 16.0f32), (-62.0f32, 8.0f32), (-20.0f32, -30.0f32), (0.0f32, -40.0f32), (0.0f32, -140.0f32), (-20.0f32, -140.0f32)].to_vec()
+    } else {
+        [(-200.0f32, -20.0f32), (-190.0f32, 36.0f32), (0.0f32, -40.0f32), (0.0f32, -140.0f32)].to_vec()
+    }
+    front.crease = 0.9
+    front.roof_band(roof_points(ring), roof_oval(center, a, b, steps), 0.0, true)
+    // The body behind the ring runs back into the slope.
+    let outer = roof_oval(center, a + 0.195, b + 0.195, steps)
+    outer.push(outer[0])
+    let fore = [v3(q.x, q.y, 0.0) for q in outer]
+    let back = [v3(q.x, q.y, std.f32.min(d.slope(p, q.y) - 0.08, -0.02)) for q in outer]
+    metal.roof_ridged(fore, back)
+    // The hood, from shoulder to shoulder.
+    let hood: Vec<math.Vec2> = [v2(-a - 0.36, b + 0.02), v2(-a - 0.215, b + 0.02)]
+    let over = roof_oval(center, a + 0.215, b + 0.215, steps)
+    for i in 1..steps / 2 { hood.push(over[i]) }
+    hood.push(v2(a + 0.215, b + 0.02))
+    hood.push(v2(a + 0.36, b + 0.02))
+    let section = if near {
+        [(-95.0f32, -20.0f32), (-95.0f32, 150.0f32), (-70.0f32, 150.0f32), (-62.0f32, 138.0f32), (-50.0f32, 118.0f32), (-46.0f32, 96.0f32), (-20.0f32, 92.0f32), (-14.0f32, 66.0f32), (0.0f32, 50.0f32), (6.0f32, -20.0f32)].to_vec()
+    } else {
+        [(-95.0f32, -20.0f32), (-95.0f32, 150.0f32), (-60.0f32, 140.0f32), (6.0f32, -20.0f32)].to_vec()
+    }
+    front.next_piece()
+    front.roof_band(roof_points(section), hood, 0.0, false)
+    let high = [q.add(q.sub(center).normalize_or_zero().scale(0.095)) for q in over]
+    let top: Vec<math.Vec3> = [v3(high[i].x, high[i].y, 0.14) for i in 1..steps / 2]
+    let rear: Vec<math.Vec3> = [v3(q.x, q.y, std.f32.min(d.slope(p, q.y) - 0.08, -0.02)) for q in top]
+    metal.next_piece()
+    metal.roof_ridged(top, rear)
+    if near {
+        // The two shoulders are capped level, and a ball stands on the crown.
+        let ball = [v2(0.05, 0.0), v2(0.055, 0.012), v2(0.03, 0.03), v2(0.022, 0.06), v2(0.034, 0.075), v2(0.022, 0.085)]
+        let outline = ball.to_vec()
+        for q in arc(v2(0.0, 0.14), 0.062, -1.2, 1.2, 8) { outline.push(q) }
+        outline.push(v2(0.012, 0.21))
+        outline.push(v2(0.0, 0.33))
+        front.next_piece()
+        front.lathe(Frame.at(v3(0.0, b * 2.0 + 0.3, 0.03)), outline, 16)
+    }
+    // Zinc skirt on the slope below the ring.
+    let low = -0.28f32
+    let high_edge = -0.12f32
+    let wide = a + 0.12
+    metal.next_piece()
+    metal.quad(v3(-wide, low, d.slope(p, low) + 0.02), v3(wide, low, d.slope(p, low) + 0.02), v3(wide, high_edge, d.slope(p, high_edge) + 0.02), v3(-wide, high_edge, d.slope(p, high_edge) + 0.02))
+    DormerMeshes { front: move front.mesh, metal: move metal.mesh }
+}

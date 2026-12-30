@@ -1,0 +1,381 @@
+namespace building
+
+// Gilt mirrors. The origin is at the bottom of the frame, on its axis, at the wall: x to the side, y up, z into the room.
+// Frame and glass are separate meshes: give the glass to the model as `.Mirror`, and give the picture the plane from
+// [[mirror_plane]] so that the glass shows a true reflection.
+
+/// `Crested`: leaf roll, stepped corners and a shield with oak sprays, for the best room. `Rounded`: round upper corners
+/// and beads, to face it or for quieter rooms. `Pier`: tall and narrow under a carved panel, between two windows.
+@derive(Copy, Eq)
+pub enum MirrorStyle { Crested, Rounded, Pier }
+
+@derive(Copy)
+pub struct Mirror {
+    pub style: MirrorStyle = .Crested
+    /// Outer size of the frame, without the crest.
+    pub width: f32 = 1.2
+    pub height: f32 = 1.7
+    pub detail: Detail = .Near
+}
+
+/// Distance from the wall to the glass. The frame's lip ends 2 to 3 mm in front of it.
+pub const MIRROR_GLASS: f32 = 0.012
+/// The bottom of the frame is only a thin strip, so that the glass almost stands on the shelf.
+const MIRROR_FOOT: f32 = 0.050
+/// The crest rises this far above [[Mirror]]'s height.
+pub const MIRROR_CREST: f32 = 0.205
+/// Height of the carved panel over a pier glass.
+const PIER_PANEL: f32 = 0.42
+
+/// Where the glass meets the frame: from its left edge to the axis, its bottom and its top.
+@derive(Copy)
+pub struct Sight { half: f32, low: f32, high: f32, round: f32 }
+
+/// The visible glass inside the frame.
+pub fn Mirror.sight(w: Mirror) -> Sight {
+    match w.style {
+        .Crested => Sight { half: w.width * 0.5 - 0.125, low: MIRROR_FOOT, high: w.height - 0.125, round: 0.0 }
+        .Rounded => Sight { half: w.width * 0.5 - 0.088, low: MIRROR_FOOT, high: w.height - 0.088, round: 0.10 }
+        .Pier => Sight { half: w.width * 0.5 - 0.070, low: MIRROR_FOOT, high: w.height - PIER_PANEL - 0.070, round: 0.0 }
+    }
+}
+
+/// The mirror plane for `frame.reflect`, for a mirror placed at `position` with `rotation`.
+pub fn mirror_plane(position: math.Vec3, rotation: math.Quat) -> stage.MirrorPlane {
+    stage.MirrorPlane {
+        point: position.add(rotation.mul_vec3(v3(0.0, 0.0, MIRROR_GLASS))),
+        normal: rotation.mul_vec3(math.Vec3.Z),
+    }
+}
+
+/// How much of the view a mirror fills, seen from `eye`: 0 when the eye is behind it. A picture has two true mirrors, so
+/// give each plane and its number to `frame.reflect`, which picks the best two.
+pub fn Mirror.weight(w: Mirror, position: math.Vec3, rotation: math.Quat, eye: math.Vec3, look: math.Vec3) -> f32 {
+    let s = w.sight()
+    let middle = position.add(rotation.mul_vec3(v3(0.0, (s.low + s.high) * 0.5, MIRROR_GLASS)))
+    let to = middle.sub(eye)
+    let far = std.f32.max(to.length(), 0.05)
+    let turned = -to.dot(rotation.mul_vec3(math.Vec3.Z)) / far
+    if turned <= 0.0 { return 0.0 }
+    // A mirror outside the view counts for nothing, one at its edge for a little.
+    let ahead = to.scale(1.0 / far).dot(look.normalize_or_zero())
+    let size = s.half * 2.0 * (s.high - s.low)
+    std.f32.smoothstep(0.35, 0.85, ahead + size * 0.25 / far) * turned * size / (far * far)
+}
+
+/// The glass: one flat face, tucked under the lip of the frame.
+pub fn mirror_glass(w: Mirror) -> stage.Mesh {
+    let m = Maker.new(GLASS)
+    let s = w.sight()
+    let tuck: f32 = 0.006
+    let f = Frame.at(v3(0.0, 0.0, MIRROR_GLASS))
+    let (low, high) = (v2(-s.half - tuck, s.low - tuck), v2(s.half + tuck, s.high + tuck))
+    if s.round > 0.0 {
+        let outline: Vec<math.Vec2> = [low, v2(high.x, low.y)]
+        for p in arc(v2(high.x - s.round, high.y - s.round), s.round, 0.0, std.f32.HALF_PI, 10) { outline.push(p) }
+        for p in arc(v2(low.x + s.round, high.y - s.round), s.round, std.f32.HALF_PI, std.f32.PI, 10) { outline.push(p) }
+        m.polygon(outline, f, true)
+    } else { m.polygon(rectangle(low, high), f, true) }
+    m.mesh
+}
+
+pub fn mirror_frame(w: Mirror) -> stage.Mesh {
+    let m = Maker.new(LEAD)
+    // Silvered back, 3 mm behind the glass. It shows only where the glass has no true reflection of its own: in another
+    // mirror, or when `mirror_glass` is left out because no `.Mirror` part was placed.
+    let s = w.sight()
+    if s.round > 0.0 {
+        let back = Maker.new(LEAD)
+        back.append(mirror_glass(w), Frame.at(v3(0.0, 0.0, -0.003)))
+        for v in mut back.mesh.vertices { v.material = LEAD }
+        m.append(back.mesh, Frame {})
+    } else { m.quad(v3(-s.half, s.low, MIRROR_GLASS - 0.003), v3(s.half, s.low, MIRROR_GLASS - 0.003), v3(s.half, s.high, MIRROR_GLASS - 0.003), v3(-s.half, s.high, MIRROR_GLASS - 0.003)) }
+    m.paint(GILDING)
+    match w.style {
+        .Crested => m.hearth_crested(w)
+        .Rounded => m.hearth_round_mirror(w)
+        .Pier => m.hearth_pier(w)
+    }
+    m.mesh
+}
+
+/// A path up the left side, over the top and down the right side. `out` is the distance from the edge of the glass.
+priv fn Sight.path(s: Sight, out: f32, steps: u64) -> Vec<math.Vec3> {
+    let (x, y) = (s.half + out, s.high + out)
+    let path: Vec<math.Vec3> = [v3(-x, 0.0, 0.0)]
+    if s.round > 0.0 {
+        let r = s.round + out
+        let left = arc(v2(r - x, y - r), r, std.f32.HALF_PI, std.f32.PI, steps)
+        for i in 0..left.len() { path.push(v3(left[left.len() - 1 - i].x, left[left.len() - 1 - i].y, 0.0)) }
+        let right = arc(v2(x - r, y - r), r, 0.0, std.f32.HALF_PI, steps)
+        for i in 0..right.len() { path.push(v3(right[right.len() - 1 - i].x, right[right.len() - 1 - i].y, 0.0)) }
+    } else {
+        path.push(v3(-x, y, 0.0))
+        path.push(v3(x, y, 0.0))
+    }
+    path.push(v3(x, 0.0, 0.0))
+    path
+}
+
+/// The thin strip under the glass, between two small feet as wide as the sides.
+priv fn Maker.hearth_mirror_foot(mut m: Maker, s: Sight, wide: f32, proud: f32) {
+    let strip: Vec<math.Vec2> = [v2(0.0, 0.0), v2(0.030, 0.0), v2(0.030, 0.012), v2(0.027, 0.0155), v2(0.027, 0.034), v2(0.0235, 0.0365), v2(0.019, 0.0405), v2(0.0165, 0.0460), v2(0.0165, 0.0495), v2(0.0145, 0.0515), v2(0.011, 0.0515)]
+    m.next_piece()
+    m.sweep(Sweep { section: strip, section_closed: false, path: [v3(-s.half - 0.01, 0.0, 0.0), v3(s.half + 0.01, 0.0, 0.0)] })
+    for side in [-1.0f32, 1.0f32] {
+        m.next_piece()
+        let (a, b) = (side * (s.half - 0.002), side * (s.half + wide + 0.004))
+        m.block(v3(std.f32.min(a, b), 0.0, 0.0), v3(std.f32.max(a, b), 0.052, proud), 0.003)
+        m.block(v3(std.f32.min(a, b) - 0.002, 0.052, 0.0), v3(std.f32.max(a, b) + 0.002, 0.059, proud + 0.002), 0.003)
+    }
+}
+
+/// Glass side of every frame: hollow, bead row and lip. `u` is measured outwards from the glass, height from the wall.
+priv fn Maker.hearth_sight_moulding(mut m: Maker, s: Sight, wide: f32, tall: f32, detail: Detail) {
+    let k = (tall - 0.026) / 0.028
+    let section: Vec<math.Vec2> = [
+        v2(0.0, 0.009), v2(0.0, 0.0145), v2(-0.0015, 0.017), v2(-0.004, 0.0185), v2(-0.0065, 0.0215), v2(-0.0075, 0.0235), v2(-0.0195, 0.0235), v2(-0.0195, 0.0285), v2(-0.022, 0.0305), v2(-0.025, 0.0305), v2(-0.0275, 0.0285), v2(-0.0275, 0.0245),
+        v2(-0.031, 0.0245), v2(-0.036, 0.026), v2(-0.042, 0.026 + 0.006 * k), v2(-0.047, 0.026 + 0.0145 * k), v2(-0.050, 0.026 + 0.0215 * k), v2(-0.055, 0.026 + 0.0255 * k), v2(-0.060, tall - 0.0005), v2(-wide, tall), v2(-wide, 0.0),
+    ]
+    m.sweep(Sweep { section, section_closed: false, path: s.path(0.0, 10), up: math.Vec3.Z })
+    if detail == .Near {
+        m.hearth_beads(HearthLine.new([v3(p.x, std.f32.max(p.y, 0.062), 0.0225) for p in s.path(0.0135, 10)]), math.Vec3.Z, 0.0052, 0.0116, 6)
+    }
+}
+
+/// Bay leaves in threes, tip over stalk, on a half-round moulding, with a ribbon wound across at even distances.
+priv fn Maker.hearth_leaf_roll(mut m: Maker, line: HearthLine, radius: f32, base: f32) {
+    let pitch: f32 = 0.0275
+    let count = (line.length() / pitch).to_u64()
+    let ribbon: u64 = 10
+    for i in 0..count {
+        let (at, along) = line.after((i.to_f32() + 0.15) * line.length() / count.to_f32())
+        let side = along.cross(math.Vec3.Z)
+        if i % ribbon == ribbon - 1 {
+            for turn in [-1.0f32, 1.0f32] {
+                let band: Vec<math.Vec3> = []
+                for k in 0..=6u64 {
+                    let a = std.f32.lerp(0.12, std.f32.PI - 0.12, k.to_f32() / 6.0)
+                    band.push(at.add(side.scale(std.f32.cos(a) * (radius + 0.0015))).add(math.Vec3.Z.scale(base + std.f32.sin(a) * (radius + 0.0015))).add(along.scale(0.014 + turn * 0.014 * std.f32.cos(a))))
+                }
+                m.hearth_horn(band, [0.0026], 5, false)
+            }
+            continue
+        }
+        let odd = if i % 2 == 0 { 1.0f32 } else { -1.0f32 }
+        // Leaves stop at a corner of the moulding instead of running past it.
+        let here = (i.to_f32() + 0.15) * line.length() / count.to_f32()
+        let room: f32 = 0.043
+        while room > 0.012 && (line.after(here + room).1.dot(along) < 0.99 || here + room > line.length()) { room -= 0.003 }
+        if room <= 0.012 { continue }
+        for lean in [-1.0f32, 1.0f32, 0.0f32] {
+            let (s, c) = std.f32.sin_cos(lean + odd * 0.10)
+            let out = side.scale(s).add(math.Vec3.Z.scale(c))
+            let start = at.add(math.Vec3.Z.scale(base)).add(out.scale(radius - 0.0006)).add(along.scale(if lean == 0.0 { 0.004 } else { -0.004 }))
+            let grow = along.add(side.scale(s * 0.06)).add(out.scale(0.07))
+            m.hearth_leaf(HearthLeaf { length: room, width: 0.0185, belly: 0.44, swell: 0.0044, curl: 0.0012, edge: 0.0004, rows: 4, cols: 2 }, hearth_growing(start, grow, out))
+        }
+        if i % 3 == 1 {
+            let out = side.scale(odd * 0.45).add(math.Vec3.Z).normalize_or_zero()
+            m.hearth_dome(hearth_growing(at.add(math.Vec3.Z.scale(base)).add(out.scale(radius + 0.0030)), along, out), 0.0044, 0.0052, 6, 2)
+        }
+    }
+}
+
+priv fn Maker.hearth_crested(mut m: Maker, w: Mirror) {
+    let near = w.detail == .Near
+    let s = w.sight()
+    let half = w.width * 0.5
+    let step: f32 = 0.030
+    let inner: f32 = 0.066
+    m.hearth_sight_moulding(s, inner, 0.040, w.detail)
+    // The outer roll steps out round both upper corners.
+    let r: f32 = 0.0145
+    let (x, y, ear) = (half - step - r, w.height - step - r, 0.17f32)
+    let left: Vec<math.Vec3> = [v3(-x, 0.055, 0.0), v3(-x, w.height - ear, 0.0), v3(-x - step, w.height - ear, 0.0), v3(-x - step, y + step, 0.0), v3(ear - half, y + step, 0.0), v3(ear - half, y, 0.0), v3(0.0, y, 0.0)]
+    let base: f32 = 0.038
+    for side in [-1.0f32, 1.0f32] {
+        let path: Vec<math.Vec3> = [v3(p.x * -side, p.y, 0.0) for p in left]
+        // Outer edge, a half-round for the leaves to lie on, and a small step down to the inner part.
+        let section: Vec<math.Vec2> = [v2(r + 0.004, 0.0), v2(r + 0.004, 0.030), v2(r + 0.003, base - 0.001), v2(r, base)]
+        for p in arc(v2(0.0, base), r - 0.002, 0.15, std.f32.PI - 0.15, 7) { section.push(p) }
+        section.push(v2(-r, base))
+        section.push(v2(-r - 0.0005, base - 0.004))
+        section.push(v2(-r - 0.0005, 0.0))
+        if side > 0.0 {
+            m.sweep(Sweep { section, section_closed: false, path: path.clone(), up: math.Vec3.Z })
+        } else {
+            // Drawn from the other end, the same section would face the wrong way.
+            let back: Vec<math.Vec3> = [path[path.len() - 1 - i] for i in 0..path.len()]
+            m.sweep(Sweep { section, section_closed: false, path: back, up: math.Vec3.Z })
+        }
+        if near { m.hearth_leaf_roll(HearthLine.new(path), r - 0.002, base) }
+        // Flat square inside the stepped corner, with a small flower.
+        m.next_piece()
+        let (a, b) = (side * (half - 0.028), side * (s.half + inner - 0.001))
+        let (low, high) = (w.height - ear + 0.008, w.height - 0.028)
+        m.block(v3(std.f32.min(a, b), low, 0.0), v3(std.f32.max(a, b), high, 0.0385), 0.001)
+        let (c, d) = (side * (half - ear + 0.008), side * (half - 0.03))
+        m.block(v3(std.f32.min(c, d), s.high + inner - 0.001, 0.0), v3(std.f32.max(c, d), high, 0.0385), 0.001)
+        m.hearth_rosette(Frame.at(v3(side * (half - 0.066), w.height - 0.066, 0.0385)), 0.052, 6, w.detail)
+        if near {
+            // Under the step hangs a sprig: two leaves and a few berries.
+            let top = v3(side * (half - 0.006), w.height - ear - 0.006, 0.018)
+            let z = v3(side * 0.5, 0.0, 0.85)
+            for lean in [-0.28f32, 0.0f32, 0.28f32] {
+                m.hearth_leaf(HearthLeaf { length: 0.058, width: 0.022, swell: 0.004, curl: 0.006, rib: 0.003, edge: 0.004, lobes: 3.0, cut: 0.35, rows: 12, cols: 4 }, hearth_growing(top, v3(lean, -1.0, 0.0), z))
+            }
+            for k in 0..3u64 { m.hearth_dome(hearth_growing(top.add(v3(0.0, -0.052 - 0.013 * k.to_f32(), 0.004)), math.Vec3.Y, z), 0.0075 - 0.0012 * k.to_f32(), 0.0085, 8, 3) }
+        }
+    }
+    m.hearth_mirror_foot(s, 0.095, 0.056)
+    m.hearth_crest(Frame.at(v3(0.0, w.height - 0.085, 0.036)), w.detail)
+}
+
+/// Shield, shell and two oak sprays. The origin is on the frame's upper moulding; the top is 290 mm higher.
+priv fn Maker.hearth_crest(mut m: Maker, f: Frame, detail: Detail) {
+    let near = detail == .Near
+    // Shield: a swollen plate, wider above, narrow below.
+    m.next_piece()
+    let around = hearth_pick(detail, 32, 10)
+    let rows = hearth_pick(detail, 7, 2)
+    let outline: Vec<math.Vec2> = []
+    for i in 0..around {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / around.to_f32() * TURN)
+        let low = std.f32.max(-s, 0.0)
+        outline.push(v2(c * 0.066 * (1.0 + 0.14 * s) * (1.0 - 0.28 * low * low), 0.118 + s * 0.078))
+    }
+    let middle = v2(0.0, 0.118)
+    let points: Vec<math.Vec3> = [v3(q.x, q.y, -0.012) for q in outline]
+    for k in 0..=rows {
+        let t = k.to_f32() / rows.to_f32()
+        for q in outline {
+            let at = q.lerp(middle, t)
+            points.push(v3(at.x, at.y, 0.010 + 0.026 * std.f32.sqrt(1.0 - (1.0 - t) * (1.0 - t))))
+        }
+    }
+    m.hearth_net(points, around, true, f)
+    m.hearth_horn([f.point(v3(q.x, q.y, 0.013)) for q in outline], [0.0070], hearth_pick(detail, 8, 4), true)
+    m.hearth_shell(Frame { origin: f.point(v3(0.0, 0.180, 0.010)), ..f }, 0.098, 0.108, 0.026, 7, detail)
+    let stems: Vec<(math.Vec2, math.Vec2, math.Vec2, math.Vec2, u64)> = [
+        (v2(0.040, 0.050), v2(0.120, 0.080), v2(0.205, 0.105), v2(0.300, 0.060), 11),
+        (v2(0.050, 0.075), v2(0.095, 0.110), v2(0.140, 0.180), v2(0.205, 0.182), 7),
+    ]
+    for side in [-1.0f32, 1.0f32] {
+        // Rolled edges beside the shield, one above and one below.
+        for (a, b, c, d, eye, turns) in [
+            (v2(0.066, 0.090), v2(0.094, 0.120), v2(0.070, 0.165), v2(0.084, 0.200), v2(0.102, 0.193), -1.4f32),
+            (v2(0.062, 0.100), v2(0.054, 0.060), v2(0.056, 0.040), v2(0.082, 0.036), v2(0.084, 0.053), 1.2f32),
+        ] {
+            let line = bezier(a, b, c, d, hearth_pick(detail, 9, 4))
+            // From afar the rolled end is a knob: a coarse pipe cannot follow so tight a spiral.
+            if near { for q in hearth_spiral(eye, d, turns, 0.004, 20) { line.push(q) } } else { m.hearth_dome(Frame { origin: f.point(v3(side * eye.x, eye.y, 0.010)), ..f }, d.distance(eye) + 0.006, 0.014, 6, 2) }
+            let radii: Vec<f32> = [0.0045 + 0.0065 * std.f32.sin(std.f32.PI * i.to_f32() / line.len().to_f32()) for i in 0..line.len()]
+            m.hearth_horn([f.point(v3(side * q.x, q.y, 0.014)) for q in line], radii, hearth_pick(detail, 8, 4), false)
+        }
+        for (a, b, c, d, count) in stems {
+            let line = HearthLine.new([f.point(v3(side * q.x, q.y, 0.008 + 0.012 * q.x / 0.3)) for q in bezier(a, b, c, d, 14)])
+            if near { m.hearth_horn(line.points, [0.0042, 0.0040, 0.0038, 0.0036, 0.0034, 0.0032, 0.0030, 0.0028, 0.0027, 0.0026, 0.0025, 0.0024, 0.0023, 0.0022, 0.0020], 6, false) }
+            for i in 0..count {
+                let t = (i.to_f32() + 1.2) / (count.to_f32() + 0.2)
+                let (at, along) = line.after(line.length() * t)
+                let last = i + 1 == count
+                let turn = if last { 0.0 } else if i % 2 == 0 { 0.95 } else { -0.85 }
+                let up = f.z.cross(along)
+                let grow = along.scale(std.f32.cos(turn)).add(up.scale(std.f32.sin(turn)))
+                // Neighbours lean differently, so the light never falls on two leaves alike.
+                let out = f.z.add(up.scale(0.35 * std.f32.sin(i.to_f32() * 2.4))).add(along.scale(-0.22 + 0.18 * std.f32.cos(i.to_f32() * 1.7)))
+                let long = 0.084 - 0.020 * t + 0.006 * std.f32.sin(i.to_f32() * 3.1)
+                m.hearth_leaf(HearthLeaf { length: long, width: long * 0.54, belly: 0.60, lobes: if near { 3.0 } else { 0.0 }, cut: if near { 0.42 } else { 0.0 }, swell: 0.0050, curl: 0.0090, rib: 0.0038, edge: 0.0010, rows: hearth_pick(detail, 15, 3), cols: hearth_pick(detail, 4, 2) }, hearth_growing(at.add(f.z.scale(0.002)), grow, out))
+                if near && i % 3 == 1 {
+                    // Acorn: a cup and a nut.
+                    let nut = at.add(grow.scale(-0.016)).add(f.z.scale(0.008))
+                    m.hearth_dome(hearth_growing(nut, grow, f.z.add(grow.scale(-0.8))), 0.0068, 0.0075, 9, 3)
+                    m.hearth_dome(hearth_growing(nut.add(grow.scale(-0.003)), grow, f.z.scale(0.5).add(grow.scale(-0.9))), 0.0048, 0.016, 8, 4)
+                }
+            }
+        }
+    }
+    if near {
+        // A chain of pearls on the shield, and leaves hanging over the frame below it.
+        let pearls: Vec<math.Vec3> = [f.point(v3(q.x * 0.66, middle.y + (q.y - middle.y) * 0.66, 0.0322)) for q in outline]
+        pearls.push(pearls[0])
+        m.hearth_beads(HearthLine.new(pearls), f.z, 0.0040, 0.0088, 7)
+        let start = f.point(v3(0.0, 0.052, 0.016))
+        for lean in [-0.75f32, 0.75f32, 0.0f32] {
+            m.hearth_leaf(HearthLeaf { length: if lean == 0.0 { 0.072 } else { 0.060 }, width: 0.036, belly: 0.5, lobes: 3.0, cut: 0.4, points: 2.0, swell: 0.006, curl: 0.006, rib: 0.004, edge: 0.004, rows: 24, cols: 6 }, hearth_growing(start, v3(lean, -1.0, 0.0), f.z.add(v3(lean * 0.2, -0.1, 0.0))))
+        }
+        m.hearth_dome(Frame { origin: start.add(f.z.scale(0.006)), ..f }, 0.011, 0.010, 12, 3)
+    }
+}
+
+priv fn Maker.hearth_round_mirror(mut m: Maker, w: Mirror) {
+    let s = w.sight()
+    m.hearth_sight_moulding(s, 0.066, 0.046, w.detail)
+    m.next_piece()
+    m.sweep(Sweep {
+        section: [v2(0.0005, 0.046), v2(-0.002, 0.0455), v2(-0.0035, 0.043), v2(-0.0035, 0.040), v2(-0.012, 0.040), v2(-0.0125, 0.036), v2(-0.0145, 0.030), v2(-0.0185, 0.025), v2(-0.022, 0.0235), v2(-0.022, 0.0)],
+        section_closed: false,
+        path: s.path(0.066, 10),
+        up: math.Vec3.Z,
+    })
+    if w.detail == .Near {
+        m.hearth_beads(HearthLine.new([v3(q.x, std.f32.max(q.y, 0.062), 0.0385) for q in s.path(0.0737, 10)]), math.Vec3.Z, 0.0050, 0.0118, 7)
+        // Four engraved sprigs where the straight sides turn into the round corners.
+        for side in [-1.0f32, 1.0f32] {
+            for (y, up) in [(s.high - s.round - 0.02, -1.0f32), (s.low + 0.16, 1.0f32)] {
+                for lean in [-0.35f32, 0.35f32, 0.0f32] {
+                    m.hearth_leaf(HearthLeaf { length: 0.075, width: 0.016, swell: 0.0035, curl: 0.0, rib: 0.002, edge: 0.0005, rows: 7, cols: 4 }, hearth_growing(v3(side * (s.half + 0.043), y, 0.034), v3(lean * 0.6, up, 0.0), v3(-side * 0.45, 0.0, 1.0)))
+                }
+            }
+        }
+    }
+    m.hearth_mirror_foot(s, 0.088, 0.050)
+}
+
+priv fn Maker.hearth_pier(mut m: Maker, w: Mirror) {
+    let near = w.detail == .Near
+    let s = w.sight()
+    let half = w.width * 0.5
+    let (wide, tall) = (0.060f32, 0.036f32)
+    m.hearth_sight_moulding(s, wide, tall, w.detail)
+    // The carved panel above: a flat field in its own moulding.
+    let (low, high) = (s.high + wide, w.height - 0.045)
+    m.next_piece()
+    m.block(v3(-half + 0.004, low - 0.002, 0.0), v3(half - 0.004, high, 0.022), 0.001)
+    let edge: Vec<math.Vec2> = [v2(0.0, 0.0215), v2(0.0, 0.026), v2(-0.002, 0.029), v2(-0.005, 0.030), v2(-0.008, 0.029), v2(-0.010, 0.026), v2(-0.014, 0.026), v2(-0.018, 0.029), v2(-0.022, 0.034), v2(-0.026, 0.0355), v2(-0.034, 0.036), v2(-0.034, 0.0)]
+    let (px, py, pz) = (half - 0.038, low + 0.030, high - 0.030)
+    m.sweep(Sweep { section: edge, section_closed: false, path: [v3(-px, py, 0.0), v3(-px, pz, 0.0), v3(px, pz, 0.0), v3(px, py, 0.0)], path_closed: true, up: math.Vec3.Z })
+    // Sides run up past the panel, under a small cornice.
+    let outer: Vec<math.Vec2> = [v2(0.0005, tall), v2(-0.0015, tall - 0.0010), v2(-0.004, tall - 0.004), v2(-0.010, tall - 0.005), v2(-0.010, 0.0)]
+    m.sweep(Sweep { section: outer.clone(), section_closed: false, path: [v3(-half + 0.010, 0.0, 0.0), v3(-half + 0.010, high, 0.0)], up: math.Vec3.Z })
+    m.sweep(Sweep { section: outer, section_closed: false, path: [v3(half - 0.010, high, 0.0), v3(half - 0.010, 0.0, 0.0)], up: math.Vec3.Z })
+    m.next_piece()
+    let cap: Vec<math.Vec2> = [v2(-0.030, 0.0), v2(0.0, 0.0), v2(0.0, 0.004), v2(0.004, 0.006), v2(0.008, 0.011), v2(0.012, 0.017), v2(0.018, 0.020), v2(0.022, 0.020), v2(0.022, 0.031), v2(0.026, 0.034), v2(0.030, 0.0385), v2(0.030, 0.0445), v2(0.028, 0.0465), v2(-0.038, 0.0465)]
+    m.sweep(Sweep { section: cap, section_closed: false, path: [v3(-half, high, 0.0), v3(-half, high, 0.040), v3(half, high, 0.040), v3(half, high, 0.0)] })
+    m.hearth_mirror_foot(s, 0.070, 0.046)
+    let f = Frame.at(v3(0.0, (py + pz) * 0.5, 0.022))
+    m.hearth_rosette(f, 0.110, 8, w.detail)
+    // Scrolls run out from the flower, large ones above and small ones below, with leaves on both sides.
+    let reach = px - 0.030
+    let rise = (pz - py) * 0.5 - 0.030
+    for side in [-1.0f32, 1.0f32] {
+        for (up, share, count) in [(1.0f32, 1.0f32, 12u64), (-1.0f32, 0.66f32, 8u64)] {
+            let (far, tall) = (reach * share, rise * up)
+            let end = v2(far * 0.74, -tall * 0.05)
+            let line: Vec<math.Vec2> = bezier(v2(0.040, tall * 0.10), v2(far * 0.35, tall * 1.15), v2(far * 0.68, tall * 0.95), end, hearth_pick(w.detail, 16, 5))
+            if near { for q in hearth_spiral(v2(far * 0.87, tall * 0.12), end, up * 1.35, 0.006, 26) { line.push(q) } }
+            let path = HearthLine.new([v3(side * q.x, f.origin.y + q.y, 0.025) for q in line])
+            m.hearth_horn(path.points, [std.f32.lerp(0.0072, 0.0034, i.to_f32() / line.len().to_f32()) for i in 0..line.len()], hearth_pick(w.detail, 7, 4), false)
+            for i in 0..if near { count } else { 0 } {
+                let t = i.to_f32() / count.to_f32()
+                let (at, along) = path.after(path.length() * (0.08 + 0.66 * t))
+                let turn = if i % 2 == 0 { 0.75f32 } else { -0.75f32 }
+                let grow = along.scale(std.f32.cos(turn)).add(math.Vec3.Z.cross(along).scale(std.f32.sin(turn)))
+                let long = (0.082 - 0.030 * t) * (0.4 + 0.6 * share)
+                m.hearth_leaf(HearthLeaf { length: long, width: long * 0.50, belly: 0.5, lobes: 3.0, cut: 0.4, swell: 0.006, curl: 0.007, rib: 0.004, edge: 0.001, rows: 15, cols: 4 }, hearth_growing(at, grow, math.Vec3.Z.add(along.scale(-0.15))))
+            }
+            m.hearth_rosette(Frame.at(v3(side * far * 0.87, f.origin.y + tall * 0.12, 0.025)), 0.044 * share, 6, w.detail)
+        }
+    }
+}

@@ -1,0 +1,9 @@
+/// `hearth`: marble fireplaces, gilt mirrors and lamps, seen from far and near, with true reflections.
+Package {
+    name: "hearth"
+    src: "."
+    entry: "hearth.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

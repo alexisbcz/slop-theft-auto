@@ -1,0 +1,600 @@
+namespace building
+
+// The lift in the well: a wire cage that stands still, a wooden cabin, gates, counterweight and ropes. Every piece that moves
+// is a kit of its own, and [[lift_pose]] says where each one is.
+
+/// The origin is on the lower floor, in the middle of the cage's front, where people walk in. X runs right, Y up, and +Z
+/// comes out onto the landing. [[Stair.lift_spot]] gives its place in a stair.
+pub struct Lift {
+    pub width: f32 = 1.0
+    pub depth: f32 = 1.25
+    /// The stone step under the cage. Make it as high as the first step of the stair, which runs into it.
+    pub plinth: f32 = 0.166
+    /// Height of the cabin floor at every stop, the lowest first.
+    pub stops: Vec<f32>
+    /// Top of the cage.
+    pub top: f32
+}
+
+/// The cabin floor stops this far above a landing, level with the sill that covers the string of the stair.
+pub const LIFT_SILL: f32 = 0.066
+const LIFT_GATE_WIDE: f32 = 0.76
+const LIFT_GATE_TALL: f32 = 2.0
+/// Outside of the cabin.
+const LIFT_CABIN_HALF: f32 = 0.43
+const LIFT_CABIN_FRONT: f32 = -0.07
+const LIFT_CABIN_BACK: f32 = -1.17
+const LIFT_CABIN_TALL: f32 = 2.08
+/// Top of the crest, where the ropes begin.
+const LIFT_CREST: f32 = 2.3
+/// The counterweight runs behind the cage.
+const LIFT_WEIGHT_BACK: f32 = 0.105
+const LIFT_WEIGHT_TALL: f32 = 1.0
+/// Upright bars of the folding gate, and its width when shut.
+const LIFT_BARS: u64 = 8
+const LIFT_FOLD_WIDE: f32 = 0.72
+const LIFT_ROPE: f32 = 0.25
+
+/// Where a lift stands in a stair: 50 mm clear of the string.
+pub fn Stair.lift_spot(s: Stair) -> math.Vec3 { v3(s.cage_width * 0.5, 0.0, -s.landing + s.front_corner - s.string_thick * 0.5 - 0.05) }
+
+/// The lift for storeys that stand on each other.
+pub fn Lift.of(storeys: [Stair]) -> Lift {
+    let stops: Vec<f32> = [storeys[0].riser()]
+    let y: f32 = 0.0
+    for s in storeys {
+        y += s.climb
+        stops.push(y + LIFT_SILL)
+    }
+    Lift { plinth: storeys[0].riser(), stops: move stops, top: y + 2.85 }
+}
+
+/// Where the moving pieces are, in the lift's own axes.
+@derive(Copy)
+pub struct LiftPose {
+    /// Origin of [[lift_cabin]] and of the folding gate.
+    pub cabin: math.Vec3
+    pub weight: math.Vec3
+    /// How far the folding gate stands open, 0 to 1.
+    pub open: f32
+}
+
+/// `height` is that of the cabin floor over the lower floor, `opening` that of the folding gate: 0 shut, 1 open.
+pub fn lift_pose(l: Lift, height: f32, opening: f32) -> LiftPose {
+    let (low, high) = (l.stops[0], l.stops[l.stops.len() - 1])
+    let h = std.f32.clamp(height, low, high)
+    // The weight goes down as far as the cabin goes up.
+    LiftPose { cabin: v3(0.0, h, 0.0), weight: v3(0.0, low + 0.1 + high - h, -l.depth - LIFT_WEIGHT_BACK), open: std.f32.clamp(opening, 0.0, 1.0) }
+}
+
+/// Height of the cabin floor some seconds after it left one stop for another: 0.4 m/s, with a soft start and end.
+pub fn lift_travel(from: f32, to: f32, seconds: f32) -> f32 {
+    let (speed, ramp): (f32, f32) = (0.4, 0.6)
+    let far = (to - from).abs()
+    // Half the ramp's distance is lost at either end, so the whole way takes one ramp longer.
+    let total = far / speed + ramp
+    let t = std.f32.clamp(seconds, 0.0, total)
+    let gone = if t < ramp {
+        speed * t * t / (2.0 * ramp)
+    } else if t > total - ramp {
+        far - speed * (total - t) * (total - t) / (2.0 * ramp)
+    } else {
+        speed * (t - ramp * 0.5)
+    }
+    from + (if to < from { -1.0 } else { 1.0 }) * std.f32.min(gone, far)
+}
+
+/// Seconds that [[lift_travel]] takes.
+pub fn lift_seconds(from: f32, to: f32) -> f32 { (to - from).abs() / 0.4 + 0.6 }
+
+@derive(Copy)
+pub struct LiftColors {
+    pub iron: stage.Color = stage.Color { r: 1.0, g: 1.05, b: 1.0 }
+    pub wood: stage.Color = stage.Color { r: 1.05, g: 0.98, b: 0.92 }
+    pub seat: stage.Color = stage.Color { r: 0.16, g: 0.02, b: 0.025 }
+    pub stone: stage.Color = stage.Color { r: 1.0, g: 0.95, b: 0.86 }
+}
+
+/// Everything that stands still: plinth, posts, wire, guide rods, sills, and the wheel at the top.
+pub fn lift_cage(l: Lift, colors: LiftColors) -> StairKit {
+    let k = StairKit.new()
+    let half = l.width * 0.5
+    k.add(l.plinth_stone(), .Solid, colors.stone)
+    let m = Maker.new(IRON)
+    m.crease = 0.8
+    let tall = l.top - l.plinth
+    // Round posts with rings, and a turned knob on each.
+    for (x, z) in [(-half, 0.0f32), (half, 0.0f32), (-half, -l.depth), (half, -l.depth)] {
+        m.lathe(Frame.at(v3(x, l.plinth, z)), stair_section([
+            (28.0, 0.0), (28.0, 30.0), (22.0, 38.0), (15.0, 46.0), (15.0, 900.0), (20.0, 906.0), (22.0, 918.0), (17.0, 926.0), (22.0, 936.0), (24.0, 950.0), (22.0, 964.0), (17.0, 974.0), (22.0, 982.0), (20.0, 994.0), (15.0, 1000.0),
+            (15.0, tall * 1000.0), (22.0, tall * 1000.0 + 6.0), (24.0, tall * 1000.0 + 16.0), (14.0, tall * 1000.0 + 26.0), (24.0, tall * 1000.0 + 44.0), (28.0, tall * 1000.0 + 62.0), (22.0, tall * 1000.0 + 82.0), (8.0, tall * 1000.0 + 96.0), (0.0, tall * 1000.0 + 104.0),
+        ]), 14)
+    }
+    // Angle bars around the cage, one for each field of wire.
+    let fields = std.f32.round(tall / 1.05).to_u64()
+    let field = tall / fields.to_f32()
+    for i in 0..=fields {
+        let y = l.plinth + field * i.to_f32()
+        for (a, b) in [(v3(-half, y, 0.0), v3(-half, y, -l.depth)), (v3(-half, y, -l.depth), v3(half, y, -l.depth)), (v3(half, y, -l.depth), v3(half, y, 0.0))] { m.lift_angle(a, b) }
+    }
+    let side = k.part(lift_wire(l.depth - 0.03, field), .Solid, colors.iron)
+    let back = k.part(lift_wire(l.width - 0.03, field), .Solid, colors.iron)
+    for i in 0..fields {
+        let y = l.plinth + field * i.to_f32()
+        for x in [-half, half] { k.copies.push(StairCopy { part: side, position: v3(x, y, -l.depth * 0.5), rotation: math.Quat.from_rotation_y(TURN * 0.25) }) }
+        k.copies.push(StairCopy { part: back, position: v3(0.0, y, -l.depth) })
+    }
+    // The front: sheet iron beside each gate, and wire from the head of one gate to the sill of the next.
+    let gate = LIFT_GATE_WIDE * 0.5
+    for i in 0..l.stops.len() {
+        let y = l.stops[i]
+        let next = if i + 1 < l.stops.len() { l.stops[i + 1] } else { l.top }
+        for way in [-1.0f32, 1.0f32] {
+            let (a, b) = (std.f32.min(way * (gate + 0.004), way * (half - 0.012)), std.f32.max(way * (gate + 0.004), way * (half - 0.012)))
+            m.next_piece()
+            m.block(v3(a, y, -0.022), v3(b, next - 0.03, 0.022), 0.003)
+            // Rivets.
+            for r in 0..11u64 { for x in [a + 0.012, b - 0.012] { m.lathe(stair_out(v3(x, y + 0.08 + r.to_f32() * 0.19, 0.022)), stair_section([(5.0, 0.0), (4.0, 2.2), (0.0, 3.0)]), 6) } }
+        }
+        let head = y + LIFT_GATE_TALL + 0.012
+        m.next_piece()
+        m.block(v3(-half, head, -0.024), v3(half, head + 0.09, 0.026), 0.003)
+        m.sweep(Sweep { section: stair_section([(0.0, 0.0), (6.0, 0.0), (10.0, 8.0), (18.0, 12.0), (18.0, 20.0), (0.0, 22.0)]), path: [v3(-half, head + 0.082, 0.0), v3(-half, head + 0.082, 0.026), v3(half, head + 0.082, 0.026), v3(half, head + 0.082, 0.0)] })
+        let gap = next - 0.03 - (head + 0.1)
+        if gap > 0.12 {
+            let wire = k.part(lift_wire(gate * 2.0, gap), .Solid, colors.iron)
+            k.copies.push(StairCopy { part: wire, position: v3(0.0, head + 0.1, 0.0) })
+        }
+        m.block(v3(-half, next - 0.03, -0.022), v3(half, next, 0.024), 0.003)
+        // Call button in a brass plate.
+        let brass = Maker.new(BRASS)
+        brass.block(v3(gate + 0.02, y + 1.22, 0.022), v3(gate + 0.09, y + 1.36, 0.027), 0.0015)
+        brass.lathe(stair_out(v3(gate + 0.055, y + 1.29, 0.027)), stair_section([(20.0, 0.0), (20.0, 3.0), (16.0, 5.0), (13.0, 3.0)]), 20)
+        k.add(move brass.mesh, .Solid, stair_white())
+        let call = Maker.new(IRON)
+        call.lathe(stair_out(v3(gate + 0.055, y + 1.29, 0.029)), stair_section([(11.0, 0.0), (11.0, 5.0), (8.0, 8.0), (0.0, 9.0)]), 16)
+        k.add(move call.mesh, .Solid, stair_white())
+        if i > 0 {
+            // The sill goes over the string of the stair and slopes down to the landing.
+            let sill = Maker.new(OAK)
+            let floor = y - LIFT_SILL
+            let outline = [v2(0.01, floor), v2(-0.4, floor), v2(-0.4, floor + 0.004), v2(-0.24, y), v2(0.01, y)]
+            sill.plate(outline, Frame { origin: v3(-gate - 0.05, 0.0, 0.0), x: math.Vec3.NEG_Z, y: math.Vec3.Y, z: math.Vec3.X }, gate * 2.0 + 0.1)
+            k.add(move sill.mesh, .Solid, stage.Color { r: 0.7, g: 0.55, b: 0.45 })
+            let edge = Maker.new(BRASS)
+            edge.block(v3(-gate - 0.05, y - 0.004, 0.21), v3(gate + 0.05, y + 0.003, 0.245), 0.0015)
+            k.add(move edge.mesh, .Solid, stair_white())
+        }
+    }
+    // The frame at the top carries the wheel over which the ropes run.
+    for x in [-0.09f32, 0.055f32] { m.block(v3(x, l.top - 0.02, -l.depth - 0.2), v3(x + 0.035, l.top + 0.1, 0.0), 0.003) }
+    for z in [-l.depth - LIFT_WEIGHT_BACK - 0.06, -l.depth + 0.1] { m.block(v3(-half, l.top + 0.06, z), v3(half, l.top + 0.1, z + 0.05), 0.003) }
+    let wheel = v3(0.0, l.top + 0.24, (LIFT_CABIN_FRONT + LIFT_CABIN_BACK) * 0.5)
+    let radius = 0.2
+    for at in [wheel.add(v3(0.0, 0.0, -radius)), v3(0.0, wheel.y, -l.depth - LIFT_WEIGHT_BACK + radius)] {
+        m.lathe(Frame { origin: at, x: math.Vec3.Y, y: math.Vec3.X, z: math.Vec3.NEG_Z }, stair_section([(18.0, -80.0), (18.0, -30.0), (205.0, -30.0), (208.0, -26.0), (196.0, -14.0), (196.0, 14.0), (208.0, 26.0), (205.0, 30.0), (18.0, 30.0), (18.0, 80.0)]), 36)
+        for x in [-0.09f32, 0.055f32] { m.block(v3(x, l.top + 0.09, at.z - 0.04), v3(x + 0.035, at.y + 0.04, at.z + 0.04), 0.004) }
+    }
+    k.add(move m.mesh, .Solid, colors.iron)
+
+    // Polished rods that guide the cabin, and thin ones for the counterweight.
+    let rods = Maker.new(BRASS)
+    for x in [-half + 0.036, half - 0.036] { rods.lathe(Frame.at(v3(x, l.plinth, (LIFT_CABIN_FRONT + LIFT_CABIN_BACK) * 0.5)), [v2(0.021, 0.0), v2(0.021, tall)], 18) }
+    for x in [-0.33f32, 0.33f32] { rods.lathe(Frame.at(v3(x, l.plinth, -l.depth - LIFT_WEIGHT_BACK)), [v2(0.009, 0.0), v2(0.009, tall)], 8) }
+    k.add(move rods.mesh, .Solid, stage.Color { r: 0.62, g: 0.8, b: 1.4 })
+    k
+}
+
+/// A low stone with round front corners. It carries the cage and serves as the first step.
+priv fn Lift.plinth_stone(l: Lift) -> stage.Mesh {
+    let m = Maker.new(WHITE_MARBLE)
+    let (half, front, back) = (l.width * 0.5 + 0.045, 0.3f32, -l.depth - 0.2)
+    let r: f32 = 0.26
+    let line: Vec<math.Vec2> = [v2(-half, back)]
+    for p in arc(v2(-half + r, front - r), r, STAIR_PI, STAIR_PI * 0.5, 12) { line.push(p) }
+    for p in arc(v2(half - r, front - r), r, STAIR_PI * 0.5, 0.0, 12) { line.push(p) }
+    line.push(v2(half, back))
+    let path: Vec<StairRing> = []
+    let along: f32 = 0.0
+    for i in 0..line.len() {
+        let (before, after) = (line[if i == 0 { 0 } else { i - 1 }], line[std.num.min(i + 1, line.len() - 1)])
+        if i > 0 { along += line[i].distance(before) }
+        let way = v3(after.x - before.x, 0.0, after.y - before.y).normalize_or_zero()
+        path.push(StairRing { at: v3(line[i].x, l.plinth, line[i].y), side: way.cross(math.Vec3.Y).neg(), along })
+    }
+    // The nosing hangs over by 25, as on the steps beside it.
+    let section: Vec<math.Vec2> = [v2(0.025 - p.x, p.y) for p in stair_nosing(0.05)]
+    section.push(v2(0.025, -l.plinth))
+    m.stair_loft(path, section, false)
+    let edge = section[0].x
+    let outline: Vec<math.Vec2> = [v2(q.at.x + q.side.x * edge, -(q.at.z + q.side.z * edge)) for q in path]
+    m.polygon(outline, Frame { origin: v3(0.0, l.plinth, 0.0), x: math.Vec3.X, y: math.Vec3.NEG_Z, z: math.Vec3.Y }, true)
+    move m.mesh
+}
+
+priv fn Maker.lift_angle(mut m: Maker, a: math.Vec3, b: math.Vec3) {
+    m.next_piece()
+    m.sweep(Sweep { section: stair_section([(-4.0, -20.0), (2.0, -20.0), (2.0, 14.0), (28.0, 14.0), (28.0, 20.0), (-4.0, 20.0)]), path: [a, b] })
+}
+
+/// Woven wire in an iron frame. The origin is in the middle of its lower edge.
+priv fn lift_wire(wide: f32, tall: f32) -> stage.Mesh {
+    let m = Maker.new(IRON)
+    let columns = std.f32.round(wide / 0.02).to_u64()
+    let rows = std.f32.round(tall / 0.035).to_u64()
+    let section = circle(math.Vec2.ZERO, 0.0016, 3)
+    for i in 1..columns {
+        let x = wide * (i.to_f32() / columns.to_f32() - 0.5)
+        let z: f32 = if i % 2 == 0 { 0.0011 } else { -0.0011 }
+        m.sweep(Sweep { section: section.clone(), path: [v3(x, 0.0, z), v3(x, tall, z)], up: math.Vec3.Z, caps: false })
+    }
+    for i in 1..rows {
+        let y = tall * i.to_f32() / rows.to_f32()
+        m.sweep(Sweep { section: section.clone(), path: [v3(-wide * 0.5, y, 0.0), v3(wide * 0.5, y, 0.0)], caps: false })
+    }
+    m.sweep(Sweep { section: rectangle(v2(-0.002, -0.006), v2(0.014, 0.006)), path: [v3(-wide * 0.5, 0.0, 0.0), v3(-wide * 0.5, tall, 0.0), v3(wide * 0.5, tall, 0.0), v3(wide * 0.5, 0.0, 0.0)], path_closed: true, up: math.Vec3.Z })
+    move m.mesh
+}
+
+/// The gate at a stop: wire and scrolls in an iron frame, with a black lever. Its own origin is on the hinge, at the height of
+/// the stop; it opens onto the landing.
+pub fn landing_gate(colors: LiftColors) -> StairLeaf {
+    let k = StairKit.new()
+    let (wide, tall) = (LIFT_GATE_WIDE - 0.008, LIFT_GATE_TALL - 0.008)
+    let m = Maker.new(IRON)
+    m.sweep(Sweep { section: rectangle(v2(0.0, -0.012), v2(0.032, 0.012)), path: [v3(0.0, 0.008, 0.0), v3(0.0, tall, 0.0), v3(wide, tall, 0.0), v3(wide, 0.008, 0.0)], path_closed: true, up: math.Vec3.Z })
+    let wire = lift_wire(wide - 0.05, tall - 0.05)
+    m.append(wire, Frame.at(v3(wide * 0.5, 0.03, -0.006)))
+    let middle = wide * 0.5
+    // Straight bars, then half a pattern of scrolls that is drawn on both sides.
+    for (x, low, high) in [(0.0f32, 0.3f32, 1.42f32), (-0.135f32, 0.98f32, tall - 0.02), (0.135f32, 0.98f32, tall - 0.02)] {
+        m.block(v3(middle + x - 0.0035, low, -0.002), v3(middle + x + 0.0035, high, 0.013), 0.001)
+    }
+    for way in [-1.0f32, 1.0f32] {
+        for line in lift_scrolls() {
+            let points: Vec<math.Vec3> = [v3(middle + way * p.x, p.y, 0.0055) for p in line]
+            let ups: Vec<math.Vec3> = Vec.filled(points.len(), math.Vec3.Z)
+            m.next_piece()
+            m.stair_loft(stair_rings(points, ups, false), stair_section([(-2.8, -8.0), (2.8, -8.0), (2.8, 8.0), (-2.8, 8.0)]), true)
+            // The eye of the curl.
+            let eye = points[0]
+            m.lathe(stair_out(eye.sub(v3(0.0, 0.0, 0.006))), stair_section([(0.0, 0.0), (9.0, 0.0), (10.0, 4.0), (10.0, 13.0), (7.0, 16.0), (0.0, 17.0)]), 12)
+        }
+    }
+    // Collars where the scrolls meet the middle bar.
+    for y in [0.415f32, 1.36f32] { m.block(v3(middle - 0.032, y, -0.004), v3(middle + 0.032, y + 0.018, 0.018), 0.003) }
+    // Hinges and lock box.
+    for y in [0.22f32, tall - 0.24] { m.lathe(Frame.at(v3(0.0, y, 0.012)), stair_section([(0.0, -4.0), (6.0, -2.0), (9.0, 0.0), (9.0, 70.0), (6.0, 72.0), (0.0, 76.0)]), 10) }
+    m.block(v3(wide - 0.075, 0.98, -0.02), v3(wide - 0.002, 1.12, 0.022), 0.003)
+    k.add(move m.mesh, .Solid, colors.iron)
+    let lever = Maker.new(IRON)
+    lever.lathe(stair_out(v3(wide - 0.038, 1.05, 0.022)), stair_section([(15.0, 0.0), (15.0, 5.0), (8.0, 8.0), (8.0, 34.0), (0.0, 36.0)]), 14)
+    lever.lathe(Frame { origin: v3(wide - 0.03, 1.05, 0.05), x: math.Vec3.Y, y: math.Vec3.NEG_X, z: math.Vec3.Z }, stair_section([(0.0, -4.0), (7.0, 0.0), (6.0, 14.0), (9.0, 40.0), (11.0, 70.0), (10.0, 92.0), (6.0, 102.0), (0.0, 105.0)]), 12)
+    k.add(move lever.mesh, .Solid, stage.Color { r: 0.4, g: 0.4, b: 0.4 })
+    let plate = Maker.new(PAINT)
+    plate.block(v3(middle - 0.09, 1.56, 0.012), v3(middle + 0.09, 1.66, 0.016), 0.001)
+    k.add(move plate.mesh, .Solid, stair_white())
+    StairLeaf { kit: move k, hinge: v3(-LIFT_GATE_WIDE * 0.5 + 0.004, 0.0, 0.0), opens: -1.0 }
+}
+
+/// Half of the gate's pattern, from its middle line. Each curve begins in the eye of a curl.
+priv fn lift_scrolls() -> [Vec<math.Vec2>; 6] {
+    [
+        // Two large curls at the foot.
+        lift_join_curl(lift_curl(v2(0.225, 0.2), 0.115, STAIR_PI * 1.0, -1.35), 0.12, v2(0.03, 0.28), v2(0.006, 0.42)),
+        lift_join_curl(lift_curl(v2(0.25, 0.47), 0.09, STAIR_PI * 1.0, 1.35), 0.1, v2(0.1, 0.36), v2(0.02, 0.3)),
+        // The heart above them.
+        lift_join_curl(lift_curl(v2(0.075, 0.87), 0.062, 0.0, -1.4), 0.24, v2(0.05, 0.62), v2(0.006, 0.43)),
+        // A light S on each side.
+        lift_join_curl(lift_curl(v2(0.245, 1.18), 0.05, STAIR_PI * 1.0, 1.3), 0.09, v2(0.31, 1.0), v2(0.255, 0.88)),
+        // Curls under the top rail, and the pair that ends the middle bar.
+        lift_join_curl(lift_curl(v2(0.245, 1.82), 0.09, STAIR_PI * 1.0, -1.35), 0.1, v2(0.2, 1.5), v2(0.33, 1.4)),
+        lift_join_curl(lift_curl(v2(0.062, 1.62), 0.052, 0.0, 1.35), 0.12, v2(0.09, 1.45), v2(0.006, 1.38)),
+    ]
+}
+
+/// Lets a curl run out into a soft curve that ends at `to`. `pull` is how long it keeps its direction, and `b` bends the end.
+priv fn lift_join_curl(curl: Vec<math.Vec2>, pull: f32, b: math.Vec2, to: math.Vec2) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = curl.clone()
+    let last = curl[curl.len() - 1]
+    let way = last.sub(curl[curl.len() - 2]).normalize_or_zero()
+    let rest = bezier(last, last.add(way.scale(pull)), b, to, 16)
+    for i in 1..rest.len() { out.push(rest[i]) }
+    out
+}
+
+/// A spiral from its eye outwards. It ends at the angle `to`, at `radius`; negative turns run clockwise.
+priv fn lift_curl(eye: math.Vec2, radius: f32, to: f32, turns: f32) -> Vec<math.Vec2> {
+    let n: u64 = 30
+    let out: Vec<math.Vec2> = []
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        let (sn, cs) = std.f32.sin_cos(to - (1.0 - t) * turns * TURN)
+        out.push(eye.add(v2(cs, sn).scale(0.008 + (radius - 0.008) * std.f32.pow(t, 0.9))))
+    }
+    out
+}
+
+/// The cabin. The origin is on its floor under the front of the cage, as in [[LiftPose]]. `lit` is the lamp in its ceiling.
+pub fn lift_cabin(l: Lift, colors: LiftColors, lit: bool) -> StairKit {
+    let k = StairKit.new()
+    let half = LIFT_CABIN_HALF
+    let deep = LIFT_CABIN_FRONT - LIFT_CABIN_BACK
+    let thick: f32 = 0.034
+    let top = LIFT_CABIN_TALL
+    // Two framed bays on each side and one at the back: solid to 0.9, glass above with a round head.
+    for right in [false, true] {
+        for bay in [0u64, 1] {
+            let wall = StairKit.new()
+            wall.stair_leaf(StairLeafShape { width: deep * 0.5, height: top, stile: 0.062, thick, panels: [StairOpening { low: 0.12, high: 0.82 }, StairOpening { low: 0.92, high: top - 0.12, glass: true, arch: 0.08 }] }, false, WALNUT, colors.wood)
+            let z = LIFT_CABIN_FRONT - deep * 0.5 * bay.to_f32()
+            let turn = math.Quat.from_rotation_y(if right { TURN * 0.25 } else { -TURN * 0.25 })
+            // A side wall faces outwards; the right one runs from the back to the front.
+            let at = if right { v3(half, 0.0, z) } else { v3(-half, 0.0, z - deep * 0.5) }
+            k.lift_join(move wall, at, turn)
+        }
+    }
+    let back = StairKit.new()
+    back.stair_leaf(StairLeafShape { width: half * 2.0 - thick * 2.0, height: top, stile: 0.07, thick, panels: [StairOpening { low: 0.12, high: 0.82 }, StairOpening { low: 0.92, high: top - 0.16, glass: true, arch: 0.1 }] }, false, WALNUT, colors.wood)
+    k.lift_join(move back, v3(-half + thick, 0.0, LIFT_CABIN_BACK + thick), math.Quat.IDENTITY)
+    let silver = Maker.new(GLASS)
+    silver.quad(v3(-0.33, 0.9, LIFT_CABIN_BACK + 0.012), v3(0.33, 0.9, LIFT_CABIN_BACK + 0.012), v3(0.33, top - 0.15, LIFT_CABIN_BACK + 0.012), v3(-0.33, top - 0.15, LIFT_CABIN_BACK + 0.012))
+    k.add(move silver.mesh, .Solid, stage.Color { r: 0.62, g: 0.62, b: 0.6 })
+
+    let m = Maker.new(WALNUT)
+    let upright = Frame { origin: math.Vec3.ZERO, x: math.Vec3.Y, y: math.Vec3.NEG_X, z: math.Vec3.Z }
+    // Front posts, and the head over the way in with a curved lower edge.
+    for x in [-half, half - 0.055] {
+        m.next_piece()
+        m.block_on(upright, v3(0.0, -x - 0.055, LIFT_CABIN_FRONT - 0.045), v3(top, -x, LIFT_CABIN_FRONT + 0.004), 0.004)
+    }
+    let head: Vec<math.Vec2> = [v2(half - 0.055, top), v2(0.055 - half, top)]
+    for i in 0..=16u64 {
+        let u = i.to_f32() / 8.0 - 1.0
+        head.push(v2(u * (half - 0.055), top - 0.13 + 0.06 * (1.0 - u * u)))
+    }
+    m.next_piece()
+    m.plate(head, Frame.at(v3(0.0, 0.0, LIFT_CABIN_FRONT - 0.04)), 0.036)
+    // Cornice all round, a stepped roof, and an arched crest over the front.
+    let (x, z0, z1) = (half, LIFT_CABIN_BACK, LIFT_CABIN_FRONT)
+    m.next_piece()
+    m.sweep(Sweep {
+        section: stair_section([(-30.0, 0.0), (0.0, 0.0), (4.0, 10.0), (12.0, 18.0), (14.0, 28.0), (24.0, 38.0), (28.0, 46.0), (28.0, 58.0), (22.0, 64.0), (-30.0, 66.0)]),
+        path: [v3(-x, top - 0.012, z1), v3(x, top - 0.012, z1), v3(x, top - 0.012, z0), v3(-x, top - 0.012, z0)],
+        path_closed: true,
+    })
+    for (inset, low, high) in [(0.03f32, 0.05f32, 0.085f32), (0.09f32, 0.085f32, 0.125f32), (0.17f32, 0.125f32, 0.15f32)] {
+        m.next_piece()
+        m.block(v3(-x + inset, top + low, z0 + inset), v3(x - inset, top + high, z1 - inset), 0.012)
+    }
+    let crest: Vec<math.Vec2> = [v2(-0.3, 0.0), v2(0.3, 0.0)]
+    for p in bezier(v2(0.3, 0.02), v2(0.16, 0.03), v2(0.14, 0.11), v2(0.0, 0.115), 10) { crest.push(p) }
+    for p in bezier(v2(0.0, 0.115), v2(-0.14, 0.11), v2(-0.16, 0.03), v2(-0.3, 0.02), 10) { crest.push(p) }
+    m.next_piece()
+    m.plate(stair_clean(crest), Frame.at(v3(0.0, top + 0.05, z1 - 0.01)), 0.022)
+    // Ceiling, and the floor's edge.
+    m.next_piece()
+    m.block(v3(-half + 0.02, top - 0.03, LIFT_CABIN_BACK + 0.02), v3(half - 0.02, top - 0.012, LIFT_CABIN_FRONT - 0.01), 0.0)
+    m.next_piece()
+    m.block(v3(-half - 0.006, -0.075, LIFT_CABIN_BACK - 0.006), v3(half + 0.006, -0.004, LIFT_CABIN_FRONT + 0.03), 0.004)
+    // Bench on two brackets under the mirror.
+    m.next_piece()
+    m.block(v3(-half + thick, 0.395, LIFT_CABIN_BACK + thick), v3(half - thick, 0.425, LIFT_CABIN_BACK + thick + 0.34), 0.006)
+    for side in [-1.0f32, 1.0f32] {
+        let shape: Vec<math.Vec2> = [v2(0.0, 0.395), v2(0.0, 0.14)]
+        for p in bezier(v2(0.03, 0.14), v2(0.05, 0.28), v2(0.2, 0.26), v2(0.3, 0.37), 10) { shape.push(p) }
+        shape.push(v2(0.3, 0.395))
+        m.next_piece()
+        m.plate(shape, Frame { origin: v3(side * 0.34 + 0.012, 0.0, LIFT_CABIN_BACK + thick), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }, 0.024)
+    }
+    k.add(move m.mesh, .Solid, colors.wood)
+
+    // A buttoned velvet seat and a carpet, dark red like the stair's.
+    let base = Carpet {}.base
+    let soft = Maker.new(CARPET)
+    let g = StairGrid.new(25)
+    let (x0, x1, back_z, front_z) = (-half + thick + 0.008, half - thick - 0.008, LIFT_CABIN_BACK + thick + 0.004, LIFT_CABIN_BACK + thick + 0.345)
+    for r in 0..=14u64 {
+        for c in 0..=24u64 {
+            let (u, w) = (c.to_f32() / 24.0, r.to_f32() / 14.0)
+            let edge = std.f32.min(std.f32.min(u, 1.0 - u) * 6.0, std.f32.min(w, 1.0 - w) * 4.0)
+            let round = std.f32.sqrt(std.f32.max(1.0 - (1.0 - std.f32.min(edge, 1.0)) * (1.0 - std.f32.min(edge, 1.0)), 0.0))
+            let tuft = (std.f32.sin(u * STAIR_PI * 4.0) * std.f32.sin(w * STAIR_PI * 2.0)).abs()
+            g.put(v3(stair_mix(x0, x1, u), 0.425 + round * (0.034 + 0.012 * tuft), stair_mix(back_z, front_z, w)), v2(u * 0.8, w * 0.35), 0.8 + 0.2 * tuft)
+        }
+    }
+    soft.stair_grid(g)
+    soft.block(v3(-half + thick, -0.004, LIFT_CABIN_BACK + thick), v3(half - thick, 0.006, LIFT_CABIN_FRONT - 0.05), 0.0)
+    k.add(move soft.mesh, .Solid, stage.Color { r: colors.seat.r / base.r, g: colors.seat.g / base.g, b: colors.seat.b / base.b })
+
+    // Sill, button plate, lamp fitting, and the shoes that slide on the guide rods.
+    let brass = Maker.new(BRASS)
+    brass.block(v3(-half + 0.055, -0.006, LIFT_CABIN_FRONT - 0.05), v3(half - 0.055, 0.004, LIFT_CABIN_FRONT + 0.032), 0.002)
+    let plate = Frame { origin: v3(half - 0.055, 1.02, LIFT_CABIN_FRONT - 0.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }
+    let count = l.stops.len() + 1
+    let high = 0.05 + count.to_f32() * 0.042
+    // The plate sits on a small board, since the post is narrow.
+    brass.block_on(plate, v3(-0.125, 0.0, 0.0), v3(-0.048, high, 0.004), 0.0015)
+    let white = Maker.new(PAINT)
+    let red = Maker.new(PAINT)
+    for i in 0..count {
+        let at = plate.point(v3(-0.0865, 0.045 + i.to_f32() * 0.042, 0.004))
+        let f = Frame { origin: at, x: math.Vec3.Z, y: math.Vec3.NEG_X, z: math.Vec3.NEG_Y }
+        brass.lathe(f, stair_section([(14.0, 0.0), (14.0, 2.5), (11.0, 3.5), (9.5, 2.0)]), 16)
+        let button = stair_section([(8.5, 0.0), (8.5, 4.5), (6.0, 6.5), (0.0, 7.0)])
+        // The lowest one stops the cabin.
+        if i == 0 { red.lathe(f, button, 14) } else { white.lathe(f, button, 14) }
+    }
+    k.add(move white.mesh, .Solid, stair_white())
+    k.add(move red.mesh, .Solid, stage.Color { r: 0.6, g: 0.05, b: 0.04 })
+    let lamp = lift_lamp()
+    brass.lathe(Frame.at(v3(0.0, lamp.y, lamp.z)), stair_section([(30.0, 42.0), (62.0, 44.0), (66.0, 52.0), (60.0, 62.0), (40.0, 72.0), (0.0, 74.0)]), 28)
+    let slide = (LIFT_CABIN_FRONT + LIFT_CABIN_BACK) * 0.5
+    for x in [-half, half] { for y in [0.05f32, top - 0.1] { brass.block(v3(x - 0.012, y, slide - 0.04), v3(x + 0.012, y + 0.09, slide + 0.04), 0.004) } }
+    k.add(move brass.mesh, .Solid, stair_white())
+    let globe = Maker.new(GLOW)
+    globe.lathe(Frame.at(lamp), arc(math.Vec2.ZERO, 0.06, -STAIR_PI * 0.5, 1.0, 14), 24)
+    k.add(move globe.mesh, .Solid, if lit { stage.Color { r: 0.05, g: 0.05, b: 0.055 } } else { stage.Color { r: 0.0, g: 0.0, b: 0.0 } })
+    // Iron yoke on the roof, where the ropes hold on.
+    let yoke = Maker.new(IRON)
+    yoke.block(v3(-half - 0.03, top + 0.15, slide - 0.03), v3(half + 0.03, top + 0.19, slide + 0.03), 0.004)
+    yoke.lathe(Frame.at(v3(0.0, top + 0.19, slide)), stair_section([(40.0, 0.0), (40.0, 12.0), (20.0, 16.0), (20.0, 32.0), (0.0, 34.0)]), 14)
+    k.add(move yoke.mesh, .Solid, colors.iron)
+    k
+}
+
+/// Middle of the cabin's lamp, from the cabin's origin.
+pub fn lift_lamp() -> math.Vec3 { v3(0.0, LIFT_CABIN_TALL - 0.1, (LIFT_CABIN_FRONT + LIFT_CABIN_BACK) * 0.5) }
+
+/// The mirror on the back wall, in the cabin's own axes, for `frame.reflect`.
+pub fn lift_mirror() -> stage.MirrorPlane { stage.MirrorPlane { point: v3(0.0, 0.92, LIFT_CABIN_BACK + 0.017), normal: math.Vec3.Z } }
+
+/// The glass of that mirror. Place it as `.Mirror` at the cabin's origin, only while it is the picture's true mirror.
+pub fn lift_glass() -> stage.Mesh {
+    let m = Maker.new(GLASS)
+    let z = LIFT_CABIN_BACK + 0.017
+    m.quad(v3(-0.33, 0.92, z), v3(0.33, 0.92, z), v3(0.33, LIFT_CABIN_TALL - 0.15, z), v3(-0.33, LIFT_CABIN_TALL - 0.15, z))
+    move m.mesh
+}
+
+/// Adds a kit that was drawn somewhere else, moved and turned.
+priv fn StairKit.lift_join(mut k: StairKit, move other: StairKit, at: math.Vec3, turn: math.Quat) {
+    for c in mut other.copies {
+        c.position = turn.mul_vec3(c.position).add(at)
+        c.rotation = turn.mul(c.rotation)
+    }
+    k.join(move other)
+}
+
+/// The two pieces of the folding gate: an upright bar, and one arm of the lattice. [[LiftPose.gate]] places them.
+pub fn lift_gate_parts(colors: LiftColors) -> StairKit {
+    let k = StairKit.new()
+    let bar = Maker.new(IRON)
+    let tall: f32 = 1.9
+    for x in [-0.0065f32, 0.0035f32] { bar.block(v3(x, 0.0, -0.008), v3(x + 0.003, tall, 0.008), 0.0008) }
+    for y in [0.0f32, tall - 0.014] { bar.block(v3(-0.0065, y, -0.009), v3(0.0065, y + 0.014, 0.009), 0.0015) }
+    let _ = k.part(move bar.mesh, .Solid, colors.iron)
+    let arm = Maker.new(IRON)
+    let half = LIFT_ARM * 0.5
+    arm.block(v3(-half - 0.006, -0.006, -0.0013), v3(half + 0.006, 0.006, 0.0013), 0.0005)
+    for x in [-half, 0.0f32, half] { arm.lathe(stair_out(v3(x, 0.0, -0.004)), stair_section([(0.0, -1.0), (4.0, 0.0), (4.0, 8.0), (0.0, 9.0)]), 8) }
+    let _ = k.part(move arm.mesh, .Solid, colors.iron)
+    let knob = Maker.new(BRASS)
+    knob.lathe(stair_out(v3(0.0, 1.0, 0.008)), stair_section([(12.0, 0.0), (12.0, 3.0), (6.0, 6.0), (6.0, 14.0), (14.0, 20.0), (17.0, 28.0), (14.0, 36.0), (0.0, 40.0)]), 18)
+    let _ = k.part(move knob.mesh, .Solid, stair_white())
+    k
+}
+
+/// Length of a lattice arm between its outer pins. It reaches across three bars.
+const LIFT_ARM: f32 = 0.27
+
+/// Copies of the [[lift_gate_parts]] in the lift's axes. The bars slide together to the left and the arms stand up.
+pub fn LiftPose.gate(p: LiftPose) -> Vec<StairCopy> {
+    let out: Vec<StairCopy> = []
+    let z = LIFT_CABIN_FRONT - 0.022
+    let last = (LIFT_BARS - 1).to_f32()
+    let step = stair_mix(LIFT_FOLD_WIDE / last, 0.02, p.open)
+    let left = p.cabin.add(v3(-LIFT_FOLD_WIDE * 0.5, 0.02, z))
+    for i in 0..LIFT_BARS { out.push(StairCopy { part: 0, position: left.add(v3(step * i.to_f32(), 0.0, 0.0)) }) }
+    out.push(StairCopy { part: 2, position: left.add(v3(step * last, 0.0, 0.0)) })
+    // Each arm is pinned to its middle bar, and its ends slide in the bars on both sides.
+    let lean = std.f32.acos(std.f32.min(step * 2.0 / LIFT_ARM, 1.0))
+    for i in 1..LIFT_BARS - 1 {
+        for y in [0.3f32, 0.95f32, 1.6f32] {
+            for way in [-1.0f32, 1.0f32] {
+                out.push(StairCopy { part: 1, position: left.add(v3(step * i.to_f32(), y, way * 0.0105)), rotation: math.Quat.from_rotation_z(way * lean) })
+            }
+        }
+    }
+    out
+}
+
+/// The counterweight: iron slabs in a frame, with a wheel guard on top. The origin is in the middle of its lower edge.
+pub fn lift_weight(colors: LiftColors) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(IRON)
+    let n: u64 = 7
+    for i in 0..n {
+        let y = 0.03 + (LIFT_WEIGHT_TALL - 0.08) * i.to_f32() / n.to_f32()
+        m.next_piece()
+        m.block(v3(-0.28, y, -0.045), v3(0.28, y + (LIFT_WEIGHT_TALL - 0.08) / n.to_f32() - 0.003, 0.045), 0.006)
+    }
+    for x in [-0.312f32, 0.28f32] { m.block(v3(x, 0.0, -0.03), v3(x + 0.032, LIFT_WEIGHT_TALL, 0.03), 0.003) }
+    for y in [0.0f32, LIFT_WEIGHT_TALL - 0.05] { m.block(v3(-0.312, y, -0.035), v3(0.312, y + 0.03, 0.035), 0.003) }
+    m.lathe(Frame.at(v3(0.0, LIFT_WEIGHT_TALL - 0.02, 0.0)), stair_section([(32.0, 0.0), (32.0, 10.0), (14.0, 16.0), (14.0, 40.0), (0.0, 42.0)]), 12)
+    k.add(move m.mesh, .Solid, colors.iron)
+    k
+}
+
+/// A quarter of a metre of two twisted steel ropes. [[LiftPose.ropes]] places as many as are needed.
+pub fn lift_rope() -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(LEAD)
+    for x in [-0.014f32, 0.014f32] {
+        let g = StairGrid.new(11)
+        g.round = true
+        for r in 0..=8u64 {
+            let t = r.to_f32() / 8.0
+            for c in 0..=10u64 {
+                let a = c.to_f32() / 10.0 * TURN
+                // Strands that wind around each other.
+                let radius = 0.0052 + 0.0007 * std.f32.cos(5.0 * a + t * TURN)
+                g.put(v3(x + radius * std.f32.cos(-a), LIFT_ROPE * t, radius * std.f32.sin(-a)), v2(LIFT_ROPE * t, a * 0.005), 1.0)
+            }
+        }
+        g.stair_flip()
+        m.stair_grid(g)
+    }
+    k.add(move m.mesh, .Solid, stair_white())
+    k
+}
+
+/// Where the pieces of rope hang: from the cabin and from the counterweight up to the wheels.
+pub fn LiftPose.ropes(p: LiftPose, l: Lift) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let wheel = l.top + 0.24
+    for foot in [p.cabin.add(v3(0.0, LIFT_CREST, (LIFT_CABIN_FRONT + LIFT_CABIN_BACK) * 0.5)), p.weight.add(v3(0.0, LIFT_WEIGHT_TALL + 0.01, 0.0))] {
+        // Hung from the wheel; the lowest piece disappears in the fitting it is tied to.
+        let n = std.f32.floor((wheel - foot.y) / LIFT_ROPE).to_u64()
+        for i in 0..n { out.push(v3(foot.x, wheel - LIFT_ROPE * (i + 1).to_f32(), foot.z)) }
+        if wheel - foot.y > LIFT_ROPE * n.to_f32() { out.push(foot) }
+    }
+    out
+}
+
+/// A lift whose meshes are in a model, ready to be shown in any pose.
+pub struct LiftSet {
+    lift: Lift
+    cage: StairKit
+    cabin: StairKit
+    fold: StairKit
+    weight: StairKit
+    rope: StairKit
+    gate: StairLeaf
+    ids: [Vec<stage.PartId>; 6]
+}
+
+pub fn Lift.load(move l: Lift, mut model: stage.Model, colors: LiftColors, lit: bool) -> LiftSet {
+    let (cage, cabin, fold) = (lift_cage(l, colors), lift_cabin(l, colors, lit), lift_gate_parts(colors))
+    let (weight, rope, gate) = (lift_weight(colors), lift_rope(), landing_gate(colors))
+    let ids = [cage.load(mut model), cabin.load(mut model), fold.load(mut model), weight.load(mut model), rope.load(mut model), gate.kit.load(mut model)]
+    LiftSet { lift: move l, cage: move cage, cabin: move cabin, fold: move fold, weight: move weight, rope: move rope, gate: move gate, ids: move ids }
+}
+
+/// The part that stands still, once.
+pub fn LiftSet.put_cage(s: LiftSet, mut out: Vec<stage.Placement>, at: math.Vec3) { s.cage.put(s.ids[0], mut out, at, math.Quat.IDENTITY) }
+
+/// Everything that moves. `gate_stop` is the stop whose landing gate stands open by `swing` radians; the others are shut.
+pub fn LiftSet.put_moving(s: LiftSet, mut out: Vec<stage.Placement>, at: math.Vec3, p: LiftPose, gate_stop: u64, swing: f32) {
+    let still = math.Quat.IDENTITY
+    s.cabin.put(s.ids[1], mut out, at.add(p.cabin), still)
+    for c in p.gate() {
+        out.push(stage.Placement { part: s.ids[2][c.part], position: at.add(c.position), rotation: c.rotation, tint: s.fold.parts[c.part].tint, seed: 0 })
+    }
+    s.weight.put(s.ids[3], mut out, at.add(p.weight), still)
+    for r in p.ropes(s.lift) { s.rope.put(s.ids[4], mut out, at.add(r), still) }
+    for i in 0..s.lift.stops.len() {
+        let open = if i == gate_stop { swing } else { 0.0 }
+        s.gate.kit.put(s.ids[5], mut out, at.add(s.gate.hinge).add(v3(0.0, s.lift.stops[i], 0.0)), math.Quat.from_rotation_y(s.gate.opens * open))
+    }
+}

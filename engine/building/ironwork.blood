@@ -1,0 +1,322 @@
+namespace building
+
+// Railings, window guards and grilles of cast iron. Whole castings are made once and copied along a path; rails run
+// through from post to post.
+
+/// The nine traced patterns. The first six are for balconies, the last three for windows with a raised sill.
+@derive(Copy, Eq)
+pub enum IronDesign {
+    ScrollsAndLyres, LongLoops, InterlacedBars, PalmetteHearts, DoubleScrolls, RadiatingPalmettes
+    CrossedScrolls, LatticeWithLoops, StrapDiamond
+}
+
+pub fn iron_pattern(design: IronDesign) -> IronPattern {
+    match design {
+        .ScrollsAndLyres => iron_scrolls_and_lyres()
+        .LongLoops => iron_long_loops()
+        .InterlacedBars => iron_interlaced_bars()
+        .PalmetteHearts => iron_palmette_hearts()
+        .DoubleScrolls => iron_double_scrolls()
+        .RadiatingPalmettes => iron_radiating_palmettes()
+        .CrossedScrolls => iron_crossed_scrolls()
+        .LatticeWithLoops => iron_lattice_with_loops()
+        .StrapDiamond => iron_strap_diamond()
+    }
+}
+
+/// Copies that hold a railing up between two feet, so that feet stand about 1.2 m apart.
+fn IronDesign.modules_per_foot(d: IronDesign) -> u64 {
+    match d {
+        .ScrollsAndLyres | .PalmetteHearts => 4
+        .LongLoops => 5
+        .InterlacedBars => 6
+        .DoubleScrolls => 2
+        .LatticeWithLoops => 10
+        .RadiatingPalmettes | .CrossedScrolls | .StrapDiamond => 1
+    }
+}
+
+/// Oak is 60 x 40 mm and reddish, iron 55 x 19 mm.
+@derive(Copy, Eq)
+pub enum IronHandrail { Iron, Oak }
+
+@derive(Copy)
+pub struct IronStyle {
+    pub design: IronDesign = .ScrollsAndLyres
+    /// Slab to the top of the handrail. Patterns that stand on their own feet keep their own height.
+    pub height: f32 = 1.0
+    pub handrail: IronHandrail = .Iron
+    /// Scrolled stays behind the railing, down to the slab.
+    pub stays: bool = true
+    /// Held by the wall alone: its posts end in the air, with a drop, instead of standing on a slab.
+    pub hangs: bool = false
+}
+
+/// One copy of a mesh. `rust` (0 to 1) browns its paint. A long rail has a `path`, by which its distance is judged.
+pub struct IronCopy { pub mesh: u64, pub frame: Frame, pub seed: u32, pub rust: f32 = 0.0, pub oak: bool = false, pub path: Vec<math.Vec3> = [] }
+
+/// All ironwork of one house. Equal parts are made once, whichever railing asks for them.
+pub struct Ironwork {
+    pub meshes: Vec<stage.Mesh>
+    pub copies: Vec<IronCopy>
+    detail: IronDetail
+    known: Map<str, u64>
+}
+
+/// Paint on iron, as a multiple of the material's near black.
+pub const IRON_BLACK: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+pub const IRON_BLUE_GREEN: stage.Color = stage.Color { r: 0.8, g: 1.6, b: 1.65 }
+pub const IRON_BROWN: stage.Color = stage.Color { r: 2.1, g: 1.3, b: 0.9 }
+pub const IRON_VERDIGRIS: stage.Color = stage.Color { r: 4.4, g: 9.0, b: 7.0 }
+const IRON_RUST: stage.Color = stage.Color { r: 9.0, g: 3.7, b: 1.6 }
+
+/// Height of the flat rails above and below the castings.
+const IRON_RAIL: f32 = 0.022
+const IRON_RAIL_DEPTH: f32 = 0.018
+/// Side of a square end post.
+const IRON_POST: f32 = 0.026
+/// A casting may be stretched or squeezed by this share, no more.
+const IRON_STRETCH: f32 = 0.04
+
+pub fn Ironwork.new(detail: IronDetail) -> Ironwork { Ironwork { meshes: [], copies: [], detail, known: Map.new<str, u64>() } }
+
+/// Triangles that are drawn, counting every copy.
+pub fn Ironwork.triangles(w: Ironwork) -> u64 {
+    let sum: u64 = 0
+    for c in w.copies { sum += w.meshes[c.mesh].triangles() }
+    sum
+}
+
+/// Adds the meshes to a model and returns the copies, with the whole house standing on `at`. The frame may only be
+/// turned about the upright axis.
+pub fn Ironwork.place(w: Ironwork, mut model: stage.Model, at: Frame, paint: stage.Color) -> Vec<stage.Placement> {
+    let parts = [model.add(mesh, .Solid) for mesh in w.meshes]
+    let out: Vec<stage.Placement> = []
+    for c in w.copies {
+        let x = at.direction(c.frame.x)
+        let coat = stage.Color {
+            r: std.f32.lerp(paint.r, IRON_RUST.r, c.rust),
+            g: std.f32.lerp(paint.g, IRON_RUST.g, c.rust),
+            b: std.f32.lerp(paint.b, IRON_RUST.b, c.rust),
+        }
+        out.push(stage.Placement {
+            part: parts[c.mesh],
+            position: at.point(c.frame.origin),
+            rotation: math.Quat.from_rotation_y(std.f32.atan2(-x.z, x.x)),
+            tint: if c.oak { stage.Color { r: 0.17, g: 0.10, b: 0.075 } } else { coat },
+            seed: c.seed,
+        })
+    }
+    out
+}
+
+/// Puts a copy of the part called `name` at `at`. `make` casts it the first time.
+fn Ironwork.put(mut w: Ironwork, name: str, move copy: IronCopy, make: () -> stage.Mesh) {
+    let mesh = w.known.lookup(name) ?? w.meshes.len()
+    if mesh == w.meshes.len() {
+        w.meshes.push(make())
+        w.known.insert(name.clone(), mesh)
+    }
+    w.copies.push(IronCopy { mesh, ..copy })
+}
+
+/// A railing by itself. For a whole house, use one [[Ironwork]] and [[Ironwork.balcony]], which shares the castings.
+pub fn balcony_railing(path: [math.Vec3], style: IronStyle, detail: IronDetail) -> Ironwork {
+    let w = Ironwork.new(detail)
+    w.balcony(path, style)
+    w
+}
+
+/// Where the parts of a railing lie above its foot.
+@derive(Copy)
+struct IronLevels { bottom_rail: f32, casting: f32, top_rail: f32, handrail: f32, top: f32, band: f32, framed: bool, stands: bool }
+
+fn iron_levels(p: IronPattern, style: IronStyle) -> IronLevels {
+    let rail: f32 = if style.handrail == .Iron { 0.019 } else { 0.036 }
+    let below = mm(p.below)
+    let above = mm(p.above)
+    if p.stands {
+        let top_rail = mm(p.height)
+        let handrail = top_rail + IRON_RAIL
+        return IronLevels { bottom_rail: 0.0, casting: 0.0, top_rail, handrail, top: handrail + rail, band: 0.0, framed: false, stands: true }
+    }
+    let handrail = style.height - rail
+    // Framed castings bring their own rails.
+    let framed = p.above > 0.0
+    let top_rail = if framed { handrail } else { handrail - IRON_RAIL }
+    let casting = top_rail - above - mm(p.height)
+    let bottom = casting - below - if framed { 0.0 } else { IRON_RAIL }
+    // A gap a child could crawl through gets a row of rings.
+    let band: f32 = if bottom > 0.125 { std.f32.min(bottom - 0.055, 0.11) } else { 0.0 }
+    IronLevels { bottom_rail: bottom, casting, top_rail, handrail, top: style.height, band, framed, stands: false }
+}
+
+/// A straight or gently curved stretch between two posts.
+struct IronRun { points: Vec<math.Vec3>, first: bool, last: bool }
+
+fn IronRun.length(r: IronRun) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..r.points.len() { sum += r.points[i].distance(r.points[i - 1]) }
+    sum
+}
+
+fn IronRun.point(r: IronRun, along: f32) -> math.Vec3 {
+    let left = along
+    for i in 1..r.points.len() {
+        let (a, b) = (r.points[i - 1], r.points[i])
+        let d = a.distance(b)
+        if left <= d || i + 1 == r.points.len() { return a.lerp(b, left / std.f32.max(d, 1e-6)) }
+        left -= d
+    }
+    r.points[0]
+}
+
+/// A frame at one place of a run: x along the railing, z to the street.
+fn IronRun.frame(r: IronRun, from: f32, to: f32, y: f32) -> Frame {
+    let (a, b) = (r.point(from), r.point(to))
+    let x = v3(b.x - a.x, 0.0, b.z - a.z).normalize_or_zero()
+    let middle = a.lerp(b, 0.5)
+    Frame { origin: v3(middle.x, y, middle.z), x, y: math.Vec3.Y, z: x.cross(math.Vec3.Y) }
+}
+
+/// Parts a path at its corners. Turns below 20 degrees belong to a curve.
+fn iron_runs(path: [math.Vec3]) -> Vec<IronRun> {
+    let out: Vec<IronRun> = []
+    let run: Vec<math.Vec3> = [path[0]]
+    for i in 1..path.len() {
+        run.push(path[i])
+        let end = i + 1 == path.len()
+        let corner = if end { true } else {
+            let a = path[i].sub(path[i - 1])
+            let b = path[i + 1].sub(path[i])
+            v3(a.x, 0.0, a.z).normalize_or_zero().dot(v3(b.x, 0.0, b.z).normalize_or_zero()) < 0.94
+        }
+        if corner {
+            out.push(IronRun { points: std.mem.replace(mut run, [path[i]]), first: out.is_empty(), last: end })
+        }
+    }
+    out
+}
+
+/// How castings fill a length: how many, how wide, and the strip left over at each end.
+@derive(Copy)
+struct IronFit { count: u64, width: f32, rest: f32 }
+
+fn iron_fit(length: f32, module: f32) -> IronFit {
+    let count = std.f32.round(length / module).to_u64()
+    if count > 0 {
+        let width = length / count.to_f32()
+        if (width / module - 1.0).abs() <= IRON_STRETCH { return IronFit { count, width, rest: 0.0 } }
+    }
+    let fewer = std.f32.floor(length / module).to_u64()
+    // A strip too thin for a scroll is taken from the castings.
+    let rest = (length - fewer.to_f32() * module) * 0.5
+    if fewer > 0 && rest < 0.05 {
+        let width = std.f32.max(module * (1.0 - IRON_STRETCH), (length - 0.1) / fewer.to_f32())
+        return IronFit { count: fewer, width, rest: (length - width * fewer.to_f32()) * 0.5 }
+    }
+    if fewer == 0 { return IronFit { count: 0, width: module, rest: length } }
+    IronFit { count: fewer, width: module, rest }
+}
+
+/// A railing along a path on top of a slab, listed so that the street is on its right-hand side. Ends of the path are
+/// taken to be at a wall. Corners get a post; gentle bends do not.
+pub fn Ironwork.balcony(mut w: Ironwork, path: [math.Vec3], style: IronStyle) {
+    if path.len() < 2 { return }
+    let pattern = iron_pattern(style.design)
+    let levels = iron_levels(pattern, style)
+    // The handrail is level, so the lowest place of the slab decides; feet get shorter where it rises.
+    let base: f32 = 1e9
+    for p in path { base = std.f32.min(base, p.y) }
+    w.iron_rails(path, base, levels, style)
+    let seed = (path[0].x * 31.0 + path[0].z * 17.0 + base * 57.0).abs().to_u32()
+    let runs = iron_runs(path)
+    for r in runs { w.iron_run(r, base, pattern, levels, style, seed) }
+}
+
+fn Ironwork.iron_run(mut w: Ironwork, r: IronRun, base: f32, pattern: IronPattern, levels: IronLevels, style: IronStyle, seed: u32) {
+    let length = r.length()
+    let half = IRON_POST * 0.5
+    // Posts stand at both ends of the path, just off the wall, and at every corner. Each run brings its first one.
+    let from = if r.first { half } else { 0.0 }
+    let to = length - if r.last { half } else { 0.0 }
+    w.iron_post(r, from, base, levels, style.hangs, seed)
+    if r.last { w.iron_post(r, to, base, levels, style.hangs, seed + 1) }
+    let clear = to - from - IRON_POST
+    if clear < 0.03 { return }
+    let start = from + half
+    let fit = iron_fit(clear, mm(pattern.module))
+    let far = w.detail == .Far
+    let cast = "cast ${iron_design_name(style.design)} ${iron_round(fit.width)}"
+    for i in 0..fit.count {
+        let s = start + fit.rest + i.to_f32() * fit.width
+        let f = r.frame(s, s + fit.width, base + levels.casting)
+        let detail = w.detail
+        w.put(cast, IronCopy { mesh: 0, frame: f, seed }) { => iron_module(pattern, fit.width, detail) }
+        // Far castings have no back. A return is seen from behind, so it gets a second one that faces the other way.
+        if far && r.first != r.last && length < 1.5 {
+            w.put(cast, IronCopy { mesh: 0, frame: iron_turned(f), seed }) { => iron_module(pattern, fit.width, detail) }
+        }
+    }
+    if fit.rest > 0.03 {
+        let scroll = iron_scroll_panel(fit.rest * 1000.0, (levels.top_rail - levels.bottom_rail) * 1000.0 - if levels.framed { 0.0 } else { 22.0 }, fit.count > 0)
+        let y = base + levels.bottom_rail + if levels.framed { 0.0 } else { IRON_RAIL }
+        let name = "scroll ${iron_round(fit.rest)} ${iron_round(levels.top_rail - levels.bottom_rail)} ${fit.count > 0}"
+        let detail = w.detail
+        let a = r.frame(start, start + fit.rest, y)
+        w.put(name, IronCopy { mesh: 0, frame: a, seed }) { => iron_module(scroll, fit.rest, detail) }
+        if far { w.put(name, IronCopy { mesh: 0, frame: iron_turned(a), seed }) { => iron_module(scroll, fit.rest, detail) } }
+        if fit.count > 0 {
+            let b = r.frame(start + clear - fit.rest, start + clear, y)
+            w.put(name, IronCopy { mesh: 0, frame: iron_turned(b), seed }) { => iron_module(scroll, fit.rest, detail) }
+            if far { w.put(name, IronCopy { mesh: 0, frame: b, seed }) { => iron_module(scroll, fit.rest, detail) } }
+        }
+    }
+    if levels.band > 0.0 {
+        let rings = iron_ring_band(levels.band * 1000.0)
+        let n = std.num.max(1u64, std.f32.round(clear / mm(rings.module)).to_u64())
+        let step = clear / n.to_f32()
+        for i in 0..n {
+            let s = start + i.to_f32() * step
+            let f = r.frame(s, s + step, base + levels.bottom_rail - levels.band)
+            let detail = w.detail
+            w.put("rings ${iron_round(step)} ${iron_round(levels.band)}", IronCopy { mesh: 0, frame: f, seed }) { => iron_module(rings, step, detail) }
+        }
+    }
+    // Feet under the joints of the castings.
+    let every = style.design.modules_per_foot()
+    let spans = std.f32.round((clear - 2.0 * fit.rest) / std.f32.max(every.to_f32() * fit.width, 0.9)).to_u64()
+    if spans < 2 { return }
+    for k in 1..spans {
+        // The joint nearest to an even spread.
+        let joint = std.f32.round(fit.count.to_f32() * k.to_f32() / spans.to_f32())
+        let s = start + fit.rest + joint * fit.width
+        let f = r.frame(s - 0.05, s + 0.05, base)
+        let slab = r.point(s).y - base
+        if !levels.stands { w.iron_foot(f, levels.bottom_rail - levels.band, slab, seed + k.to_u32() * 7) }
+        if style.stays && k % 3 == 2 {
+            let height = levels.casting + 0.62 * (levels.top_rail - levels.casting)
+            let side = Frame { origin: f.origin, x: f.z.neg(), y: f.y, z: f.x }
+            let detail = w.detail
+            w.put("stay ${iron_round(height)}", IronCopy { mesh: 0, frame: side, seed }) { => iron_stay(height, detail) }
+        }
+    }
+}
+
+fn iron_turned(f: Frame) -> Frame { Frame { x: f.x.neg(), z: f.z.neg(), ..f } }
+
+fn iron_round(x: f32) -> i64 { std.f32.round(x * 1000.0).to_i64() }
+
+fn iron_design_name(d: IronDesign) -> str {
+    match d {
+        .ScrollsAndLyres => "lyres"
+        .LongLoops => "loops"
+        .InterlacedBars => "interlaced"
+        .PalmetteHearts => "hearts"
+        .DoubleScrolls => "scrolls"
+        .RadiatingPalmettes => "palmettes"
+        .CrossedScrolls => "crossed"
+        .LatticeWithLoops => "lattice"
+        .StrapDiamond => "straps"
+    }
+}

@@ -1,0 +1,519 @@
+namespace building
+
+// The two-leaf window that opens into the room, as joiners of the time drew it, and its relatives: one leaf, three or
+// four lights, a fixed light on top, small panes, frosted or coloured panes, an oval.
+
+@derive(Copy, Eq)
+pub enum WindowGlass { Clear, Frosted, Stained }
+
+@derive(Copy, Eq)
+pub enum WindowBolt {
+    /// One rod that turns, with a swinging handle.
+    Espagnolette
+    /// Two rods that slide, moved by a knob.
+    Cremone
+}
+
+/// A window made to fill an opening. Measures are those of the hole in the stone.
+@derive(Copy)
+pub struct Window {
+    pub width: f32 = 1.25
+    pub height: f32 = 2.3
+    /// From the wall face to the wood. Folding shutters need this much; 0.21 is enough without them.
+    pub set_back: f32 = 0.245
+    /// Bottom of the opening above the floor of the room, so that the handle is where a hand is.
+    pub sill: f32 = 0.35
+    /// Upright divisions: 1, 2, 3 or 4. Two of them always meet in the middle without a post.
+    pub lights: u64 = 2
+    /// Panes above each other, and beside each other, in one leaf.
+    pub panes: u64 = 3
+    pub columns: u64 = 1
+    /// Height of the solid foot of a balcony door, with its rail.
+    pub panel: f32 = 0.0
+    /// Height of a fixed light above the leaves.
+    pub top_light: f32 = 0.0
+    pub glass: WindowGlass = .Clear
+    pub bolt: WindowBolt = .Espagnolette
+    pub seed: u32 = 1
+}
+
+/// The stone hides this much of the wooden frame on each side.
+const FRAME_HIDDEN: f32 = 0.044
+/// Hinge line, measured from the outer corner of the frame.
+const HINGE_X: f32 = 0.046
+const HINGE_Z: f32 = -0.052
+/// Where the flat of a stile ends and its rebate for the glass begins.
+const SHOULDER: f32 = 0.0947
+/// Outer face of the leaves behind the outer face of the frame.
+const SASH_BACK: f32 = 0.0113
+const WOOD_SILL: f32 = 0.06
+/// The rail at the foot of the leaves covers this much above the wooden sill.
+const FOOT_RAIL: f32 = 0.0423
+/// The moulding that holds the glass covers this much of it.
+const REBATE: f32 = 0.0104
+const GLASS_Z: f32 = -0.0238
+
+const FRAME_SIDE: [(f32, f32); 12] = [
+    (0.0, 0.0), (54.2, 0.0), (54.2, -11.3), (39.6, -11.3), (37.0, -15.1), (37.7, -19.8), (43.4, -22.6), (46.2, -29.2),
+    (46.2, -46.2), (39.6, -48.1), (37.4, -54.2), (0.0, -54.2),
+]
+const HINGE_STILE: [(f32, f32); 15] = [
+    (40.0, -11.3), (94.7, -11.3), (94.7, -25.8), (105.1, -25.8), (105.1, -33.4), (101.5, -35.8), (99.6, -40.6),
+    (98.5, -44.0), (95.3, -44.9), (94.7, -46.2), (46.2, -46.2), (46.2, -29.2), (43.4, -22.6), (37.7, -19.8), (37.0, -15.1),
+]
+/// The upper half of a rail between a solid panel and glass.
+const MIDDLE_RAIL: [(f32, f32); 11] = [
+    (24.7, -11.3), (94.7, -11.3), (94.7, -25.8), (105.1, -25.8), (105.1, -33.4), (101.5, -35.8), (99.6, -40.6),
+    (98.5, -44.0), (95.3, -44.9), (94.7, -46.2), (24.7, -46.2),
+]
+/// The leaf that shuts last carries the raised strip in the middle of the window.
+const STRIP_STILE: [(f32, f32); 23] = [
+    (-46.8, -11.5), (-17.2, -11.5), (-17.2, -0.4), (17.4, -0.4), (17.4, -12.1), (9.8, -12.6), (2.3, -18.7), (-1.5, -28.7),
+    (2.3, -38.5), (9.8, -44.7), (17.4, -45.7), (17.4, -53.6), (-17.5, -53.6), (-17.5, -45.1), (-45.8, -45.1),
+    (-46.8, -42.3), (-49.6, -41.7), (-49.6, -36.6), (-53.4, -32.3), (-57.2, -31.5), (-57.2, -24.9), (-46.8, -24.9),
+    (-46.8, -18.0),
+]
+const ROUND_STILE: [(f32, f32); 16] = [
+    (17.4, -12.1), (46.6, -12.1), (46.6, -25.3), (56.0, -25.3), (56.0, -33.8), (52.3, -34.7), (50.0, -38.5), (49.4, -42.8),
+    (46.6, -43.6), (46.6, -45.5), (16.4, -45.5), (9.8, -44.2), (3.2, -37.9), (0.4, -28.7), (3.2, -19.6), (9.8, -13.0),
+]
+const GLAZING_BAR: [(f32, f32); 16] = [
+    (3.5, -11.3), (3.5, -25.8), (13.5, -25.8), (13.5, -33.3), (10.0, -36.3), (7.5, -40.3), (7.0, -44.3), (5.0, -45.3),
+    (-5.0, -45.3), (-7.0, -44.3), (-7.5, -40.3), (-10.0, -36.3), (-13.5, -33.3), (-13.5, -25.8), (-3.5, -25.8), (-3.5, -11.3),
+]
+/// From the side: x out from the face of the leaf, y up from the top of the wooden sill.
+const WEATHER_BAR: [(f32, f32); 25] = [
+    (0.0, 42.3), (-12.4, 42.3), (-12.4, 57.7), (-21.0, 57.7), (-22.7, 53.6), (-28.9, 48.5), (-30.5, 44.3), (-29.3, 41.9),
+    (-26.4, 41.2), (-26.4, 38.6), (-33.4, 36.7), (-33.4, -3.7), (-5.6, -3.1), (-5.6, 4.1), (16.5, 2.5), (16.5, 8.9),
+    (20.6, 8.2), (23.7, 2.5), (30.9, 2.5), (30.5, 11.3), (25.8, 19.6), (18.6, 25.8), (9.3, 30.9), (3.7, 36.1), (1.2, 39.5),
+]
+const SILL_PIECE: [(f32, f32); 21] = [
+    (11.3, 0.0), (-5.6, 0.0), (-5.6, -10.3), (-8.2, -13.8), (-13.4, -13.8), (-16.1, -10.3), (-16.5, -6.8), (-39.2, -6.2),
+    (-39.2, -59.8), (28.2, -59.8), (28.2, -51.5), (33.0, -52.2), (36.7, -56.7), (37.5, -60.2), (44.9, -60.2), (44.9, -46.4),
+    (42.3, -32.0), (36.1, -19.6), (26.8, -11.3), (18.6, -7.8), (11.3, -6.8),
+]
+
+/// What closes a leaf on the side away from its hinges.
+@derive(Copy, Eq)
+enum LeafEdge { Strip, Round, Plain }
+
+/// A leaf before it is made. `from` is the outer corner of its frame on the hinge side, `reach` how far its far edge
+/// is from there, `side` 1 when the hinges are on the left as seen from the street.
+@derive(Copy)
+struct LeafPlan { from: f32, reach: f32, side: f32, edge: LeafEdge }
+
+/// The usual window for a storey: panes stay taller than wide, and doors to a balcony get a solid foot.
+pub fn window_for(s: Storey, width: f32, height: f32) -> Window {
+    let door = s.sill < 0.05
+    let panel: f32 = if !door { 0.0 } else if height > 2.6 { 0.52 } else { 0.40 }
+    let lights: u64 = if width < 0.8 { 1 } else if width < 1.5 { 2 } else if width < 1.8 { 3 } else { 4 }
+    let panes: u64 = if height - panel < 1.75 { 2 } else { 3 }
+    Window { width, height, sill: s.sill, lights, panes, panel }
+}
+
+/// Small windows of kitchens and service rooms on the courtyard: small panes, no shutters in the way.
+pub fn kitchen_window(width: f32, height: f32) -> Window {
+    Window { width, height, set_back: 0.14, sill: 0.9, lights: if width < 0.8 { 1 } else { 2 }, panes: if height > 1.6 { 4 } else { 3 }, columns: if width > 1.0 { 2 } else { 1 }, bolt: .Cremone }
+}
+
+pub fn dormer_window(width: f32, height: f32) -> Window {
+    Window { width, height, set_back: 0.09, sill: 0.45, lights: if width < 0.8 { 1 } else { 2 }, panes: if height < 1.4 { 2 } else { 3 }, bolt: .Cremone }
+}
+
+/// The tall window that lights a staircase through coloured borders.
+pub fn stairwell_window(width: f32, height: f32) -> Window {
+    let row: f32 = 0.46
+    Window { width, height, set_back: 0.14, sill: 1.0, panes: std.f32.max(2.0, std.f32.round(height / row)).to_u64(), glass: .Stained, bolt: .Cremone }
+}
+
+/// A window with its leaves, glass, hinges and bolt. Leaves come from left to right, as seen from the street.
+pub fn window_joinery(w: Window, detail: Detail) -> Joinery {
+    let top = if w.top_light > 0.0 { w.height - w.top_light + 0.018 } else { w.height + FRAME_HIDDEN }
+    let fixed = Maker.new(PAINT)
+    let glass = WindowPanes.new()
+    let z = -w.set_back
+    let left = -w.width * 0.5 - FRAME_HIDDEN
+    let groups = light_groups(w)
+    for g in groups {
+        if detail == .Near { fixed.window_frame(g.0, g.1, top, z) } else { fixed.far_frame(g.0, g.1, top, z) }
+        if g.1 < -left - 0.01 { fixed.post(g.1 - 0.018, top, z) }
+    }
+    if detail == .Near {
+        fixed.ledge(drawn(SILL_PIECE, false), WOOD_SILL, z - SASH_BACK, left, -left)
+    } else {
+        fixed.facing(v2(left, 0.0), v2(-left, WOOD_SILL), z + 0.03)
+        fixed.quad(v3(left, WOOD_SILL, z + 0.03), v3(-left, WOOD_SILL, z + 0.03), v3(-left, WOOD_SILL, z - 0.02), v3(left, WOOD_SILL, z - 0.02))
+    }
+    if w.top_light > 0.0 { fixed.top_light(w, mut glass, left, top, z, detail) }
+    let leaves: Vec<WindowLeaf> = []
+    for g in groups {
+        for p in g.2 {
+            if detail == .Near { fixed.hinges(p, top, z) }
+            leaves.push(window_leaf(w, p, top, detail, leaves.len().to_u32()))
+        }
+    }
+    let pieces: Vec<WindowPiece> = [piece_of(move fixed, .Solid, .Painted)]
+    if w.sill < 0.05 {
+        // A door to a balcony stands on a worn stone, level with the floor of the room.
+        let stone = Maker.new(WORN_STONE)
+        stone.block(v3(-w.width * 0.5, -0.03, -STREET_WALL), v3(w.width * 0.5, 0.012, -0.002), if detail == .Near { 0.006 } else { 0.0 })
+        pieces.push(piece_of(move stone, .Solid, .Own(NO_TINT)))
+    }
+    glass.into(mut pieces)
+    Joinery { fixed: pieces, leaves }
+}
+
+/// Where leaf `side` (0 from the left) of a window stands when it is open by `angle`, on the frame of the opening. In a straight
+/// reveal a leaf opens to about 1.48; a splayed one lets it turn further.
+pub fn leaf_frame(w: Window, side: u64, angle: f32) -> Frame {
+    let i: u64 = 0
+    for g in light_groups(w) {
+        for p in g.2 {
+            if i == side { return turned_about(leaf_hinge(w, p), p.side * angle) }
+            i += 1
+        }
+    }
+    Frame {}
+}
+
+fn leaf_hinge(w: Window, p: LeafPlan) -> Frame { Frame.at(v3(p.from + p.side * HINGE_X, 0.0, HINGE_Z - w.set_back)) }
+
+/// Splits the window into frames with one leaf or a pair: left corner, right corner, leaves.
+fn light_groups(w: Window) -> Vec<(f32, f32, Vec<LeafPlan>)> {
+    let left = -w.width * 0.5 - FRAME_HIDDEN
+    let right = -left
+    match w.lights {
+        1 => [(left, right, [LeafPlan { from: left, reach: right - left, side: 1.0, edge: .Plain }])]
+        3 => {
+            // One leaf by itself and a pair, all three with panes of the same width.
+            let post = left + (right - left) * 0.345
+            [(left, post + 0.018, [LeafPlan { from: left, reach: post + 0.018 - left, side: 1.0, edge: .Plain }]), leaf_pair(post - 0.018, right)]
+        }
+        4 => [leaf_pair(left, 0.018), leaf_pair(-0.018, right)]
+        _ => [leaf_pair(left, right)]
+    }
+}
+
+fn leaf_pair(a: f32, b: f32) -> (f32, f32, Vec<LeafPlan>) {
+    let half = (b - a) * 0.5
+    (a, b, [
+        LeafPlan { from: a, reach: half, side: 1.0, edge: .Strip },
+        LeafPlan { from: b, reach: half, side: -1.0, edge: .Round },
+    ])
+}
+
+/// The fixed wood on three sides of a pair of leaves.
+fn Maker.window_frame(mut m: Maker, a: f32, b: f32, top: f32, z: f32) {
+    m.sweep(Sweep {
+        section: drawn(FRAME_SIDE, false),
+        path: [v3(a, 0.0, z), v3(a, top, z), v3(b, top, z), v3(b, 0.0, z)],
+        up: math.Vec3.Z,
+    })
+}
+
+fn Maker.far_frame(mut m: Maker, a: f32, b: f32, top: f32, z: f32) {
+    m.facing(v2(a, 0.0), v2(a + 0.054, top), z)
+    m.facing(v2(b - 0.054, 0.0), v2(b, top), z)
+    m.facing(v2(a, top - 0.054), v2(b, top), z)
+}
+
+/// Covers the joint between two frames that stand side by side.
+fn Maker.post(mut m: Maker, x: f32, top: f32, z: f32) {
+    let strip = [v2(-0.026, -0.004), v2(0.026, -0.004), v2(0.026, 0.004), v2(0.018, 0.012), v2(-0.018, 0.012), v2(-0.026, 0.004)]
+    m.stile(strip, x, z, WOOD_SILL, top - 0.01)
+}
+
+/// Three hinges on a leaf, four on a tall one: a barrel with a small ball at each end.
+fn Maker.hinges(mut m: Maker, p: LeafPlan, top: f32, z: f32) {
+    let n: u64 = if top > 2.4 { 4 } else { 3 }
+    let x = p.from + p.side * (HINGE_X + 0.001)
+    for i in 0..n {
+        let y = std.f32.lerp(0.24, top - 0.28, i.to_f32() / (n - 1).to_f32())
+        m.turned_on(v3(x, y - 0.055, z + HINGE_Z - 0.006), math.Vec3.Y, [(0.0, -9.0), (5.0, -5.0), (4.0, -1.0), (7.0, 0.0), (7.0, 110.0), (4.0, 111.0), (5.0, 115.0), (0.0, 119.0)], 8)
+    }
+}
+
+/// The fixed light above the leaves, with the bar between them.
+fn Maker.top_light(mut m: Maker, w: Window, mut glass: WindowPanes, left: f32, y: f32, z: f32, detail: Detail) {
+    let low = v2(left, y - 0.05)
+    let high = v2(-left, w.height + FRAME_HIDDEN)
+    let step = (high.x - low.x) / w.lights.to_f32()
+    if detail == .Near {
+        m.framed(drawn(HINGE_STILE, false), true, low, high, z)
+        m.framed(drawn([(0.0, 0.0), (54.2, 0.0), (54.2, -12.0), (0.0, -12.0)], false), true, low, high, z)
+        // A small cornice throws the rain clear of the leaves below.
+        m.ledge(drawn([(-20.0, 0.0), (-20.0, -56.0), (12.0, -56.0), (15.0, -40.0), (26.0, -28.0), (30.0, -14.0), (30.0, -6.0), (0.0, 4.0)], false), y + 0.03, z, left, -left)
+        for i in 1..w.lights { m.stile(drawn(GLAZING_BAR, false), low.x + step * i.to_f32(), z, low.y + SHOULDER, high.y - SHOULDER) }
+    } else {
+        m.far_frame(left, -left, high.y, z)
+        m.facing(v2(left, y - 0.03), v2(-left, y + 0.045), z + 0.02)
+        for i in 1..w.lights { m.facing(v2(low.x + step * i.to_f32() - 0.012, low.y), v2(low.x + step * i.to_f32() + 0.012, high.y), z - SASH_BACK) }
+    }
+    let (y0, y1) = (low.y + SHOULDER, high.y - SHOULDER)
+    for i in 0..w.lights {
+        let x0 = if i == 0 { low.x + SHOULDER } else { low.x + step * i.to_f32() + 0.0035 }
+        let x1 = if i + 1 == w.lights { high.x - SHOULDER } else { low.x + step * (i + 1).to_f32() - 0.0035 }
+        glass.pane(mut m, w, v2(x0, y0), v2(x1, y1), z, detail, w.seed + 900 + i.to_u32())
+    }
+}
+
+/// One leaf. It is drawn as if its hinges were on the left and mirrored when they are not.
+fn window_leaf(w: Window, p: LeafPlan, top: f32, detail: Detail, number: u32) -> WindowLeaf {
+    let wood = Maker.new(PAINT)
+    let metal = Maker.new(BRASS)
+    let glass = WindowPanes.new()
+    let near = detail == .Near
+    // From the outer corner of the frame: flat of the stiles, glass between them.
+    let right = p.reach - if p.edge == .Plain { SHOULDER } else { 0.0467 }
+    let head = top - SHOULDER
+    let foot = WOOD_SILL + FOOT_RAIL + w.panel
+    if near {
+        let stile = drawn(HINGE_STILE, false)
+        let low = WOOD_SILL + 0.002
+        wood.stile(stile, 0.0, 0.0, low, top - 0.046)
+        match p.edge {
+            .Strip => wood.stile(drawn(STRIP_STILE, false), p.reach, 0.0, low, top - 0.046)
+            .Round => wood.stile(drawn(ROUND_STILE, true), p.reach, 0.0, low, top - 0.046)
+            .Plain => wood.stile(drawn(HINGE_STILE, true), p.reach, 0.0, low, top - 0.046)
+        }
+        wood.rail_down(stile, top, 0.0, SHOULDER, right)
+        let bar_end = if p.edge == .Plain { p.reach - 0.056 } else { p.reach - 0.0185 }
+        wood.ledge(drawn(WEATHER_BAR, false), WOOD_SILL, -SASH_BACK, 0.056, bar_end)
+        if w.panel > 0.0 {
+            wood.rail_up(drawn(MIDDLE_RAIL, false), foot - SHOULDER, 0.0, SHOULDER, right)
+            wood.foot_panel(v2(SHOULDER, WOOD_SILL + FOOT_RAIL), v2(right, foot - 0.07))
+        }
+        if p.edge == .Strip { metal.window_bolt(w, p.reach, top) }
+    } else {
+        let z = -SASH_BACK
+        wood.facing(v2(0.04, WOOD_SILL), v2(SHOULDER, top - 0.04), z)
+        wood.facing(v2(right, WOOD_SILL), v2(p.reach, top - 0.04), z)
+        wood.facing(v2(SHOULDER, head), v2(right, top - 0.04), z)
+        wood.facing(v2(0.04, WOOD_SILL), v2(p.reach, foot), z + 0.004)
+        if p.edge == .Strip { wood.facing(v2(p.reach - 0.0172, WOOD_SILL), v2(p.reach + 0.0174, top - 0.04), 0.0) }
+    }
+    // Glazing bars, and the panes between them.
+    let (rows, columns) = (w.panes, w.columns)
+    let across = bar_lines(SHOULDER, right, columns)
+    let upward = bar_lines(foot, head, rows)
+    for i in 1..columns {
+        if near { wood.stile(drawn(GLAZING_BAR, false), across[i], 0.0, foot, head) } else { wood.facing(v2(across[i] - 0.013, foot), v2(across[i] + 0.013, head), -SASH_BACK) }
+    }
+    for i in 1..rows {
+        if near { wood.rail_up(drawn(GLAZING_BAR, false), upward[i], 0.0, SHOULDER, right) } else { wood.facing(v2(SHOULDER, upward[i] - 0.013), v2(right, upward[i] + 0.013), -SASH_BACK) }
+    }
+    for i in 0..columns {
+        for j in 0..rows {
+            let low = v2(across[i] + if i == 0 { 0.0 } else { 0.0035 }, upward[j] + if j == 0 { 0.0 } else { 0.0035 })
+            let high = v2(across[i + 1] - if i + 1 == columns { 0.0 } else { 0.0035 }, upward[j + 1] - if j + 1 == rows { 0.0 } else { 0.0035 })
+            glass.pane(mut wood, w, low, high, 0.0, detail, w.seed * 131 + number * 37 + (i * rows + j).to_u32())
+        }
+    }
+    let pieces: Vec<WindowPiece> = [piece_of(move wood, .Solid, .Painted), piece_of(move metal, .Solid, .Own(NO_TINT))]
+    glass.into(mut pieces)
+    // The origin goes to the hinge.
+    let to_hinge = v3(-p.side * HINGE_X, 0.0, -HINGE_Z)
+    for i in 0..pieces.len() { pieces[i].mesh = shifted(pieces[i].mesh, to_hinge, p.side < 0.0) }
+    WindowLeaf { pieces, hinge: leaf_hinge(w, p), turn: p.side }
+}
+
+/// Middle lines of the bars between `a` and `b`, with the two ends, so that all panes show the same amount of glass.
+fn bar_lines(a: f32, b: f32, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = [a]
+    let bar: f32 = 0.027
+    let pane = (b - a - 2.0 * REBATE - bar * (n.to_f32() - 1.0)) / n.to_f32()
+    for i in 1..n { out.push(a + REBATE + pane * i.to_f32() + bar * (i.to_f32() - 0.5)) }
+    out.push(b)
+    out
+}
+
+/// The solid foot of a balcony door: a board in a groove, raised in the middle, the same inside and out.
+fn Maker.foot_panel(mut m: Maker, low: math.Vec2, high: math.Vec2) {
+    let edge: Vec<math.Vec2> = [v2(0.0, -0.0115), v2(0.0, -0.022), v2(0.022, -0.022), v2(0.016, -0.018), v2(0.008, -0.017), v2(0.005, -0.0125)]
+    edge.reverse()
+    m.framed(edge, true, low, high, 0.0)
+    m.raised_field(low, high, 0.045, 0.034, -0.022, -0.013)
+    let back: Maker = Maker.new(m.material)
+    let (l, h) = (v2(-high.x, low.y), v2(-low.x, high.y))
+    back.framed(edge, true, l, h, 0.0)
+    back.raised_field(l, h, 0.045, 0.034, -0.022, -0.013)
+    // Turned half round, so that it faces the room.
+    m.append(back.mesh, Frame { origin: v3(0.0, 0.0, -0.0575), x: math.Vec3.NEG_X, z: math.Vec3.NEG_Z })
+}
+
+/// A flat board at `ground` whose middle stands up to `top`, with sloping sides.
+fn Maker.raised_field(mut m: Maker, low: math.Vec2, high: math.Vec2, inset: f32, slope: f32, ground: f32, top: f32) {
+    let (a, b) = (low.add(v2(inset, inset)), high.sub(v2(inset, inset)))
+    let sides = [v2(slope, top), v2(slope, top - 0.0025), v2(0.0, ground + 0.001), v2(0.0, ground), v2(-inset, ground)]
+    m.framed(sides, false, a, b, 0.0)
+    m.facing(a.add(v2(slope, slope)), b.sub(v2(slope, slope)), top)
+}
+
+/// The bolt on the room side of the raised strip, with the handle at hand height.
+fn Maker.window_bolt(mut m: Maker, w: Window, x: f32, top: f32) {
+    let z: f32 = -0.0536
+    let hand = std.f32.clamp(1.1 - w.sill, 0.35, w.height - 0.4)
+    let (low, high) = (WOOD_SILL + 0.012, top - 0.06)
+    match w.bolt {
+        .Espagnolette => {
+            let r: f32 = 0.009
+            let c = z - 0.012
+            m.tube([v3(x, low, c), v3(x, high, c)], r, 8, math.Vec3.Z)
+            // Collars hold the rod to the wood.
+            for t in [0.06f32, 0.36, 0.68, 0.94] {
+                let y = std.f32.lerp(low, high, t)
+                m.block(v3(x - 0.016, y - 0.016, z - 0.004), v3(x + 0.016, y + 0.016, z + 0.001), 0.001)
+                m.turned_on(v3(x, y - 0.010, c), math.Vec3.Y, [(9.0, 0.0), (12.5, 2.0), (12.5, 6.0), (10.5, 10.0), (12.5, 14.0), (12.5, 18.0), (9.0, 20.0)], 8)
+            }
+            m.turned_on(v3(x, hand - 0.03, c), math.Vec3.Y, [(9.0, 0.0), (13.0, 4.0), (13.0, 14.0), (15.0, 18.0), (15.0, 42.0), (13.0, 46.0), (13.0, 56.0), (9.0, 60.0)], 10)
+            // The handle hangs beside the rod and rests in a hook on the other leaf.
+            let grip: Vec<math.Vec3> = []
+            for p in bezier(v2(0.0, 0.0), v2(0.07, 0.02), v2(0.05, -0.05), v2(0.125, -0.035), 8) { grip.push(v3(x + p.x, hand + p.y, c - 0.016 - p.x * 0.05)) }
+            m.tube(grip, 0.0065, 8, math.Vec3.Z)
+            m.turned_on(v3(x + 0.118, hand - 0.036, c - 0.022), v3(1.0, 0.05, 0.0), [(0.0, 0.0), (7.0, 1.0), (9.5, 6.0), (11.0, 14.0), (9.0, 22.0), (4.0, 27.0), (0.0, 28.0)], 10)
+        }
+        .Cremone => {
+            let half: Vec<math.Vec2> = [v2(0.008, 0.0), v2(0.0065, -0.005), v2(0.0, -0.008), v2(-0.0065, -0.005), v2(-0.008, 0.0)]
+            half.reverse()
+            m.stile(half, x, z, low, hand - 0.03)
+            m.stile(half, x, z, hand + 0.03, high)
+            for t in [0.05f32, 0.95] {
+                let y = std.f32.lerp(low, high, t)
+                m.block(v3(x - 0.017, y - 0.02, z - 0.011), v3(x + 0.017, y + 0.02, z + 0.001), 0.003)
+            }
+            let box = [v2(0.02, -0.045), v2(0.027, 0.0), v2(0.02, 0.045), v2(0.0, 0.056), v2(-0.02, 0.045), v2(-0.027, 0.0), v2(-0.02, -0.045), v2(0.0, -0.056)]
+            m.plate(box, Frame { origin: v3(x, hand, z), x: math.Vec3.NEG_X, z: math.Vec3.NEG_Z }, 0.018)
+            m.turned_on(v3(x, hand, z - 0.018), math.Vec3.NEG_Z, [(9.0, 0.0), (6.0, 8.0), (8.0, 14.0), (20.0, 22.0), (24.0, 30.0), (20.0, 38.0), (8.0, 42.0), (0.0, 43.0)], 12)
+        }
+    }
+}
+
+/// Panes of one leaf, sorted by the way they are drawn.
+struct WindowPanes {
+    clear: Maker
+    /// Frosted middle, then the colours of the border.
+    tinted: Vec<Maker>
+    lead: Maker
+}
+
+const TINTED: u64 = 4
+
+fn pane_colour(i: u64) -> stage.Color {
+    match i {
+        0 => stage.Color { r: 0.36, g: 0.39, b: 0.36 }
+        1 => stage.Color { r: 0.30, g: 0.13, b: 0.012 }
+        2 => stage.Color { r: 0.17, g: 0.006, b: 0.006 }
+        _ => stage.Color { r: 0.010, g: 0.035, b: 0.13 }
+    }
+}
+
+fn WindowPanes.new() -> WindowPanes {
+    WindowPanes { clear: Maker.new(GLASS), tinted: [Maker.new(PAINT) for _ in 0..TINTED], lead: Maker.new(LEAD) }
+}
+
+fn WindowPanes.into(move p: WindowPanes, mut out: Vec<WindowPiece>) {
+    out.push(WindowPiece { mesh: std.mem.replace(mut p.clear.mesh, stage.Mesh.new()), layer: .Glass, coat: .Own(NO_TINT) })
+    for i in 0..TINTED {
+        out.push(WindowPiece { mesh: std.mem.replace(mut p.tinted[i].mesh, stage.Mesh.new()), layer: .Solid, coat: .Own(pane_colour(i)) })
+    }
+    out.push(WindowPiece { mesh: std.mem.replace(mut p.lead.mesh, stage.Mesh.new()), layer: .Solid, coat: .Own(NO_TINT) })
+}
+
+/// One pane between the shoulders of its bars, with the putty that holds it.
+fn WindowPanes.pane(mut p: WindowPanes, mut wood: Maker, w: Window, low: math.Vec2, high: math.Vec2, z: f32, detail: Detail, seed: u32) {
+    if detail == .Near {
+        wood.framed([v2(0.0115, GLASS_Z + 0.0005), v2(0.0, -SASH_BACK - 0.001)], false, low, high, z)
+    }
+    // Panes were set by hand: none of them is quite straight, and each mirrors another piece of the street.
+    let turn: f32 = 0.0045
+    let (tx, ty) = (window_shift(seed, 1, turn), window_shift(seed, 2, turn))
+    let grow: f32 = if detail == .Near { 0.006 } else { 0.0 }
+    let (a, b) = (low.sub(v2(grow, grow)), high.add(v2(grow, grow)))
+    let middle = a.lerp(b, 0.5)
+    p.clear.next_piece()
+    let corners = [
+        v3(q.x, q.y, z + GLASS_Z + (q.x - middle.x) * tx + (q.y - middle.y) * ty)
+        for q in [a, v2(b.x, a.y), b, v2(a.x, b.y)]
+    ]
+    p.clear.quad(corners[0], corners[1], corners[2], corners[3])
+    if w.glass == .Clear { return }
+    let back = z + GLASS_Z - 0.004
+    if w.glass == .Frosted {
+        p.tinted[0].sheet(a, b, back)
+        return
+    }
+    let edge = std.f32.min(0.055, (b.x - a.x) * 0.16)
+    let (c, d) = (a.add(v2(edge, edge)), b.sub(v2(edge, edge)))
+    p.tinted[0].sheet(c, d, back)
+    p.tinted[1].sheet(v2(a.x, c.y), v2(c.x, d.y), back)
+    p.tinted[1].sheet(v2(d.x, c.y), v2(b.x, d.y), back)
+    p.tinted[3].sheet(v2(c.x, a.y), v2(d.x, c.y), back)
+    p.tinted[3].sheet(v2(c.x, d.y), v2(d.x, b.y), back)
+    for q in [(a.x, a.y), (d.x, a.y), (a.x, d.y), (d.x, d.y)] { p.tinted[2].sheet(v2(q.0, q.1), v2(q.0 + edge, q.1 + edge), back) }
+    let r: f32 = 0.003
+    for x in [c.x, d.x] { p.lead.block(v3(x - r, a.y, back - r), v3(x + r, b.y, back + r), 0.0) }
+    for y in [c.y, d.y] { p.lead.block(v3(a.x, y - r, back - r), v3(b.x, y + r, back + r), 0.0) }
+}
+
+fn Maker.sheet(mut m: Maker, low: math.Vec2, high: math.Vec2, z: f32) {
+    m.next_piece()
+    m.lit_through(v3(low.x, low.y, z), v3(high.x, low.y, z), v3(high.x, high.y, z), v3(low.x, high.y, z))
+}
+
+/// An oval or round window that does not open, for roofs and stairs: origin at the middle of its foot, like the others.
+pub fn oval_window(width: f32, height: f32, set_back: f32, detail: Detail) -> Joinery {
+    let steps: u64 = if detail == .Near { 40 } else { 14 }
+    let wood = Maker.new(PAINT)
+    let glass = Maker.new(GLASS)
+    let middle = v3(0.0, height * 0.5, -set_back)
+    let (rx, ry) = (width * 0.5, height * 0.5)
+    // Clockwise from the left, as frames go.
+    let ring = [
+        middle.add(v3(-std.f32.cos(i.to_f32() / steps.to_f32() * TURN) * rx, std.f32.sin(i.to_f32() / steps.to_f32() * TURN) * ry, 0.0))
+        for i in 0..steps
+    ]
+    let section: Vec<math.Vec2> = if detail == .Near {
+        [v2(-0.02, 0.0), v2(-0.02, -0.05), v2(0.04, -0.05), v2(0.046, -0.044), v2(0.046, -0.026), v2(0.038, -0.024), v2(0.034, -0.012), v2(0.026, -0.010), v2(0.022, 0.0)]
+    } else {
+        [v2(0.046, -0.026), v2(0.03, 0.0), v2(-0.02, 0.0)]
+    }
+    wood.sweep(Sweep { section, section_closed: detail == .Near, path: ring, path_closed: true, up: math.Vec3.Z })
+    let bar = drawn(GLAZING_BAR, false)
+    if detail == .Near {
+        wood.stile(bar, 0.0, middle.z, 0.03, height - 0.03)
+        wood.rail_up(bar, middle.y, middle.z, 0.03 - rx, rx - 0.03)
+    } else {
+        wood.facing(v2(-0.013, 0.03), v2(0.013, height - 0.03), middle.z - SASH_BACK)
+        wood.facing(v2(0.03 - rx, middle.y - 0.013), v2(rx - 0.03, middle.y + 0.013), middle.z - SASH_BACK)
+    }
+    // Four panes, each a quarter with a tilt of its own.
+    for q in 0..4u64 {
+        let sx: f32 = if q % 2 == 0 { 1.0 } else { -1.0 }
+        let sy: f32 = if q < 2 { 1.0 } else { -1.0 }
+        let outline: Vec<math.Vec2> = [math.Vec2.ZERO]
+        for i in 0..=(steps / 4) {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / (steps / 4).to_f32() * TURN * 0.25)
+            outline.push(v2(c * (rx - 0.03) * sx, s * (ry - 0.03) * sy))
+        }
+        if sx * sy < 0.0 { outline.reverse() }
+        glass.next_piece()
+        let seed = 7 + q.to_u32()
+        let f = Frame.turned(middle.add(v3(0.0, 0.0, GLASS_Z)), math.Quat.from_rotation_y(window_shift(seed, 1, 0.004)))
+        glass.polygon(outline, f, true)
+    }
+    Joinery { fixed: [piece_of(move wood, .Solid, .Painted), piece_of(move glass, .Glass, .Own(NO_TINT))], leaves: [] }
+}
+
+/// A stone sill that throws rain past the wall, for openings without a balcony.
+pub fn stone_sill(width: f32, set_back: f32) -> stage.Mesh {
+    let m = Maker.new(WORN_STONE)
+    let back = -(set_back + 0.02) * 1000.0
+    let rise = -back * 0.05
+    m.ledge(drawn([(back, rise), (back, -20.0), (0.0, -20.0), (0.0, -62.0), (20.0, -62.0), (24.0, -54.0), (30.0, -54.0), (34.0, -62.0), (50.0, -62.0), (50.0, -8.0), (46.0, -2.5), (40.0, -2.0)], false), 0.0, 0.0, -width * 0.5, width * 0.5)
+    for s in [-1.0f32, 1.0] {
+        // Ears that run into the wall beside the opening.
+        let x = s * width * 0.5
+        m.block(v3(std.f32.min(x, x + s * 0.09), -0.062, -0.01), v3(std.f32.max(x, x + s * 0.09), -0.003, 0.05), 0.004)
+    }
+    std.mem.replace(mut m.mesh, stage.Mesh.new())
+}

@@ -1,0 +1,156 @@
+namespace building
+
+/// Lowest and highest corner of everything, with all leaves shut.
+fn joinery_bounds(j: Joinery) -> (math.Vec3, math.Vec3) {
+    let low = v3(1e9, 1e9, 1e9)
+    let high = v3(-1e9, -1e9, -1e9)
+    for p in j.fixed {
+        for v in p.mesh.vertices {
+            low = low.min(v.position)
+            high = high.max(v.position)
+        }
+    }
+    for i in 0..j.leaves.len() {
+        let f = j.leaf_at(i, [])
+        for p in j.leaves[i].pieces {
+            for v in p.mesh.vertices {
+                low = low.min(f.point(v.position))
+                high = high.max(f.point(v.position))
+            }
+        }
+    }
+    (low, high)
+}
+
+/// Share of the solid triangles whose stored normals agree with the way they turn.
+fn joinery_agrees(j: Joinery) -> f32 {
+    let (sum, n) = (0.0f32, 0.0f32)
+    for p in j.fixed { if p.layer == .Solid && p.mesh.triangles() > 0 { sum += agreeing(p.mesh); n += 1.0 } }
+    for l in j.leaves { for p in l.pieces { if p.layer == .Solid && p.mesh.triangles() > 0 { sum += agreeing(p.mesh); n += 1.0 } } }
+    sum / n
+}
+
+test "a window with its glass and shutters stays within its budget" {
+    for s in rich_storeys() {
+        if s.level == .Ground || s.level == .Attic { continue }
+        let w = window_for(s, s.opening_width, s.opening_height)
+        let f = FoldingShutters { width: w.width, height: w.height }
+        for (detail, most) in [(Detail.Near, 9000u64), (.Far, 300)] {
+            let shutters = f.battens(detail).triangles() + folding_leaf(f, detail).triangles() * f.per_side() * 2
+            let sum = window_joinery(w, detail).triangles() + shutters
+            assert sum < most
+        }
+    }
+}
+
+test "panes are taller than wide on every storey" {
+    for s in rich_storeys() {
+        if s.level == .Ground { continue }
+        let w = window_for(s, s.opening_width, s.opening_height)
+        let pane = (w.height - w.panel - 0.18) / w.panes.to_f32()
+        assert pane > (w.width - 0.235) / w.lights.to_f32()
+    }
+}
+
+test "a window fills its opening, hidden in the stone by a finger's breadth" {
+    let (low, high) = joinery_bounds(window_joinery(Window {}, .Near))
+    assert close_to(high.x, 0.625 + FRAME_HIDDEN) && close_to(low.x, -0.625 - FRAME_HIDDEN)
+    assert close_to(high.y, 2.3 + FRAME_HIDDEN) && low.y > -0.001
+    // Nothing but the wooden sill stands in front of the frame.
+    assert high.z < -0.2 && high.z > -0.245
+}
+
+test "leaves open into the room and clear of the wall" {
+    let w = Window {}
+    let j = window_joinery(w, .Near)
+    assert j.leaves.len() == 2
+    for i in 0..2u64 {
+        let f = j.leaf_at(i, [1.48, 1.48])
+        assert f.origin.distance(leaf_frame(w, i, 1.48).origin) < 0.0001
+        for p in j.leaves[i].pieces {
+            for v in p.mesh.vertices {
+                let q = f.point(v.position)
+                assert q.z < -0.2 && q.x.abs() < w.width * 0.5 + 0.006
+            }
+        }
+    }
+}
+
+test "folding shutters cover the opening and fold into the reveal" {
+    for (width, height) in [(1.25f32, 2.8f32), (1.15, 2.35), (1.7, 2.3), (1.9, 1.9)] {
+        let s = FoldingShutters { width, height }
+        let covered = s.leaf_width() * s.per_side().to_f32() * 2.0
+        assert covered > width - 0.02 && covered < width
+        for f in s.frames(1.5707964, 1.5707964) {
+            for v in folding_leaf(s, .Far).vertices {
+                let p = f.point(v.position)
+                assert p.z < 0.001 && p.x.abs() < width * 0.5 + 0.001 && p.x.abs() > width * 0.5 - 0.09
+            }
+        }
+        for f in s.frames(0.0, 0.0) {
+            for v in folding_leaf(s, .Far).vertices { assert f.point(v.position).x.abs() < width * 0.5 }
+        }
+    }
+    assert FoldingShutters {}.per_side() == 3
+}
+
+test "the small door stays in its place while the big one turns" {
+    let j = carriage_door(2.6, 3.4, .Far)
+    let shut = j.leaf_at(2, []).origin
+    assert close_to(shut.distance(j.leaf_at(1, []).origin), j.leaf_at(2, [0.0, 1.0]).origin.distance(j.leaf_at(1, [0.0, 1.0]).origin))
+    assert j.leaf_at(2, [0.0, 1.0]).origin.z < shut.z
+}
+
+test "doors and shops keep to their openings and budgets" {
+    for detail in [Detail.Near, .Far] {
+        let most: u64 = if detail == .Near { 30000 } else { 1000 }
+        let gate = carriage_door(2.6, 3.4, detail)
+        let house = house_door(1.4, 2.9, detail)
+        let service = service_door(0.85, 2.15, detail)
+        let shop = shopfront(Shopfront { sign: "PAIN", number: "12" }, detail)
+        for (j, width, height) in [(gate, 2.6f32, 3.4f32), (house, 1.4, 2.9), (service, 0.85, 2.15), (shop, 2.78, 3.54)] {
+            let (low, high) = joinery_bounds(j)
+            assert high.x < width * 0.5 + 0.002 && low.x > -width * 0.5 - 0.002
+            assert high.y < height + 0.001 && high.y > height - 0.03
+            assert j.triangles() < most
+            assert joinery_agrees(j) > 0.95
+        }
+    }
+}
+
+test "no awning hangs lower than two and a half metres" {
+    for reach in [1.5f32, 2.0, 3.0] {
+        let (low, high) = joinery_bounds(awning(2.5, reach, 3.24, 0.16, .Near))
+        assert low.y >= 2.5 && high.z < reach + 0.2
+    }
+}
+
+test "every solid piece faces outwards" {
+    assert joinery_agrees(window_joinery(Window { panel: 0.52, height: 2.8 }, .Near)) > 0.95
+    assert joinery_agrees(oval_window(0.9, 1.2, 0.1, .Near)) > 0.95
+    assert joinery_agrees(louvred_shutters(1.25, 2.3, .Near)) > 0.95
+    assert joinery_agrees(downpipe_foot(2.6, .Near)) > 0.95
+    assert joinery_agrees(guard_post(.Near)) > 0.95
+    assert joinery_agrees(cellar_grille(0.4, 0.2, .Near)) > 0.95
+    assert joinery_agrees(number_plate("2")) > 0.95
+    for kind in [WindowRoomKind.Library, .Salon, .Bedroom, .Dining, .Empty, .Shop] {
+        let r = window_room(WindowRoom { kind }, .Near)
+        assert r.triangles() < 4000
+        assert joinery_agrees(r) > 0.95
+    }
+}
+
+test "cloth stays behind the glass and in front of the room" {
+    let w = Window {}
+    for dress in [WindowDress.Net, .NetTied, .Heavy, .HeavyNet, .Closed, .Half, .Roller, .Slats] {
+        for seed in 1..5u32 {
+            for detail in [Detail.Near, .Far] {
+                let j = window_dress(w, dress, false, seed, detail)
+                let (low, high) = joinery_bounds(j)
+                assert high.z < -w.set_back - 0.04 && low.z > -0.56
+                assert low.x > -0.66 && high.x < 0.66
+                assert j.triangles() < 6500
+            }
+        }
+    }
+}

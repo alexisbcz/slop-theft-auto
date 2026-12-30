@@ -1,0 +1,9 @@
+/// `stairs`: the main staircase, its carpet, the hall and the lift.
+Package {
+    name: "stairs"
+    src: "."
+    entry: "stairs.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "people", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

@@ -1,0 +1,397 @@
+namespace building
+
+// Woven things: rugs, a doormat, stair runners, damask. Their patterns are drawn by `tools/assets/textiles.ts`, one table
+// row for each picture. A rug's picture is one quarter of it, so its texture coordinates turn back at the middle lines.
+// Unlike stone, these rows are never shifted from piece to piece: the pattern lies exactly where `uv` says.
+
+/// The French carpet from its middle to a quarter of its length, and from there to the short end.
+pub const RUG_FRENCH: u32 = 24
+pub const RUG_FRENCH_END: u32 = 25
+pub const RUG_PERSIAN: u32 = 26
+pub const RUG_PERSIAN_END: u32 = 27
+/// Red with straight bands. Texture coordinates come from [[runner_uv]].
+pub const RUNNER_PLAIN: u32 = 28
+/// Blue with gilt leaves that grow in from both edges. Also for [[runner_uv]].
+pub const RUNNER_SCROLL: u32 = 29
+/// Silk damask for walls and curtains, `uv` in metres with v up, repeating every 0.60 m. Pale: tint it, see [[DAMASK_RED]].
+pub const DAMASK: u32 = 30
+pub const COIR: u32 = 31
+
+pub const DAMASK_RED: stage.Color = stage.Color { r: 0.42, g: 0.062, b: 0.060 }
+pub const DAMASK_GREEN: stage.Color = stage.Color { r: 0.24, g: 0.36, b: 0.23 }
+pub const DAMASK_GOLD: stage.Color = stage.Color { r: 0.88, g: 0.62, b: 0.30 }
+
+@derive(Copy, Eq)
+pub enum RugDesign {
+    /// Garlands and gilt scrolls round an oval, bound with braid on all sides.
+    French
+    /// A medallion on red with a blue border, fringed at the short ends.
+    Persian
+}
+
+/// Width and length the design was drawn for. Others stretch it: up to a tenth passes unseen.
+pub fn RugDesign.size(d: RugDesign) -> math.Vec2 {
+    match d {
+        .French => v2(3.0, 4.0)
+        .Persian => v2(2.0, 3.0)
+    }
+}
+
+/// Where a point of a runner is in its picture: `across` from 0 to 1 between its edges, `along` in metres up the stair,
+/// measured on the carpet. It repeats every [[RUNNER_REPEAT]].
+pub fn runner_uv(across: f32, along: f32) -> math.Vec2 { v2(across, along / RUNNER_REPEAT) }
+
+pub const RUNNER_REPEAT: f32 = 0.70
+
+/// Half the picture's margin and what is left of it: see `MARGIN` in the tool.
+const TEXTILE_LOW: f32 = 0.015625
+const TEXTILE_SPAN: f32 = 0.96875
+/// The flat woven end of the Persian rug, where its fringe takes its colour.
+const TEXTILE_KILIM: f32 = 0.014
+
+/// How a piece lies: its size, pile, the unevenness of the floor and the way it was left.
+@derive(Copy)
+priv struct Lying {
+    half: math.Vec2
+    thick: f32
+    /// How far its waves rise, in metres.
+    wave: f32
+    seed: u32
+    /// Short ends woven flat, without pile.
+    kilim: bool = false
+    /// How high its lifted corner stands, and which one.
+    lift: f32 = 0.0
+    corner: math.Vec2 = math.Vec2.ZERO
+}
+
+/// A rug, `width` along X and `length` along Z, lying on y = 0 round the origin. The seed decides how it lies, and lifts
+/// one corner in two rugs of three.
+pub fn woven_rug(width: f32, length: f32, design: RugDesign, seed: u32, detail: Detail) -> stage.Mesh {
+    let persian = design == .Persian
+    let pick = (textile_luck(seed, 1) * 3.99).to_u32()
+    let l = Lying {
+        half: v2(width * 0.5, length * 0.5),
+        thick: if persian { 0.010 } else { 0.013 },
+        wave: 0.0030,
+        seed,
+        kilim: persian,
+        lift: if textile_luck(seed, 2) < 0.67 { 0.006 + 0.010 * textile_luck(seed, 3) } else { 0.0 },
+        corner: v2(if pick & 1 == 0 { -1.0 } else { 1.0 }, if pick & 2 == 0 { -1.0 } else { 1.0 }),
+    }
+    let first = if persian { RUG_PERSIAN } else { RUG_FRENCH }
+    let m = Maker.new(first)
+    let across = l.steps(l.half.x, detail)
+    let along = l.steps(l.half.y, detail)
+    // Each quarter of the length has its own picture, so the grid is cut there.
+    for part in 0..4u64 {
+        let (from, to) = ((part.to_f32() * 0.5 - 1.0) * l.half.y, (part.to_f32() * 0.5 - 0.5) * l.half.y)
+        let rows = [z for z in along if z > from + 0.0001 && z < to - 0.0001]
+        let all: Vec<f32> = [from]
+        for z in rows { all.push(z) }
+        all.push(to)
+        let end = part == 0 || part == 3
+        m.material = if end { first + 1 } else { first }
+        m.lay(l, across, all, detail, { p => rug_uv(l.half, p, end) })
+    }
+    if persian {
+        m.material = RUG_PERSIAN_END
+        for side in [-1.0f32, 1.0] { m.fringe(l, side, detail) }
+    }
+    m.mesh
+}
+
+priv fn rug_uv(half: math.Vec2, p: math.Vec2, end: bool) -> math.Vec2 {
+    let v = std.f32.min((p.y / half.y).abs(), 1.0) * 2.0 - if end { 1.0 } else { 0.0 }
+    v2(TEXTILE_LOW + TEXTILE_SPAN * std.f32.min((p.x / half.x).abs(), 1.0), TEXTILE_LOW + TEXTILE_SPAN * v)
+}
+
+priv fn mat_uv(half: math.Vec2, p: math.Vec2) -> math.Vec2 {
+    v2(TEXTILE_LOW + TEXTILE_SPAN * std.f32.min((p.x / half.x).abs(), 1.0), TEXTILE_LOW + TEXTILE_SPAN * std.f32.min((p.y / half.y).abs(), 1.0))
+}
+
+/// A coir mat with a green border, `width` along X, lying on y = 0 round the origin. Its bristles stick out at the sides.
+pub fn coir_doormat(width: f32, depth: f32, seed: u32, detail: Detail) -> stage.Mesh {
+    let l = Lying { half: v2(width * 0.5, depth * 0.5), thick: 0.022, wave: 0.0015, seed }
+    let m = Maker.new(COIR)
+    m.lay(l, l.steps(l.half.x, detail), l.steps(l.half.y, detail), detail, { p => mat_uv(l.half, p) })
+    if detail == .Near { m.bristles(l) }
+    m.mesh
+}
+
+/// A runner laid flat along Z, for halls. `material` is one of the two runner rows.
+pub fn laid_runner(width: f32, length: f32, material: u32, seed: u32, detail: Detail) -> stage.Mesh {
+    let l = Lying { half: v2(width * 0.5, length * 0.5), thick: 0.010, wave: 0.0025, seed }
+    let m = Maker.new(material)
+    m.lay(l, l.steps(l.half.x, detail), l.steps(l.half.y, detail), detail, { p => runner_uv(p.x / width + 0.5, p.y + l.half.y) })
+    m.mesh
+}
+
+/// The same mesh in another material: a curtain made of damask, for one.
+pub fn dressed(move mesh: stage.Mesh, material: u32) -> stage.Mesh {
+    for v in mut mesh.vertices { v.material = material }
+    mesh
+}
+
+// How it lies.
+
+/// Places for the grid lines from `-half` to `half`: close together at the edges, where the pile rounds off.
+priv fn Lying.steps(l: Lying, half: f32, detail: Detail) -> Vec<f32> {
+    let near = detail == .Near
+    let edge: Vec<f32> = if near { [0.0, 0.0025, 0.007, 0.014, 0.020, 0.045] } else { [0.0, 0.012] }
+    let inside = half - edge[edge.len() - 1]
+    let count = std.num.max(1u64, std.f32.ceil(inside / if near { 0.095 } else { 0.40 }).to_u64())
+    let out: Vec<f32> = [e - half for e in edge]
+    for i in 1..=count { out.push((i.to_f32() / count.to_f32() - 1.0) * inside) }
+    let n = out.len()
+    for i in 1..n { out.push(-out[n - 1 - i]) }
+    out
+}
+
+/// Height of the underside above the floor.
+priv fn Lying.under(l: Lying, p: math.Vec2) -> f32 {
+    let s = l.seed.to_f32() * 1.7
+    let sum = std.f32.sin(p.x * 5.1 + s) * std.f32.sin(p.y * 3.7 + s * 2.1) + 0.7 * std.f32.sin(p.x * 2.3 - p.y * 8.3 + s * 0.6) * std.f32.sin(p.y * 1.9 + s)
+        + 0.5 * std.f32.sin(p.x * 11.0 + p.y * 4.0 + s * 3.0)
+    // Mostly flat on the floor, with a few low swells.
+    let swell = l.wave * std.f32.max(0.0, sum - 0.25)
+    if l.lift <= 0.0 { return swell }
+    let far = p.sub(v2(l.half.x * l.corner.x, l.half.y * l.corner.y))
+    // The fold runs aslant across the corner, not round it.
+    let gone = far.x.abs() * 0.8 + far.y.abs() * 0.6
+    let up = std.f32.max(0.0, 1.0 - gone / 0.26)
+    swell + l.lift * up * up * (3.0 - 2.0 * up)
+}
+
+/// Height of the pile above the underside: rounded at a bound edge, thin on a flat woven end.
+priv fn Lying.pile(l: Lying, p: math.Vec2) -> f32 {
+    let (dx, dz) = (l.half.x - p.x.abs(), l.half.y - p.y.abs())
+    let side = textile_round(dx / 0.014)
+    let end = if l.kilim { std.f32.lerp(0.26, 1.0, std.f32.smoothstep(TEXTILE_KILIM - 0.001, TEXTILE_KILIM + 0.006, dz)) } else { textile_round(dz / 0.014) }
+    l.thick * side * end
+}
+
+priv fn textile_round(t: f32) -> f32 {
+    let u = 1.0 - std.f32.clamp(t, 0.0, 1.0)
+    0.42 + 0.58 * std.f32.sqrt(1.0 - u * u)
+}
+
+priv fn Lying.top(l: Lying, p: math.Vec2) -> math.Vec3 { v3(p.x, l.under(p) + l.pile(p), p.y) }
+
+/// Direction of the surface, from two short steps on it. Steps stay on the cloth.
+priv fn Lying.normal(l: Lying, p: math.Vec2) -> math.Vec3 {
+    let e: f32 = 0.0012
+    let (x0, x1) = (std.f32.max(p.x - e, -l.half.x), std.f32.min(p.x + e, l.half.x))
+    let (z0, z1) = (std.f32.max(p.y - e, -l.half.y), std.f32.min(p.y + e, l.half.y))
+    let dx = l.top(v2(x1, p.y)).sub(l.top(v2(x0, p.y)))
+    let dz = l.top(v2(p.x, z1)).sub(l.top(v2(p.x, z0)))
+    dz.cross(dx).normalize_or_zero()
+}
+
+/// The upper side on a grid, the outer edges down to the floor, and the underside where the rug can lift.
+priv fn Maker.lay(mut m: Maker, l: Lying, xs: [f32], zs: [f32], detail: Detail, uv: math.Vec2 -> math.Vec2) {
+    let first = m.mesh.vertices.len().to_u32()
+    let w = xs.len().to_u32()
+    for z in zs { for x in xs { let _ = m.vertex(l.top(v2(x, z)), l.normal(v2(x, z)), uv(v2(x, z))) } }
+    for r in 0..zs.len().to_u32() - 1 {
+        for c in 0..w - 1 {
+            let a = first + r * w + c
+            m.triangle(a, a + w, a + 1)
+            m.triangle(a + 1, a + w, a + w + 1)
+        }
+    }
+    // Edges: the braid turns under, so the foot stands a little further in.
+    let (nx, nz) = (xs.len(), zs.len())
+    for k in 0..nz - 1 {
+        for s in [-1.0f32, 1.0] { m.foot(l, v2(l.half.x * s, zs[k]), v2(l.half.x * s, zs[k + 1]), v2(s, 0.0), uv) }
+    }
+    for k in 0..nx - 1 {
+        for s in [-1.0f32, 1.0] {
+            // Only the outer quarters of a rug reach its short ends.
+            let z = if s < 0.0 { zs[0] } else { zs[nz - 1] }
+            if (z.abs() - l.half.y).abs() < 0.0001 { m.foot(l, v2(xs[k], z), v2(xs[k + 1], z), v2(0.0, s), uv) }
+        }
+    }
+    if l.lift <= 0.0 || detail == .Far { return }
+    // The back shows only under the lifted corner. Knots go through, so it has the same pattern.
+    for r in 0..nz - 1 {
+        for c in 0..nx - 1 {
+            let p = v2((xs[c] + xs[c + 1]) * 0.5, (zs[r] + zs[r + 1]) * 0.5)
+            let far = p.sub(v2(l.half.x * l.corner.x, l.half.y * l.corner.y))
+            if far.x.abs() * 0.8 + far.y.abs() * 0.6 > 0.32 { continue }
+            let q = m.mesh.vertices.len().to_u32()
+            for at in [v2(xs[c], zs[r]), v2(xs[c + 1], zs[r]), v2(xs[c + 1], zs[r + 1]), v2(xs[c], zs[r + 1])] {
+                let _ = m.vertex(v3(at.x, l.under(at) + 0.0004, at.y), math.Vec3.Y.neg(), uv(at))
+            }
+            m.triangle(q, q + 1, q + 2)
+            m.triangle(q, q + 2, q + 3)
+        }
+    }
+}
+
+/// One stretch of the outer edge, from the pile to the floor, facing `out`.
+priv fn Maker.foot(mut m: Maker, l: Lying, a: math.Vec2, b: math.Vec2, out: math.Vec2, uv: math.Vec2 -> math.Vec2) {
+    let first = m.mesh.vertices.len().to_u32()
+    let normal = v3(out.x, -0.15, out.y).normalize_or_zero()
+    for p in [a, b] {
+        let _ = m.vertex(l.top(p), v3(out.x, 0.35, out.y).normalize_or_zero(), uv(p))
+        let _ = m.vertex(v3(p.x - out.x * 0.0012, l.under(p), p.y - out.y * 0.0012), normal, uv(p.sub(out.scale(l.thick * 0.7))))
+    }
+    // Which way round depends on the side.
+    if (b.x - a.x) * out.y - (b.y - a.y) * out.x > 0.0 {
+        m.triangle(first, first + 1, first + 3)
+        m.triangle(first, first + 3, first + 2)
+    } else {
+        m.triangle(first, first + 3, first + 1)
+        m.triangle(first, first + 2, first + 3)
+    }
+}
+
+// Fringe: the ends of the warp, knotted in bundles against the rug.
+
+priv fn Maker.fringe(mut m: Maker, l: Lying, side: f32, detail: Detail) {
+    let near = detail == .Near
+    let step: f32 = if near { 0.0098 } else { 0.05 }
+    let count = std.f32.floor(l.half.x * 2.0 / step).to_u32()
+    let salt = l.seed * 4096 + if side > 0.0 { 2048 } else { 0 }
+    for i in 0..count {
+        let n = salt + i
+        // A few bundles have worn away.
+        if near && textile_luck(n, 11) < 0.025 { continue }
+        let x = (i.to_f32() + 0.5 + (textile_luck(n, 12) - 0.5) * 0.35) / count.to_f32() * l.half.x * 2.0 - l.half.x
+        let root = v2(x, l.half.y * side)
+        // Neighbours were brushed the same way by the same foot; each still has its own mind.
+        let t = x * 9.0 + salt.to_f32() * 0.01
+        let lean = 0.38 * std.f32.sin(t) * std.f32.sin(t * 0.37 + 1.0) + (textile_luck(n, 13) - 0.5) * 0.5
+        let long = 0.050 + 0.024 * textile_luck(n, 14)
+        let height = l.under(root) + 0.0014
+        let start = v3(root.x, height, root.y - side * 0.002)
+        if !near {
+            let end = start.add(v3(std.f32.sin(lean) * long, 0.001 - height, side * std.f32.cos(lean) * long))
+            m.thread([start, end], [0.021, 0.024], 0.0022, n)
+            continue
+        }
+        let neck = 0.008 + 0.005 * textile_luck(n, 15)
+        let way = v3(std.f32.sin(lean * 0.5), 0.0, side * std.f32.cos(lean * 0.5))
+        let knot = start.add(way.scale(neck))
+        knot.y = std.f32.max(0.0012, height * 0.6)
+        m.thread([start, knot.sub(way.scale(0.002))], [0.0036, 0.0016], 0.0020, n)
+        // The knot: short, thick, round.
+        let over = v3(0.0, 0.0007, 0.0)
+        m.thread([knot.sub(way.scale(0.0028)), knot.add(over), knot.add(way.scale(0.0032))], [0.0011, 0.0031, 0.0012], 0.0052, n + 7)
+        for k in 0..5u32 {
+            let spread = lean + (k.to_f32() - 2.0) * 0.085 + (textile_luck(n, 20 + k) - 0.5) * 0.30
+            let bend = (textile_luck(n, 30 + k) - 0.5) * 1.9
+            let reach = (long - neck) * (0.72 + 0.40 * textile_luck(n, 40 + k))
+            let at = knot.add(way.scale(0.001))
+            let path: Vec<math.Vec3> = [at]
+            for j in 1..=3u32 {
+                let a = spread + bend * (j.to_f32() / 3.0 - 0.3)
+                at = at.add(v3(std.f32.sin(a) * reach / 3.0, 0.0, side * std.f32.cos(a) * reach / 3.0))
+                // They come to rest on the floor or on each other.
+                at.y = std.f32.max(0.0009, knot.y * (1.0 - j.to_f32() * 0.5)) + 0.0016 * textile_luck(n * 5 + k, 50 + j)
+                path.push(at)
+            }
+            m.strand(path, [0.0010, 0.0013, 0.0012, 0.0007], n * 5 + k)
+        }
+    }
+}
+
+/// One loose strand: a ribbon as thin as a line, shaded as if it were round.
+priv fn Maker.strand(mut m: Maker, path: [math.Vec3], half: [f32], n: u32) {
+    let first = m.mesh.vertices.len().to_u32()
+    let u = 0.10 + 0.75 * textile_luck(n, 61)
+    let gone: f32 = 0.0
+    for i in 0..path.len() {
+        let along = path[std.num.min(i + 1, path.len() - 1)].sub(path[if i > 0 { i - 1 } else { 0 }])
+        let right = v3(-along.z, 0.0, along.x).normalize_or_zero()
+        if i > 0 { gone += path[i].distance(path[i - 1]) }
+        for s in [-1.0f32, 1.0] {
+            let _ = m.vertex(path[i].add(right.scale(half[i] * s)), math.Vec3.Y.add(right.scale(0.75 * s)).normalize_or_zero(), v2(u + gone, 0.976 + 0.002 * s))
+        }
+    }
+    for i in 0..path.len().to_u32() - 1 {
+        let a = first + i * 2
+        m.triangle(a, a + 1, a + 2)
+        m.triangle(a + 1, a + 3, a + 2)
+    }
+}
+
+/// A cord on the floor: a low ridge along `path`, `half` wide at each point, `tall` at its widest. No side faces down.
+priv fn Maker.thread(mut m: Maker, path: [math.Vec3], half: [f32], tall: f32, n: u32) {
+    let first = m.mesh.vertices.len().to_u32()
+    let widest: f32 = 0.0
+    for h in half { widest = std.f32.max(widest, h) }
+    // Along the flat woven end of the picture.
+    let u = 0.10 + 0.75 * textile_luck(n, 60)
+    let gone: f32 = 0.0
+    for i in 0..path.len() {
+        let before = path[if i > 0 { i - 1 } else { 0 }]
+        let after = path[std.num.min(i + 1, path.len() - 1)]
+        let along = after.sub(before)
+        let right = v3(-along.z, 0.0, along.x).normalize_or_zero()
+        if i > 0 { gone += path[i].distance(path[i - 1]) }
+        let top = path[i].add(v3(0.0, tall * half[i] / widest, 0.0))
+        for (p, normal, v) in [
+            (path[i].sub(right.scale(half[i])), math.Vec3.Y.scale(0.8).sub(right), 0.971f32),
+            (top, math.Vec3.Y, 0.976),
+            (path[i].add(right.scale(half[i])), math.Vec3.Y.scale(0.8).add(right), 0.981),
+        ] {
+            let _ = m.vertex(p, normal.normalize_or_zero(), v2(u + gone, v))
+        }
+    }
+    for i in 0..path.len().to_u32() - 1 {
+        for c in 0..2u32 {
+            let a = first + i * 3 + c
+            m.triangle(a, a + 1, a + 3)
+            m.triangle(a + 1, a + 4, a + 3)
+        }
+    }
+}
+
+/// Coarse fibres that stand out from the sides of a mat, so that its outline is never a clean line.
+priv fn Maker.bristles(mut m: Maker, l: Lying) {
+    let round = (l.half.x + l.half.y) * 4.0
+    let count = (round / 0.0032).to_u32()
+    for i in 0..count {
+        let n = l.seed * 9001 + i
+        let t = (i.to_f32() + textile_luck(n, 1)) / count.to_f32() * round
+        let (p, out) = l.rim(t)
+        let along = v2(-out.y, out.x)
+        let y = l.under(p) + l.thick * (0.15 + 0.60 * textile_luck(n, 2))
+        let long = 0.002 + 0.006 * textile_luck(n, 3)
+        let tip = p.add(out.scale(long)).add(along.scale((textile_luck(n, 4) - 0.5) * 0.006))
+        let root = p.sub(out.scale(0.002))
+        let wide = 0.0009
+        let first = m.mesh.vertices.len().to_u32()
+        let normal = v3(out.x * 0.6, 0.8, out.y * 0.6).normalize_or_zero()
+        let uv = v2(0.96, 0.05 + 0.9 * textile_luck(n, 5))
+        for q in [
+            v3(root.x - along.x * wide, y, root.y - along.y * wide), v3(root.x + along.x * wide, y, root.y + along.y * wide),
+            v3(tip.x, std.f32.max(0.001, y + (textile_luck(n, 6) - 0.4) * 0.006), tip.y),
+        ] {
+            let _ = m.vertex(q, normal, uv)
+        }
+        // Seen from above and from below.
+        m.triangle(first, first + 1, first + 2)
+        m.triangle(first, first + 2, first + 1)
+    }
+}
+
+/// The point `t` metres round the outline, and the way out there.
+priv fn Lying.rim(l: Lying, t: f32) -> (math.Vec2, math.Vec2) {
+    let (w, d) = (l.half.x * 2.0, l.half.y * 2.0)
+    if t < w { return (v2(t - l.half.x, l.half.y), v2(0.0, 1.0)) }
+    if t < w + d { return (v2(l.half.x, t - w - l.half.y), v2(1.0, 0.0)) }
+    if t < w * 2.0 + d { return (v2(t - w - d - l.half.x, -l.half.y), v2(0.0, -1.0)) }
+    (v2(-l.half.x, std.f32.min(t - w * 2.0 - d, d) - l.half.y), v2(-1.0, 0.0))
+}
+
+/// A repeatable number from 0 to 1 for thing `i` of a seed.
+@overflow(wrap)
+priv fn textile_luck(seed: u32, i: u32) -> f32 {
+    let h = (seed * 0x9e37_79b9) ^ (i * 0x85eb_ca6b + 0x1b87_3593)
+    h = (h ^ (h >> 15)) * 0x2c1b_3c6d
+    h = (h ^ (h >> 12)) * 0x297a_2d39
+    h = h ^ (h >> 15)
+    (h & 0xffff).to_f32() / 65535.0
+}

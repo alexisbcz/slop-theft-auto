@@ -1,0 +1,104 @@
+namespace building
+
+/// Share of corners whose normal agrees with the triangle it is on.
+priv fn roof_agreeing(m: stage.Mesh) -> f32 {
+    let good: u64 = 0
+    let all: u64 = 0
+    let i: u64 = 0
+    while i < m.indices.len() {
+        let (a, b, c) = (m.vertices[m.indices[i].to_u64()], m.vertices[m.indices[i + 1].to_u64()], m.vertices[m.indices[i + 2].to_u64()])
+        let across = b.position.sub(a.position).cross(c.position.sub(a.position))
+        i += 3
+        // Slivers have no direction worth asking about.
+        if across.length() < 1e-7 { continue }
+        for v in [a, b, c] {
+            all += 1
+            if v.normal.dot(across.normalize_or_zero()) > 0.3 { good += 1 }
+        }
+    }
+    if all == 0 { 1.0 } else { good.to_f32() / all.to_f32() }
+}
+
+test "a near roof and a far roof stay within their budgets" {
+    for r in [rich_roof(5), rich_roof(7), plain_roof(4)] {
+        assert roof(r, .Near).triangles() < 300000
+        assert roof(r, .Far).triangles() < 15000
+    }
+}
+
+test "every surface faces out" {
+    for detail in [Detail.Near, Detail.Far] {
+        for m in roof(rich_roof(3), detail).meshes { assert roof_agreeing(m.mesh) > 0.98 }
+        for m in roof(plain_roof(3), detail).meshes { assert roof_agreeing(m.mesh) > 0.98 }
+    }
+}
+
+test "every kind of dormer faces out" {
+    let p = mansard(12.0)
+    for make in [DormerMake.Stone, DormerMake.Timber, DormerMake.Zinc] {
+        for head in [DormerHead.Triangle, DormerHead.Curved, DormerHead.Flat] {
+            let made = dormer_meshes(Dormer { make, head }, p, .Near)
+            assert roof_agreeing(made.front) > 0.98
+            assert roof_agreeing(made.metal) > 0.98
+            assert made.front.triangles() + made.metal.triangles() < 30000
+        }
+    }
+    let oval = dormer_meshes(Dormer { width: 0.6, height: 0.8, sill: 1.0, oval: true }, p, .Near)
+    assert roof_agreeing(oval.front) > 0.98
+    assert roof_agreeing(oval.metal) > 0.98
+}
+
+test "holes for windows stand on the window axes and behind the wall face" {
+    let r = rich_roof(5)
+    let holes = r.opening_frames()
+    assert holes.len() == 10
+    for i in 0..5u64 {
+        assert (holes[i].frame.origin.x - (r.strip + BAY * (i.to_f32() + 0.5))).abs() < 0.001
+        assert holes[i].frame.origin.z < 0.0
+        assert (holes[i].frame.origin.y - (EAVES + 0.15)).abs() < 0.001
+        assert !holes[i].court
+    }
+    assert holes[5].court
+    assert holes[5].frame.z.z < 0.0
+}
+
+test "stacks keep to the law" {
+    for seed in 1..20u32 {
+        let r = Roof { seed, ..rich_roof(5) }
+        for c in r.stacks() {
+            assert c.front <= -1.5
+            assert c.top + 0.08 <= r.rise() + 0.6
+            assert c.back > -r.depth
+        }
+    }
+}
+
+test "slates and pots are copies of a few meshes" {
+    let w = roof(rich_roof(5), .Near)
+    assert w.copies.len() > 800
+    assert w.meshes.len() < 60
+}
+
+test "the same numbers make the same roof" {
+    let (a, b) = (roof(rich_roof(3), .Near), roof(rich_roof(3), .Near))
+    assert a.triangles() == b.triangles()
+    assert a.copies.len() == b.copies.len()
+}
+
+test "a turn takes the axes to those of the frame" {
+    for angle in [0.0f32, 0.8, 1.7, 3.1, 4.4, 5.9] {
+        let q = math.Quat.from_rotation_y(angle).mul(math.Quat.from_rotation_x(angle * 0.7))
+        let f = Frame.turned(math.Vec3.ZERO, q)
+        let back = roof_turn(f)
+        assert back.mul_vec3(math.Vec3.X).distance(f.x) < 0.001
+        assert back.mul_vec3(math.Vec3.Y).distance(f.y) < 0.001
+        assert back.mul_vec3(math.Vec3.Z).distance(f.z) < 0.001
+    }
+}
+
+test "a downpipe and a canopy face out" {
+    assert roof_agreeing(downpipe(downpipe_on_wall(0.2, 0.0, 0.3, 20.0, 0.0), .Near)) > 0.98
+    let c = canopy(Canopy {}, .Near)
+    assert roof_agreeing(c.iron) > 0.98
+    assert roof_agreeing(c.glass) == 1.0
+}

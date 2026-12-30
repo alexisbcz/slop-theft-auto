@@ -1,0 +1,194 @@
+namespace building
+
+// Puts a roof together: which piece goes where.
+
+/// The whole roof on the axes of the front below it. Use `RoofWork.place` to show it.
+pub fn roof(r: Roof, detail: Detail) -> RoofWork {
+    let w = RoofWork.new()
+    let stacks = r.stacks()
+    w.side(r, r.street_side(), detail)
+    if !r.court.is_empty() { w.side(r, r.court_side(), detail) }
+    if r.left == .Party { w.party_wall(r, false, detail) }
+    if r.right == .Party { w.party_wall(r, true, detail) }
+    for c in stacks { w.stack(r, c, detail) }
+    if r.modern && detail == .Near {
+        for c in stacks { if roof_luck(c.seed, 40) < 0.6 { w.aerial(r, c) } }
+    }
+    if r.dome { w.dome(r, detail) }
+    w
+}
+
+fn RoofWork.side(mut w: RoofWork, r: Roof, s: RoofSide, detail: Detail) {
+    let near = detail == .Near
+    let gaps: Vec<RoofGap> = []
+    let facets = s.profile.facets()
+    let upper = facets[facets.len() - 1]
+    for i in 0..s.bays.len() {
+        let x = s.axis(i)
+        if s.bays[i].dormer is .Some(d) {
+            for g in d.gaps(s.profile, x) { gaps.push(g) }
+            w.dormer(r, s, d, i, detail)
+        }
+        if s.bays[i].light {
+            // Half way up the upper slope, between the axes.
+            let low = upper.start + upper.length * 0.42
+            let at = x + 0.35
+            gaps.push(RoofGap { left: at - 0.42, right: at + 0.42, low: low - 0.08, high: low + 1.02, through: false })
+            w.roof_light(upper.frame(s, at, low - upper.start, 0.0), detail)
+        }
+    }
+    let zinc = ZincWork.new(detail)
+    let back = Maker.new(SLATE)
+    for f in facets {
+        if f.lower && s.cover == .Slate {
+            back.roof_backing(s, f, gaps)
+            w.slates(s, f, gaps, detail)
+        } else {
+            zinc.cover(s, f, gaps)
+        }
+    }
+    w.once(back.mesh, roof_grey(0.5), 3)
+    if s.left is .Hip(_) { zinc.hip(s) }
+    if s.profile.crease + 1 < s.profile.points.len() { zinc.roll(s, near) }
+    if !s.court { zinc.ridge(s) }
+    let tones = [ROOF_ZINC, zinc_tone(1.3), zinc_tone(0.72)]
+    let made = move zinc.tones
+    for i in 0..made.len() { w.once(made[i].mesh.clone(), tones[i], s.seed + i.to_u32()) }
+    if s.court { w.hanging_gutter(s, detail) } else { w.cornice_gutter(s, gaps, detail) }
+    if near { w.vents(s, upper) }
+}
+
+fn RoofWork.dormer(mut w: RoofWork, r: Roof, s: RoofSide, d: Dormer, bay: u64, detail: Detail) {
+    let make: u32 = if d.make == .Stone { 0 } else if d.make == .Timber { 1 } else { 2 }
+    let head: u32 = if d.head == .Triangle { 0 } else if d.head == .Curved { 1 } else { 2 }
+    let sizes = "${mm_of(d.width)} ${mm_of(d.height)} ${mm_of(d.sill)} ${mm_of(d.face)}"
+    let name = "dormer $make $head ${d.oval} $sizes"
+    let at = s.opening_frame(bay, d)
+    let tint = if d.oval || d.make == .Zinc { ROOF_ZINC } else if d.make == .Timber { r.paint } else { ROOF_WHITE }
+    let seed = s.seed * 16 + bay.to_u32()
+    w.put("$name front", at, tint, seed) { dormer_meshes(d, s.profile, detail).front }
+    w.put("$name metal", at, ROOF_ZINC, seed) { dormer_meshes(d, s.profile, detail).metal }
+}
+
+priv fn mm_of(x: f32) -> i32 { std.f32.round(x * 1000.0).to_i32() }
+
+/// (setback, height) of a place `y` above the upper edge of a stretch and `out` in front of it.
+priv fn RoofFacet.section(f: RoofFacet, y: f32, out: f32) -> math.Vec2 {
+    let up = f.up()
+    v2(f.b.x + up.x * y - up.y * out, f.b.y + up.y * y + up.x * out)
+}
+
+/// The metal roll where the lower slope ends, and the band that covers the top of the slates.
+fn ZincWork.roll(mut z: ZincWork, s: RoofSide, near: bool) {
+    let at = s.profile.points[s.profile.crease]
+    let f = s.profile.facets()[s.profile.crease - 1]
+    let m = Maker.new(ZINC)
+    let band = [f.section(-BAND - 0.03, 0.0), f.section(-BAND - 0.03, 0.02), f.section(-BAND + 0.04, 0.021), f.section(-0.02, 0.018)]
+    s.run(mut m, band.to_vec(), -1.0, s.width + 1.0, 1.0, 0.004)
+    let shape = if near {
+        [(0.0f32, -118.0f32), (8.0, -120.0), (16.0, -116.0), (10.0, -110.0), (20.0, -98.0), (48.0, -86.0), (68.0, -64.0), (75.0, -32.0), (68.0, -2.0), (48.0, 20.0), (20.0, 30.0), (0.0, 30.0), (-30.0, 34.0), (-90.0, 48.0)].to_vec()
+    } else {
+        [(0.0f32, -118.0f32), (48.0, -86.0), (75.0, -32.0), (48.0, 20.0), (-90.0, 48.0)].to_vec()
+    }
+    m.next_piece()
+    s.run(mut m, [v2(at.x - mm(p.0), at.y + mm(p.1)) for p in shape], -1.0, s.width + 1.0, 2.0, 0.006)
+    z.tones[0].append(m.mesh, Frame {})
+}
+
+/// The capped beam along the top, in lengths of a metre.
+fn ZincWork.ridge(mut z: ZincWork, s: RoofSide) {
+    let top = s.profile.points[s.profile.points.len() - 1]
+    let slope = s.profile.facets()[s.profile.points.len() - 2].up()
+    let fall = slope.y / slope.x
+    let m = Maker.new(ZINC)
+    let section: Vec<math.Vec2> = [v2(-0.16, -0.16 * fall + 0.01), v2(-0.155, -0.155 * fall + 0.018), v2(-0.04, 0.012), v2(-0.034, 0.02), v2(-0.026, 0.09), v2(0.026, 0.09), v2(0.034, 0.02), v2(0.04, 0.012), v2(0.155, -0.155 * fall + 0.018), v2(0.16, -0.16 * fall + 0.01)]
+    if s.from(top.x) > s.to(top.x) { return }
+    s.run(mut m, [v2(top.x + q.x, top.y + q.y) for q in section], -1.0, s.width + 1.0, 1.0, 0.004)
+    z.tones[0].append(m.mesh, Frame {})
+}
+
+/// Half-round air vents in the upper slope, between two battens.
+fn RoofWork.vents(mut w: RoofWork, s: RoofSide, f: RoofFacet) {
+    let count = (s.width / 5.0).to_u64()
+    for i in 0..count {
+        let lane = std.f32.floor((s.width * (i.to_f32() + 0.3) / count.to_f32() - s.width * 0.5) / BATTEN_STEP)
+        let x = s.width * 0.5 + (lane + 0.5) * BATTEN_STEP
+        let y = f.length * (0.66 + 0.1 * roof_sway(s.seed + 13, i.to_u32()))
+        let back = f.setback(y)
+        if x < s.from(back) + 0.5 || x > s.to(back) - 0.5 { continue }
+        w.put("vent", f.frame(s, x, y, 0.006), ROOF_ZINC, i.to_u32()) { roof_vent() }
+    }
+}
+
+/// Opens down the slope; y up the slope, z out of it.
+fn roof_vent() -> stage.Mesh {
+    let m = Maker.new(ZINC)
+    let rows: Vec<Vec<math.Vec3>> = []
+    for j in 0..=6u64 {
+        let t = j.to_f32() / 6.0
+        let r = 0.115 * std.f32.sqrt(std.f32.max(0.0, 1.0 - t * t))
+        rows.push([v3(-q.x * r, t * 0.3, q.y * r) for q in arc(math.Vec2.ZERO, 1.0, 0.0, 3.1415927, 10)])
+    }
+    m.roof_skin(rows)
+    m.quad(v3(-0.17, -0.05, 0.004), v3(0.17, -0.05, 0.004), v3(0.17, 0.34, 0.004), v3(-0.17, 0.34, 0.004))
+    // The mouth: a dark hole behind upright bars.
+    m.open = 0.05
+    m.paint(IRON)
+    m.polygon(arc(math.Vec2.ZERO, 0.11, 0.0, 3.1415927, 10), Frame { origin: v3(0.0, 0.02, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, true)
+    m.open = 1.0
+    m.paint(ZINC)
+    for i in 0..5u64 {
+        let x = (i.to_f32() - 2.0) * 0.036
+        let high = std.f32.sqrt(0.112 * 0.112 - x * x)
+        m.block(v3(x - 0.005, 0.0, 0.0), v3(x + 0.005, 0.005, high), 0.0)
+    }
+    let rim = [v3(q.x, 0.0, q.y) for q in arc(math.Vec2.ZERO, 0.114, 0.0, 3.1415927, 10)]
+    m.tube(rim, 0.005, 5, math.Vec3.Y)
+    m.mesh
+}
+
+/// A hinged iron roof light on a raised kerb. `at` is the middle of its lower edge, y up the slope.
+fn RoofWork.roof_light(mut w: RoofWork, at: Frame, detail: Detail) {
+    w.put("roof light", at, ROOF_ZINC, 5) { roof_light_frame(detail) }
+    w.put_on("roof light glass", .Glass, at, ROOF_WHITE, 6) {
+        let g = Maker.new(GLASS)
+        g.quad(v3(-0.32, 0.03, 0.15), v3(0.32, 0.03, 0.15), v3(0.32, 0.87, 0.19), v3(-0.32, 0.87, 0.19))
+        g.mesh
+    }
+}
+
+priv fn roof_light_frame(detail: Detail) -> stage.Mesh {
+    let near = detail == .Near
+    let m = Maker.new(ZINC)
+    let (w, h) = (0.35f32, 0.9f32)
+    // The kerb, higher at the back so that it lies flatter than the roof.
+    let front = 0.12f32
+    let rear = 0.16f32
+    let a = [v3(-w, 0.0, 0.0), v3(w, 0.0, 0.0), v3(w, h, 0.0), v3(-w, h, 0.0)]
+    let b = [v3(-w, 0.0, front), v3(w, 0.0, front), v3(w, h, rear), v3(-w, h, rear)]
+    for i in 0..4u64 { m.quad(a[i], a[(i + 1) % 4], b[(i + 1) % 4], b[i]) }
+    if near {
+        m.next_piece()
+        // Flashing flat on the roof round the kerb.
+        m.block(v3(-w - 0.11, -0.12, 0.002), v3(w + 0.11, 0.0, 0.012), 0.003)
+        m.block(v3(-w - 0.11, h, 0.002), v3(w + 0.11, h + 0.1, 0.012), 0.003)
+        m.block(v3(-w - 0.11, 0.0, 0.002), v3(-w, h, 0.012), 0.003)
+        m.block(v3(w, 0.0, 0.002), v3(w + 0.11, h, 0.012), 0.003)
+    }
+    m.paint(IRON)
+    let up = v3(0.0, h, rear - front).normalize_or_zero()
+    let lid = Frame { origin: v3(0.0, 0.0, front + 0.004), x: math.Vec3.X, y: up, z: math.Vec3.X.cross(up) }
+    let bevel: f32 = if near { 0.004 } else { 0.0 }
+    m.block_on(lid, v3(-w - 0.02, -0.02, 0.0), v3(w + 0.02, 0.035, 0.04), bevel)
+    m.block_on(lid, v3(-w - 0.02, h - 0.035, 0.0), v3(w + 0.02, h + 0.02, 0.04), bevel)
+    m.block_on(lid, v3(-w - 0.02, 0.035, 0.0), v3(-w + 0.03, h - 0.035, 0.04), bevel)
+    m.block_on(lid, v3(w - 0.03, 0.035, 0.0), v3(w + 0.02, h - 0.035, 0.04), bevel)
+    if near {
+        m.block_on(lid, v3(-0.012, 0.035, 0.01), v3(0.012, h - 0.035, 0.036), 0.002)
+        for x in [-0.22f32, 0.22f32] { m.block_on(lid, v3(x - 0.03, h - 0.01, 0.036), v3(x + 0.03, h + 0.05, 0.05), 0.003) }
+    }
+    // The dark room below.
+    m.open = 0.1
+    m.quad(v3(-w, 0.0, 0.03), v3(w, 0.0, 0.03), v3(w, h, 0.03), v3(-w, h, 0.03))
+    m.mesh
+}

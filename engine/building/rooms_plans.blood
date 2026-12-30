@@ -1,0 +1,121 @@
+namespace building
+
+// Two flats of our own design, drawn with the habits of the period.
+
+const BREAST: f32 = 0.18
+
+/// A whole floor of five bays for a rich household, on the noble storey: three reception rooms in line on the street,
+/// a gallery behind them, bedrooms down a court wing, kitchen and pantry by the service stair. The two stair cages are
+/// left empty: 3.40 x 4.65 for the main stair, 2.75 x 2.60 for the service stair, both with their landing in front.
+pub fn plan_rich() -> Plan {
+    let p = Plan.empty("rich", (-0.35, 14.35, 0.0, -26.3), 3.3)
+    p.room("grand_salon", .GrandSalon, (-0.1, 5.525, -0.5, -5.7), .Chevron)
+    p.room("petit_salon", .PetitSalon, (5.675, 8.325, -0.5, -5.7), .Chevron)
+    p.room("dining", .Dining, (8.475, 14.1, -0.5, -5.7), .Woven)
+    p.room("gallery", .Gallery, (-0.1, 14.1, -6.1, -7.7), .Boards)
+    p.room("corridor", .Corridor, (-0.1, 1.3, -7.85, -25.8), .Boards)
+    p.room("linen", .Linen, (1.4, 4.9, -7.85, -9.35), .Boards)
+    p.room("toilet", .Toilet, (1.4, 2.5, -9.45, -11.5), .SmallTiles)
+    p.room("light_well", .Court, (2.72, 4.9, -9.6, -11.5), .Bare)
+    p.room("bath", .Bath, (1.4, 4.9, -11.75, -14.1), .SmallTiles)
+    p.room("bedroom_1", .Bedroom, (1.4, 4.9, -14.2, -17.65), .Herringbone)
+    p.room("bedroom_2", .Bedroom, (1.4, 4.9, -18.1, -21.9), .Herringbone)
+    p.room("bedroom_3", .Bedroom, (1.4, 4.9, -22.0, -25.8), .Herringbone)
+    p.room("main_stair", .Stair, (5.3, 8.7, -7.95, -12.6), .Bare)
+    p.room("kitchen", .Kitchen, (8.95, 11.95, -7.85, -11.5), .ClayTiles)
+    // The pantry bends round the servants' toilet, whose door must not open on the climbing stair.
+    p.room("pantry", .Pantry, (12.05, 14.1, -9.45, -11.5), .Boards)
+    p.room("pantry_passage", .Corridor, (12.05, 13.1, -7.85, -9.35), .Boards)
+    p.room("service_stair", .Stair, (11.35, 14.1, -11.9, -14.5), .Bare)
+    p.room("service_toilet", .Toilet, (13.2, 14.1, -7.85, -9.35), .SmallTiles)
+    p.room("court", .Court, (5.3, 11.1, -13.0, -25.8), .Bare)
+    p.room("court_front", .Court, (9.1, 11.1, -11.9, -13.0), .Bare)
+    p.room("court_back", .Court, (11.1, 14.1, -14.9, -25.8), .Bare)
+
+    // The window of the main stair lights the half landing, so it stands half a storey higher than its neighbours.
+    let street = (0.0f32, -0.5f32)
+    p.window("F1", true, 1.4, (1.25, 2.8), 0.0, street, "grand_salon")
+    p.window("F2", true, 4.2, (1.25, 2.8), 0.0, street, "grand_salon")
+    p.window("F3", true, 7.0, (1.25, 2.8), 0.0, street, "petit_salon")
+    p.window("F4", true, 9.8, (1.25, 2.8), 0.0, street, "dining")
+    p.window("F5", true, 12.6, (1.25, 2.8), 0.0, street, "dining")
+    p.window("C1", true, 7.0, (1.1, 2.0), 2.7, (-13.0, -12.6), "main_stair")
+    p.window("C2", true, 9.95, (1.1, 2.1), 0.5, (-11.9, -11.5), "kitchen")
+    p.window("C3", false, -13.5, (0.8, 1.6), 1.0, (5.3, 4.9), "bath")
+    p.window("C4", false, -15.75, (1.1, 2.35), 0.35, (5.3, 4.9), "bedroom_1")
+    p.window("C5", false, -20.0, (1.1, 2.35), 0.35, (5.3, 4.9), "bedroom_2")
+    p.window("C6", false, -23.9, (1.1, 2.35), 0.35, (5.3, 4.9), "bedroom_3")
+    p.window("C7", false, -10.5, (0.55, 1.1), 1.4, (2.72, 2.5), "toilet")
+    p.window("C8", false, -13.45, (0.7, 1.5), 0.9, (11.1, 11.35), "service_stair")
+
+    p.door("D1", .DoubleGlazed, false, -3.1, (1.4, 2.5), (5.525, 5.675), "grand_salon", "petit_salon")
+    p.door("D2", .DoubleGlazed, false, -3.1, (1.4, 2.5), (8.325, 8.475), "petit_salon", "dining")
+    p.door("D3", .Double, true, 4.2, (1.4, 2.5), (-5.7, -6.1), "grand_salon", "gallery")
+    p.door("D4", .Double, true, 9.8, (1.4, 2.5), (-5.7, -6.1), "dining", "gallery")
+    p.door("D5", .Entrance, true, 7.0, (1.4, 2.5), (-7.7, -7.95), "gallery", "main_stair")
+    p.door("D6", .Single, true, 0.6, (0.8, 2.3), (-7.7, -7.85), "gallery", "corridor")
+    p.door("D7", .Single, true, 3.15, (0.75, 2.3), (-7.7, -7.85), "gallery", "linen")
+    p.door("D8", .Single, false, -10.4, (0.65, 2.15), (1.3, 1.4), "corridor", "toilet")
+    p.door("D9", .Single, false, -12.75, (0.7, 2.15), (1.3, 1.4), "corridor", "bath")
+    p.door("D10", .Single, false, -14.85, (0.8, 2.3), (1.3, 1.4), "corridor", "bedroom_1")
+    p.door("D11", .Single, false, -21.15, (0.8, 2.3), (1.3, 1.4), "corridor", "bedroom_2")
+    p.door("D12", .Single, false, -22.75, (0.8, 2.3), (1.3, 1.4), "corridor", "bedroom_3")
+    p.door("D13", .Single, true, 12.575, (0.75, 2.3), (-7.7, -7.85), "gallery", "pantry_passage")
+    p.door("D17", .Single, true, 12.575, (0.75, 2.15), (-9.35, -9.45), "pantry_passage", "pantry")
+    p.door("D14", .SingleGlazed, false, -10.6, (0.75, 2.15), (12.05, 11.95), "pantry", "kitchen")
+    p.door("D15", .Service, true, 12.9, (0.8, 2.15), (-11.5, -11.9), "pantry", "service_stair")
+    p.door("D16", .Service, false, -8.6, (0.65, 2.0), (13.1, 13.2), "pantry_passage", "service_toilet")
+
+    p.chimney("grand_salon", math.Vec3.X, -0.1, -3.1, 1.4, BREAST)
+    p.chimney("dining", math.Vec3.X.neg(), 14.1, -3.1, 1.3, BREAST)
+    p.chimney("petit_salon", math.Vec3.Z, 7.0, -5.7, 1.2, 0.0)
+    p.chimney("bedroom_1", math.Vec3.Z, 3.4, -17.65, 1.1, 0.0)
+    p.chimney("bedroom_2", math.Vec3.Z.neg(), 3.4, -18.1, 1.1, 0.0)
+    p.chimney("bedroom_3", math.Vec3.Z, 3.4, -25.8, 1.0, 0.0)
+    p.close()
+    p
+}
+
+/// A small flat of three bays on the fourth storey.
+pub fn plan_small() -> Plan {
+    let p = Plan.empty("small", (-0.35, 8.75, 0.0, -19.3), 2.8)
+    p.room("salon", .GrandSalon, (-0.1, 5.225, -0.5, -5.1), .Chevron)
+    p.room("bedroom", .Bedroom, (5.375, 8.5, -0.5, -5.1), .Herringbone)
+    p.room("corridor", .Gallery, (-0.1, 8.5, -5.5, -6.7), .Boards)
+    p.room("passage", .Corridor, (-0.1, 1.25, -6.8, -11.8), .Boards)
+    p.room("dressing", .Bath, (1.35, 2.85, -6.8, -10.4), .SmallTiles)
+    p.room("main_stair", .Stair, (3.1, 5.4, -6.95, -10.4), .Bare)
+    p.room("dining", .Dining, (5.65, 8.5, -6.8, -10.4), .Chevron)
+    p.room("toilet", .Toilet, (1.35, 2.75, -10.8, -11.8), .SmallTiles)
+    p.room("kitchen", .Kitchen, (-0.1, 2.75, -11.9, -14.7), .ClayTiles)
+    p.room("service_stair", .Stair, (-0.1, 2.75, -14.8, -17.4), .Bare)
+    p.room("court", .Court, (3.1, 8.5, -10.8, -18.8), .Bare)
+    p.room("court_back", .Court, (-0.1, 3.1, -17.75, -18.8), .Bare)
+
+    let street = (0.0f32, -0.5f32)
+    p.window("F1", true, 1.4, (1.25, 2.1), 0.35, street, "salon")
+    p.window("F2", true, 4.2, (1.25, 2.1), 0.35, street, "salon")
+    p.window("F3", true, 7.0, (1.25, 2.1), 0.35, street, "bedroom")
+    p.window("C1", true, 4.25, (1.0, 1.9), 2.45, (-10.8, -10.4), "main_stair")
+    p.window("C2", true, 6.9, (1.1, 2.1), 0.35, (-10.8, -10.4), "dining")
+    p.window("C3", false, -11.3, (0.5, 1.0), 1.4, (3.1, 2.75), "toilet")
+    p.window("C4", false, -13.3, (1.1, 1.8), 0.6, (3.1, 2.75), "kitchen")
+    p.window("C5", false, -15.85, (0.7, 1.4), 0.9, (3.1, 2.75), "service_stair")
+
+    p.door("D1", .Double, false, -2.8, (1.3, 2.25), (5.225, 5.375), "salon", "bedroom")
+    p.door("D2", .Double, true, 4.2, (1.3, 2.25), (-5.1, -5.5), "salon", "corridor")
+    p.door("D3", .Single, true, 7.2, (0.8, 2.2), (-5.1, -5.5), "bedroom", "corridor")
+    p.door("D4", .Entrance, true, 4.25, (0.95, 2.25), (-6.7, -6.95), "corridor", "main_stair")
+    p.door("D5", .DoubleGlazed, true, 6.9, (1.3, 2.25), (-6.7, -6.8), "corridor", "dining")
+    p.door("D6", .Single, true, 0.6, (0.75, 2.15), (-6.7, -6.8), "corridor", "passage")
+    p.door("D7", .SingleGlazed, false, -7.6, (0.7, 2.15), (1.25, 1.35), "passage", "dressing")
+    p.door("D8", .Single, false, -11.3, (0.65, 2.1), (1.25, 1.35), "passage", "toilet")
+    p.door("D9", .SingleGlazed, true, 0.6, (0.75, 2.15), (-11.8, -11.9), "passage", "kitchen")
+    p.door("D10", .Service, true, 2.1, (0.8, 2.1), (-14.7, -14.8), "kitchen", "service_stair")
+
+    p.chimney("salon", math.Vec3.X, -0.1, -2.8, 1.2, BREAST)
+    p.chimney("bedroom", math.Vec3.X.neg(), 8.5, -2.8, 1.0, BREAST)
+    p.chimney("dining", math.Vec3.X.neg(), 8.5, -8.6, 1.0, BREAST)
+    p.close()
+    p
+}

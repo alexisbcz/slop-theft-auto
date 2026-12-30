@@ -1,0 +1,113 @@
+namespace building
+
+fn iron_designs() -> [IronDesign; 9] {
+    [.ScrollsAndLyres, .LongLoops, .InterlacedBars, .PalmetteHearts, .DoubleScrolls, .RadiatingPalmettes, .CrossedScrolls, .LatticeWithLoops, .StrapDiamond]
+}
+
+fn iron_bounds(m: stage.Mesh) -> (math.Vec3, math.Vec3) {
+    let low = v3(1e9, 1e9, 1e9)
+    let high = v3(-1e9, -1e9, -1e9)
+    for v in m.vertices {
+        low = low.min(v.position)
+        high = high.max(v.position)
+    }
+    (low, high)
+}
+
+/// Share of corners whose normal is on the outer side of its triangle. Painted iron is shaded rounder than it is built,
+/// so the two may differ a lot, but never point opposite ways.
+fn iron_facing(m: stage.Mesh) -> f32 {
+    let good: u64 = 0
+    for t in 0..m.triangles() {
+        let (a, b, c) = (m.vertices[m.indices[t * 3].to_u64()], m.vertices[m.indices[t * 3 + 1].to_u64()], m.vertices[m.indices[t * 3 + 2].to_u64()])
+        let flat = b.position.sub(a.position).cross(c.position.sub(a.position))
+        for v in [a, b, c] { if v.normal.dot(flat) >= 0.0 { good += 1 } }
+    }
+    good.to_f32() / m.indices.len().to_f32()
+}
+
+/// Lowest and highest corner of everything that is drawn.
+fn iron_reach(w: Ironwork) -> (math.Vec3, math.Vec3) {
+    let low = v3(1e9, 1e9, 1e9)
+    let high = v3(-1e9, -1e9, -1e9)
+    for c in w.copies {
+        for v in w.meshes[c.mesh].vertices {
+            let p = c.frame.point(v.position)
+            low = low.min(p)
+            high = high.max(p)
+        }
+    }
+    (low, high)
+}
+
+test "castings keep the size of the drawing and have relief on both faces" {
+    for d in iron_designs() {
+        let p = iron_pattern(d)
+        for detail in [IronDetail.Near, .Mid, .Street] {
+            let m = iron_module(p, mm(p.module), detail)
+            let (low, high) = iron_bounds(m)
+            assert (low.y + mm(p.below)).abs() < 0.014
+            assert (high.y - mm(p.height + p.above)).abs() < 0.014
+            assert low.z < -0.005 && high.z > 0.005 && high.z < 0.02
+            assert iron_facing(m) > 0.95
+        }
+    }
+}
+
+test "castings are stretched by 4 percent at most" {
+    for d in iron_designs() {
+        let module = mm(iron_pattern(d).module)
+        for i in 1..200u64 {
+            let length = i.to_f32() * 0.11
+            let fit = iron_fit(length, module)
+            assert fit.count == 0 || (fit.width / module - 1.0).abs() < IRON_STRETCH + 0.001
+            let filled = fit.count.to_f32() * fit.width + fit.rest * if fit.count == 0 { 1.0 } else { 2.0 }
+            assert (filled - length).abs() < 0.001
+        }
+    }
+}
+
+test "the ironwork of a whole front stays within its budget from anywhere" {
+    let front: Vec<StoneFront> = [StoneFront { facade: rich_house(), frame: Frame {} }]
+    assert house_ironwork(front, IronDress {}, .Street).triangles() < 260000
+    let model = stage.Model.new()
+    let s = iron_scene(front, IronDress {}, mut model, Frame {}, IRON_BLACK)
+    let most: u64 = 0
+    for i in 0..22u64 {
+        for y in [1.7f32, 5.8, 8.4, 12.0, 15.3, 18.4] {
+            for z in [0.3f32, 1.5, 4.0, 10.0] { most = std.num.max(most, s.triangles_seen(v3(i.to_f32(), y, z))) }
+        }
+    }
+    assert most < 350000
+    assert s.triangles_seen(v3(10.0, 1.7, 80.0)) < 25000
+}
+
+test "a railing is one metre high and stays on its path" {
+    let path = [v3(0.0, 0.0, 0.0), v3(0.0, -0.02, 0.55), v3(8.0, -0.02, 0.55), v3(8.0, 0.0, 0.0)]
+    for d in [IronDesign.ScrollsAndLyres, .LongLoops, .InterlacedBars, .PalmetteHearts, .DoubleScrolls] {
+        for detail in [IronDetail.Near, .Mid, .Street, .Far] {
+            let (low, high) = iron_reach(balcony_railing(path, IronStyle { design: d }, detail))
+            assert close_to(high.y, 0.98)
+            assert low.x > -0.05 && high.x < 8.05 && high.z < 0.6 && low.z > -0.04
+        }
+    }
+}
+
+test "a gentle bend gets no post and a corner gets one" {
+    let bend: Vec<math.Vec3> = [v3(-2.0, 0.0, 1.0)]
+    for p in arc(math.Vec2.ZERO, 1.0, TURN * 0.25, 0.0, 12) { bend.push(v3(p.x, 0.0, p.y)) }
+    assert iron_runs(bend).len() == 1
+    assert iron_runs([v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 0.0, 1.0)]).len() == 2
+}
+
+test "a window guard stands clear of the shutters and reaches a metre above the floor" {
+    let w = Ironwork.new(.Near)
+    w.window_guard(Frame.at(v3(0.0, 0.35, 0.0)), 1.25, IronStyle { design: .CrossedScrolls, height: 0.65 })
+    let (low, high) = iron_reach(w)
+    assert close_to(high.y, 1.0)
+    assert high.x > 0.625 && low.x < -0.625
+    for c in w.copies {
+        if c.frame.x.x < 0.9 { continue }
+        assert c.frame.origin.z >= 0.0
+    }
+}

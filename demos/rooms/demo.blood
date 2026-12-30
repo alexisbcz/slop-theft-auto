@@ -1,0 +1,158 @@
+namespace rooms
+
+/// Two flats, made once. Each stands at its own place in the world; only one is drawn at a time.
+pub struct Scene {
+    pub model: stage.Model
+    pub plans: Vec<building.Plan>
+    pub flats: Vec<building.Flat>
+    /// Marble slabs where the hearths go, until fireplaces stand there.
+    slabs: Vec<Vec<stage.Placement>>
+    /// Only the first flat has its light worked out, since both stand at the same place.
+    pub lighting: stage.Lighting
+}
+
+const SUN: math.Vec3 = math.Vec3 { x: 0.45, y: 0.62, z: 0.75 }
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let plans: Vec<building.Plan> = [building.plan_rich(), building.plan_small()]
+    let flats: Vec<building.Flat> = []
+    let slabs: Vec<Vec<stage.Placement>> = []
+    for i in 0..plans.len() {
+        flats.push(building.build_flat(mut model, plans[i], .Near, 7 + i.to_u32() * 100_000))
+        let list: Vec<stage.Placement> = []
+        let frames = building.chimney_frames(plans[i])
+        for k in 0..frames.len() {
+            let c = plans[i].chimneys[k]
+            let m = building.Maker.new(building.WHITE_MARBLE)
+            m.block_on(frames[k], building.v3(c.hearth_width * -0.5 + 0.001, -0.025, 0.0), building.v3(c.hearth_width * 0.5 - 0.001, 0.0, c.hearth_depth - 0.001), 0.001)
+            list.push(stage.Placement { part: model.add(m.mesh, .Solid), position: math.Vec3.ZERO, seed: k.to_u32() })
+        }
+        slabs.push(move list)
+    }
+    let lighting = stage.Lighting.new()
+    // Houses across the street, which are not in the model.
+    lighting.skyline = 0.3
+    lighting.suns.push(SUN)
+    plans[0].light_up(math.Vec3.ZERO, mut lighting)
+    // Doors swing, so they are left out: light passes from room to room as if they stood open.
+    for r in flats[0].rooms {
+        for c in r.shell { lighting.copies.push(c) }
+        for c in r.above { lighting.copies.push(c) }
+        for c in r.copies { lighting.copies.push(c) }
+    }
+    for list in flats[0].cases { for c in list { lighting.copies.push(c) } }
+    for c in slabs[0] { lighting.copies.push(c) }
+    Scene { model: move model, plans: move plans, flats: move flats, slabs: move slabs, lighting: move lighting }
+}
+
+/// One stop of the tour: which plan, which rooms are drawn, where the camera stands and looks.
+pub struct View {
+    pub plan: u64
+    pub rooms: Vec<str>
+    pub eye: math.Vec3
+    pub target: math.Vec3
+    pub fov: f32
+    /// How far the doors stand open, in radians.
+    pub doors: f32 = 0.0
+}
+
+/// Ticks spent at each stop.
+pub const STAY: u64 = 60
+
+priv fn at(x: f32, y: f32, z: f32) -> math.Vec3 { building.v3(x, y, z) }
+
+priv fn views() -> Vec<View> {
+    [
+        View { plan: 0, rooms: ["grand_salon"], eye: at(5.1, 1.6, -5.3), target: at(0.9, 1.35, -1.6), fov: 60.0 },
+        View { plan: 0, rooms: ["grand_salon", "petit_salon", "gallery"], eye: at(0.5, 1.6, -0.9), target: at(4.6, 1.3, -4.6), fov: 60.0, doors: 0.5 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(3.9, 1.7, -4.0), target: at(5.4, 3.1, -5.6), fov: 38.0 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(4.95, 2.75, -5.15), target: at(5.45, 3.17, -5.62), fov: 40.0 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(2.9, 1.5, -4.6), target: at(2.8, 3.3, -3.2), fov: 45.0 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(4.6, 0.75, -5.3), target: at(3.4, 0.0, -2.6), fov: 50.0 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(0.75, 1.3, -4.5), target: at(0.85, 0.0, -4.35), fov: 45.0 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(3.3, 1.5, -2.6), target: at(4.2, 1.45, -5.7), fov: 48.0 },
+        View { plan: 0, rooms: ["grand_salon", "gallery"], eye: at(4.0, 1.25, -5.0), target: at(4.18, 1.0, -5.7), fov: 40.0, doors: 0.3 },
+        View { plan: 0, rooms: ["grand_salon", "petit_salon", "dining"], eye: at(1.3, 1.6, -3.1), target: at(14.0, 1.3, -3.1), fov: 48.0, doors: 1.5 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(2.7, 1.5, -2.6), target: at(1.3, 1.3, -0.4), fov: 55.0 },
+        View { plan: 0, rooms: ["grand_salon"], eye: at(3.3, 0.95, -1.6), target: at(2.75, 0.5, -0.5), fov: 45.0 },
+        View { plan: 0, rooms: ["dining", "petit_salon"], eye: at(8.8, 1.6, -5.4), target: at(12.6, 1.0, -1.6), fov: 60.0 },
+        View { plan: 0, rooms: ["dining"], eye: at(11.3, 1.9, -4.0), target: at(11.3, 0.0, -2.9), fov: 50.0 },
+        View { plan: 0, rooms: ["gallery", "corridor", "pantry_passage"], eye: at(0.35, 1.6, -6.75), target: at(8.0, 1.2, -6.8), fov: 55.0, doors: 0.0 },
+        View { plan: 0, rooms: ["bedroom_1"], eye: at(1.7, 1.6, -14.5), target: at(4.4, 1.1, -17.0), fov: 62.0 },
+        View { plan: 0, rooms: ["kitchen", "pantry"], eye: at(9.2, 1.6, -8.1), target: at(11.2, 0.9, -11.3), fov: 62.0, doors: 0.8 },
+        View { plan: 0, rooms: ["bath"], eye: at(1.6, 1.6, -12.0), target: at(4.6, 0.8, -13.9), fov: 62.0 },
+        View { plan: 1, rooms: ["salon", "bedroom"], eye: at(3.0, 1.6, -4.7), target: at(1.2, 1.25, -1.0), fov: 66.0 },
+        View { plan: 1, rooms: [], eye: at(6.4, 21.0, -16.5), target: at(4.2, 0.0, -8.2), fov: 44.0, doors: 1.0 },
+    ]
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    yaw: f32
+    pitch: f32
+    walk: f32
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo { Demo { ticks: 0, scene: Scene.new(), yaw: 0.0, pitch: 0.0, walk: 0.0 } }
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    // Looking round and stepping forward last until the next stop.
+    if d.ticks % STAY == 0 {
+        d.yaw = 0.0
+        d.pitch = 0.0
+        d.walk = 0.0
+    }
+    d.yaw -= input.look_x * 0.03 + input.mouse_x * 0.004
+    d.pitch = std.num.clamp(d.pitch - input.look_y * 0.02 - input.mouse_y * 0.003, -1.2, 1.2)
+    d.walk += input.move_y * 0.03
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = views()
+    let v = all[d.ticks / STAY % all.len()].clone()
+    let look = v.target.sub(v.eye).normalize_or_zero()
+    let turned = math.Quat.from_rotation_y(d.yaw).mul_vec3(look).add(at(0.0, d.pitch, 0.0)).normalize_or_zero()
+    let eye = v.eye.add(at(turned.x, 0.0, turned.z).scale(d.walk))
+    f.camera = stage.Camera { eye, target: eye.add(turned), fov: v.fov, near: 0.03 }
+    f.mood = stage.Mood {
+        sun: SUN,
+        sun_strength: 1.12,
+        sky_strength: 0.45,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 14.0,
+        far_shadow_area: 50.0,
+        exposure: 1.0,
+        adapt: 1.0,
+        ..stage.Mood.studio()
+    }
+    let plan = d.scene.plans[v.plan].clone()
+    let copies = d.shown(plan, v)
+    f.place(d.scene.model, copies)
+    if v.plan == 0 { f.light(d.scene.lighting, []) }
+}
+
+/// The copies seen from one stop. Without named rooms it shows the whole flat from above, without ceilings.
+priv fn Demo.shown(d: Demo, plan: building.Plan, v: View) -> Vec<stage.Placement> {
+    let copies: Vec<stage.Placement> = []
+    let flat = d.scene.flats[v.plan].clone()
+    for i in 0..plan.rooms.len() {
+        let near = v.rooms.is_empty() || v.rooms.contains(plan.rooms[i].name)
+        for c in flat.rooms[i].shell { copies.push(c) }
+        if !v.rooms.is_empty() { for c in flat.rooms[i].above { copies.push(c) } }
+        if near { for c in flat.rooms[i].copies { copies.push(c) } }
+    }
+    for c in d.scene.slabs[v.plan] { copies.push(c) }
+    for l in flat.leaves {
+        let door = plan.doors[l.door].clone()
+        let (a, b) = (plan.rooms[door.rooms.0].name.clone(), plan.rooms[door.rooms.1].name.clone())
+        if !v.rooms.is_empty() && !v.rooms.contains(a) && !v.rooms.contains(b) { continue }
+        l.place(plan, v.doors, mut copies)
+        if l.leaf == 0 { for c in flat.cases[l.door] { copies.push(c) } }
+    }
+    copies
+}
+

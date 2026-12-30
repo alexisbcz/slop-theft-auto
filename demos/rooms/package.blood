@@ -1,0 +1,9 @@
+/// `rooms`: the inside of two flats, room by room, with doors that swing.
+Package {
+    name: "rooms"
+    src: "."
+    entry: "rooms.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

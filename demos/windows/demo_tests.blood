@@ -1,0 +1,6 @@
+namespace windows
+
+test "every copy names a part that exists" {
+    let s = Scene.new()
+    for c in s.copies { assert c.part.index.to_u64() < s.model.parts.len() }
+}

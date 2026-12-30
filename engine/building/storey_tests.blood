@@ -1,0 +1,10 @@
+namespace building
+
+test "floors follow each other and windows fit under the ceiling" {
+    let storeys = rich_storeys()
+    for i in 0..storeys.len() {
+        let s = storeys[i]
+        assert s.sill + s.opening_height <= s.clear() + 0.001
+        if i > 0 { assert (storeys[i - 1].floor + storeys[i - 1].height - s.floor).abs() < 0.001 }
+    }
+}

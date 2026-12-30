@@ -1,0 +1,9 @@
+/// `ironwork`: railings and guards on whole stone fronts, and every pattern by itself.
+Package {
+    name: "ironwork"
+    src: "."
+    entry: "ironwork.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

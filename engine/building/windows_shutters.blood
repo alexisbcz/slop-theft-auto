@@ -1,0 +1,191 @@
+namespace building
+
+// Shutters. Rich street fronts have narrow iron leaves that fold into the reveal; plain houses and courtyards have
+// two louvred wooden leaves that lie on the wall.
+
+/// Leaf 1 hangs on a batten in front of the window frame, leaf 2 folds back on it, and so on.
+@derive(Copy)
+pub struct FoldingShutters {
+    pub width: f32 = 1.25
+    pub height: f32 = 2.3
+    /// Outer face of the window frame behind the wall face.
+    pub set_back: f32 = 0.245
+    /// Leaves on each side. 0 picks the number that fits the depth of the reveal.
+    pub leaves: u64 = 0
+}
+
+const BATTEN: f32 = 0.032
+const FOLDED_LEAF: f32 = 0.015
+/// Distance between two leaves folded on each other.
+const FOLD_STEP: f32 = 0.017
+const PIVOT_IN: f32 = 0.008
+/// The leaves stop above the wooden sill and just under the stone.
+const SHUTTER_FOOT: f32 = 0.012
+const SHUTTER_GAP: f32 = 0.008
+
+/// Leaves on each side: as few as fit between the batten and the wall face when folded.
+pub fn FoldingShutters.per_side(s: FoldingShutters) -> u64 {
+    if s.leaves > 0 { return s.leaves }
+    let room = s.set_back - BATTEN - FOLDED_LEAF * 0.5
+    let half = s.width * 0.5 - PIVOT_IN - 0.001
+    std.f32.max(2.0, std.f32.ceil(half / room - 0.001)).to_u64()
+}
+
+/// Width of one leaf.
+pub fn FoldingShutters.leaf_width(s: FoldingShutters) -> f32 { (s.width * 0.5 - PIVOT_IN - 0.001) / s.per_side().to_f32() }
+
+/// Where each leaf stands, left side first, each side from its hinge on. 0 closes a side, a quarter turn folds it away.
+pub fn FoldingShutters.frames(s: FoldingShutters, left: f32, right: f32) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let (n, wide) = (s.per_side(), s.leaf_width())
+    for side in [1.0f32, -1.0] {
+        let angle = if side > 0.0 { left } else { right }
+        let (sin, cos) = std.f32.sin_cos(angle)
+        let x = PIVOT_IN - s.width * 0.5
+        let z = BATTEN - s.set_back + FOLDED_LEAF * 0.5
+        for i in 0..n {
+            let way: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+            let turn = math.Quat.from_rotation_y(-angle * way * side)
+            let f = Frame.turned(v3(x * side, SHUTTER_FOOT, z), turn)
+            // Turned half round on the right. Both faces are alike, so the same leaf serves both sides.
+            out.push(if side > 0.0 { f } else { Frame { origin: f.origin, x: f.x.neg(), y: f.y, z: f.z.neg() } })
+            x += wide * cos + FOLD_STEP * sin
+            z += wide * sin * way
+        }
+    }
+    out
+}
+
+/// The battens that carry the leaves: fixed to the window frame, in the same paint.
+pub fn FoldingShutters.battens(s: FoldingShutters, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let z = -s.set_back
+    let (w, h) = (s.width * 0.5, s.height)
+    let bevel: f32 = if detail == .Near { 0.002 } else { 0.0 }
+    if detail == .Far { return std.mem.replace(mut m.mesh, stage.Mesh.new()) }
+    for x in [-w, w - 0.02] { m.block(v3(x, WOOD_SILL - 0.01, z), v3(x + 0.02, h, z + BATTEN - 0.002), bevel) }
+    m.block(v3(-w, h - 0.02, z), v3(w, h, z + BATTEN - 0.002), bevel)
+    std.mem.replace(mut m.mesh, stage.Mesh.new())
+}
+
+/// One folding leaf of sheet iron: a flat rim, a rail at mid height and pressed slats, the same on both faces.
+/// Origin at the foot of its hinge; the leaf goes along +X, half its thickness on each side of Z = 0.
+pub fn folding_leaf(s: FoldingShutters, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let (w, h, t) = (s.leaf_width() - 0.0015, s.height - SHUTTER_FOOT - SHUTTER_GAP, FOLDED_LEAF)
+    let centred = v3(0.0, 0.0, -t * 0.5)
+    if detail == .Far {
+        m.block(math.Vec3.ZERO, v3(w, h, t), 0.0)
+        return shifted(m.mesh, centred, false)
+    }
+    let rim: f32 = 0.026
+    let bevel: f32 = 0.0015
+    m.block(math.Vec3.ZERO, v3(rim, h, t), bevel)
+    m.block(v3(w - rim, 0.0, 0.0), v3(w, h, t), bevel)
+    let middle = h * 0.46
+    let fields: [(f32, f32); 2] = [(0.06, middle - 0.03), (middle + 0.03, h - 0.06)]
+    m.block(v3(rim, 0.0, 0.001), v3(w - rim, 0.06, t - 0.001), 0.0)
+    m.block(v3(rim, middle - 0.03, 0.001), v3(w - rim, middle + 0.03, t - 0.001), 0.0)
+    m.block(v3(rim, h - 0.06, 0.001), v3(w - rim, h, t - 0.001), 0.0)
+    for f in fields { m.pressed_slats(rim, w - rim, f.0, f.1, t) }
+    // Knuckles on the hinge line.
+    for k in 0..3u64 {
+        let y = std.f32.lerp(0.16, h - 0.24, k.to_f32() * 0.5)
+        m.tube([v3(0.0, y, t * 0.5), v3(0.0, y + 0.075, t * 0.5)], 0.0062, 6, math.Vec3.Z)
+    }
+    shifted(m.mesh, centred, false)
+}
+
+/// A sheet pressed into slats: each one slopes out and turns back under itself.
+fn Maker.pressed_slats(mut m: Maker, x0: f32, x1: f32, y0: f32, y1: f32, t: f32) {
+    let n = std.f32.round((y1 - y0) / 0.040).to_u64()
+    let pitch = (y1 - y0) / n.to_f32()
+    let (deep, high) = (0.0045f32, t - 0.0015)
+    for i in 0..n {
+        let y = y0 + pitch * i.to_f32()
+        // From the top down: out along the slat, then back under it.
+        for (ya, za, yb, zb) in [(y + pitch * 0.26, high, y + pitch, deep), (y, deep, y + pitch * 0.26, high)] {
+            m.quad(v3(x0, ya, za), v3(x1, ya, za), v3(x1, yb, zb), v3(x0, yb, zb))
+        }
+        let (back_deep, back_high) = (t - deep, t - high)
+        for (ya, za, yb, zb) in [(y + pitch * 0.26, back_high, y + pitch, back_deep), (y, back_deep, y + pitch * 0.26, back_high)] {
+            m.quad(v3(x1, ya, za), v3(x0, ya, za), v3(x0, yb, zb), v3(x1, yb, zb))
+        }
+    }
+}
+
+/// How far a side is folded for a mood of the household: mostly open, sometimes half or fully shut.
+pub fn shutter_angles(seed: u32, night: bool) -> (f32, f32) {
+    let open: f32 = 1.5707964
+    let luck = window_chance(seed, 71)
+    let shut: f32 = if night { 0.30 } else { 0.10 }
+    let half: f32 = if night { 0.10 } else { 0.10 }
+    if luck < shut { return (0.0, 0.0) }
+    if luck < shut + half {
+        let a = 0.35 + window_chance(seed, 72) * 0.9
+        return if window_chance(seed, 73) < 0.5 { (a, open) } else { (open, a + window_chance(seed, 74) * 0.2) }
+    }
+    (open, open)
+}
+
+/// Battens and one leaf. Every leaf of the window is a copy of that one: see [[JoineryStock.folded]].
+pub fn shutter_joinery(s: FoldingShutters, detail: Detail) -> Joinery {
+    let leaf = WindowPiece { mesh: folding_leaf(s, detail), layer: .Solid, coat: .Painted }
+    Joinery {
+        fixed: [WindowPiece { mesh: s.battens(detail), layer: .Solid, coat: .Painted }],
+        leaves: [WindowLeaf { pieces: [leaf], hinge: Frame {}, turn: 0.0 }],
+    }
+}
+
+/// Copies of folding shutters for one opening. `angles` are those of the left and right side, in radians.
+pub fn JoineryStock.folded(stock: JoineryStock, s: FoldingShutters, at: Frame, angles: (f32, f32), paint: stage.Color, seed: u32) -> Vec<stage.Placement> {
+    let out: Vec<stage.Placement> = []
+    for p in stock.fixed { out.push(stock_copy(p, at, paint, seed)) }
+    for f in s.frames(angles.0, angles.1) {
+        for p in stock.leaves[0].pieces { out.push(stock_copy(p, window_on(at, f), paint, seed + out.len().to_u32())) }
+    }
+    out
+}
+
+/// A pair of louvred leaves outside the wall, on pins in the stone. Never lower than 3 m over a street.
+/// An angle of 0 shuts them; 3.05 lays them on the wall.
+pub fn louvred_shutters(width: f32, height: f32, detail: Detail) -> Joinery {
+    let m = Maker.new(PAINT)
+    let iron = Maker.new(IRON)
+    let (w, h, t) = (width * 0.5 - 0.004, height - 0.015, 0.034f32)
+    let stile: f32 = 0.085
+    // Shut, the leaf stands in the reveal with its face a little behind the wall; its hinge is on the wall face.
+    if detail == .Far {
+        m.block(v3(0.0, 0.0, -t), v3(w, h, 0.0), 0.0)
+    } else {
+        for x in [0.0f32, w - stile] { m.block(v3(x, 0.0, -t), v3(x + stile, h, 0.0), 0.003) }
+        let rails: Vec<f32> = if h > 1.5 { [0.0, h * 0.42, h - 0.09] } else { [0.0, h - 0.09] }
+        for y in rails { m.block(v3(stile, y, -t + 0.001), v3(w - stile, y + 0.09, -0.001), 0.002) }
+        for k in 0..rails.len() - 1 {
+            let (y0, y1) = (rails[k] + 0.09, rails[k + 1])
+            let n = std.f32.floor((y1 - y0) / 0.048).to_u64()
+            let pitch = (y1 - y0) / n.to_f32()
+            for i in 0..=n {
+                // Each slat slopes down and out, its low edge level with the top of the next one.
+                let y = y0 + pitch * (i.to_f32() + 0.72)
+                let slat = [v2(-0.032, 0.0), v2(-0.032, -0.0141), v2(-0.002, -0.0441), v2(-0.002, -0.030)]
+                if y - 0.044 < y0 - 0.03 || y > y1 + 0.03 { continue }
+                m.sweep(Sweep { section: slat.to_vec(), path: [v3(stile - 0.004, y, 0.0), v3(w - stile + 0.004, y, 0.0)], caps: false })
+            }
+        }
+        for y in [0.14f32, h - 0.2] {
+            // Strap hinges in iron, painted over with the wood.
+            m.block(v3(-0.004, y, 0.0), v3(0.26, y + 0.032, 0.0035), 0.001)
+            m.tube([v3(0.0, y - 0.01, 0.004), v3(0.0, y + 0.045, 0.004)], 0.009, 8, math.Vec3.Z)
+        }
+        iron.block(v3(w * 0.45, h * 0.42 + 0.03, -t - 0.004), v3(w - 0.02, h * 0.42 + 0.055, -t), 0.001)
+    }
+    let left = WindowLeaf {
+        pieces: [piece_of(move m, .Solid, .Painted), piece_of(move iron, .Solid, .Own(NO_TINT))],
+        // Opening towards the street turns the other way than a window does.
+        hinge: Frame.at(v3(-width * 0.5 + 0.002, 0.008, 0.002)),
+        turn: -1.0,
+    }
+    let right = left.mirrored()
+    Joinery { fixed: [], leaves: [left, right] }
+}

@@ -1,0 +1,196 @@
+namespace building
+
+// Curtains, rugs and runners.
+
+@derive(Copy)
+pub struct Curtain {
+    /// Width of the gathered cloth at the top.
+    pub width: f32 = 0.5
+    /// From the rings to the floor.
+    pub height: f32 = 2.9
+    pub folds: u64 = 6
+    /// How deep a fold is, front to back.
+    pub depth: f32 = 0.05
+    /// Held back by a cord at 1.1 m, towards x = 0.
+    pub tied: bool = false
+    pub seed: u32 = 1
+}
+
+/// One heavy curtain. Origin at its outer top corner; the cloth hangs down and reaches towards +X, folds towards +Z.
+/// It is a shell with two sides, so that light stops at it.
+pub fn curtain(c: Curtain, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(CLOTH)
+    let near = detail == .Near
+    let per_fold: u64 = if near { 10 } else { 4 }
+    let columns = c.folds * per_fold + 1
+    let rows: u64 = if near { 22 } else { 6 }
+    let front: Vec<math.Vec3> = []
+    let back: Vec<math.Vec3> = []
+    for r in 0..rows {
+        // Rows stand closer together towards the floor, where the hem breaks.
+        let t = std.f32.pow(r.to_f32() / (rows - 1).to_f32(), 1.6)
+        for i in 0..columns {
+            let a = curtain_point(c, i.to_f32() / (columns - 1).to_f32(), t)
+            let l = curtain_point(c, std.f32.max(0.0, (i.to_f32() - 0.5) / (columns - 1).to_f32()), t)
+            let h = curtain_point(c, std.f32.min(1.0, (i.to_f32() + 0.5) / (columns - 1).to_f32()), t)
+            let n = h.sub(l).cross(math.Vec3.Y).normalize_or_zero()
+            front.push(a.add(n.scale(0.0014)))
+            back.push(a.sub(n.scale(0.0014)))
+        }
+    }
+    put_sheet(mut m, front, columns, rows)
+    // The other side runs the opposite way, so it faces back. Its squares are cut along the same diagonals, or the two
+    // sides would poke through each other.
+    let turned: Vec<math.Vec3> = []
+    for r in 0..rows { for i in 0..columns { turned.push(back[r * columns + columns - 1 - i]) } }
+    put_sheet(mut m, turned, columns, rows, true)
+    if c.tied && near {
+        // The cord, and the hook it hangs on.
+        m.paint(CLOTH)
+        let y = 1.1 - c.height
+        let path = [v3(0.055 + 0.085 * std.f32.cos(k.to_f32() / 14.0 * TURN), y + 0.02 * std.f32.cos(k.to_f32() / 14.0 * TURN), 0.0 + 0.062 * std.f32.sin(k.to_f32() / 14.0 * TURN)) for k in 0..14u64]
+        m.sweep(Sweep { section: circle(math.Vec2.ZERO, 0.008, 7), path, path_closed: true })
+        m.lathe(Frame.at(v3(0.13, y - 0.22, 0.045)), line_mm([0.0, 0.0, 26.0, 0.0, 22.0, 60.0, 17.0, 120.0, 13.0, 128.0, 19.0, 142.0, 19.0, 154.0, 11.0, 168.0, 5.0, 172.0, 5.0, 210.0]), 14)
+    }
+    m.mesh
+}
+
+/// The cloth at `s` across and `t` from the floor to the top.
+priv fn curtain_point(c: Curtain, s: f32, t: f32) -> math.Vec3 {
+    let y = c.height * (t - 1.0)
+    let above = c.height * t
+    let folds = c.folds.to_f32()
+    // No two folds are alike: their widths wander, and so does their depth.
+    let wander = 0.10 * std.f32.sin(s * 9.0 + c.seed.to_f32()) + 0.06 * std.f32.sin(s * 23.0 + c.seed.to_f32() * 2.3 + (1.0 - t) * 0.7)
+    let phase = (s * folds + wander * 1.6) * TURN
+    let fold = std.f32.min(s * folds, folds - 0.001).to_u32()
+    let next = std.num.min(fold + 1, c.folds.to_u32() - 1)
+    let deep = std.f32.lerp(0.65 + 0.6 * room_luck(c.seed, fold), 0.65 + 0.6 * room_luck(c.seed, next), std.f32.fract(s * folds))
+    // Tight under the rings, full below.
+    let full = 0.45 + 0.55 * std.f32.smoothstep(0.0, 0.5, 1.0 - t)
+    let amplitude = c.depth * deep * full
+    let width = c.width * (0.94 + 0.10 * (1.0 - t))
+    let start: f32 = 0.0
+    let out: f32 = 0.0
+    if c.tied {
+        // Drawn in at the cord; the cloth above swings over in a curve and falls straight below it.
+        let near_cord = if above > 1.1 { 1.0 - std.f32.smoothstep(0.0, c.height - 1.1, above - 1.1) } else { 1.0 - 0.45 * std.f32.smoothstep(0.0, 0.9, 1.1 - above) }
+        width = std.f32.lerp(width * 1.6, 0.13, near_cord)
+        amplitude = std.f32.lerp(amplitude, 0.032 * deep, near_cord)
+        start = -0.01 * near_cord
+    }
+    // Gathered cloth folds no deeper than its folds are apart, or they would cut into each other.
+    amplitude = std.f32.min(amplitude, width / folds * 0.8)
+    // The hem breaks on the floor and creeps forward.
+    let hem = 1.0 - std.f32.smoothstep(0.0, 0.10, above)
+    out += hem * hem * (0.03 + 0.008 * std.f32.sin(phase * 0.5 + 1.0))
+    amplitude *= 1.0 + hem * 0.12
+    // Cloth turns in a round bow at each crest and runs nearly straight back between them.
+    let lean = -0.8 * std.f32.min(width / folds / (2.0 * TURN), amplitude * 0.3) * std.f32.sin(phase * 2.0)
+    v3(start + s * width + lean, y + 0.004 * hem * std.f32.sin(phase), out + amplitude * std.f32.sin(phase))
+}
+
+/// Pole on two brackets with knobs and rings. Origin in the middle of the pole; the wall is at z = -0.11.
+pub fn curtain_pole(length: f32, rings: u64) -> stage.Mesh {
+    let m = Maker.new(BRASS)
+    let half = length * 0.5
+    m.tube([v3(-half, 0.0, 0.0), v3(half, 0.0, 0.0)], 0.016, 14, math.Vec3.Y)
+    for side in [-1.0f32, 1.0] {
+        let f = Frame { origin: v3(half * side, 0.0, 0.0), x: math.Vec3.Y.scale(-side), y: math.Vec3.X.scale(side), z: math.Vec3.Z }
+        m.lathe(f, line_mm([16.0, -2.0, 21.0, 0.0, 21.0, 6.0, 14.0, 10.0, 14.0, 16.0, 26.0, 24.0, 33.0, 38.0, 33.0, 50.0, 26.0, 64.0, 14.0, 74.0, 6.0, 80.0, 0.0, 81.0]), 18)
+        let x = (half - 0.07) * side
+        m.block(v3(x - 0.014, -0.05, -0.111), v3(x + 0.014, 0.05, -0.104), 0.002)
+        m.tube([v3(x, -0.01, -0.106), v3(x, -0.022, -0.05), v3(x, -0.024, 0.0)], 0.008, 8, math.Vec3.X)
+        for i in 0..rings {
+            // Half of the rings on each side, over the drawn curtains.
+            let at = (half - 0.10 - i.to_f32() * 0.42 / rings.to_f32()) * side
+            let ring = [v3(at, q.y - 0.009, q.x) for q in circle(math.Vec2.ZERO, 0.025, 14)]
+            m.sweep(Sweep { section: circle(math.Vec2.ZERO, 0.003, 6), path: ring, path_closed: true, up: math.Vec3.X })
+        }
+    }
+    m.mesh
+}
+
+/// One colour of a rug: the mesh and the colour it wants.
+pub struct RugPart {
+    pub mesh: stage.Mesh
+    pub color: stage.Color
+}
+
+/// A knotted rug, `width` along X and `length` along Z, lying on y = 0 around the origin. Only bands and a medallion:
+/// the pattern itself belongs in a shader. `runner` leaves out the medallion.
+pub fn rug(width: f32, length: f32, runner: bool, detail: Detail) -> Vec<RugPart> {
+    let red = stage.Color.hex(0x8f3d38)
+    let blue = stage.Color.hex(0x3d4763)
+    let cream = stage.Color.hex(0xc4ae86)
+    let s = std.f32.min(width, length) / 2.5
+    let wide = if runner { 0.16 } else { 0.30 * s }
+    // Rings from the outside in: how wide, which colour.
+    let rings = [(0.045 * std.f32.max(s, 0.6), 1u64), (0.022, 2), (wide, 0), (0.022, 2), (0.035, 1), (0.014, 2)]
+    let makers = [Maker.new(CLOTH), Maker.new(CLOTH), Maker.new(CLOTH)]
+    let f = Frame { origin: v3(0.0, 0.009, 0.0), x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }
+    let (w, l) = (width * 0.5, length * 0.5)
+    let gone: f32 = 0.0
+    for (size, color) in rings {
+        let outer = rectangle(v2(gone - w, gone - l), v2(w - gone, l - gone))
+        let hole = rectangle(v2(gone + size - w, gone + size - l), v2(w - gone - size, l - gone - size))
+        makers[color].polygon_with_holes(outer, [move hole], f, true)
+        gone += size
+    }
+    let (iw, il) = (w - gone, l - gone)
+    let field = rectangle(v2(-iw, -il), v2(iw, il))
+    if runner {
+        makers[0].polygon(field, f, true)
+    } else {
+        // A pointed medallion on the field, with a smaller one inside it.
+        let outer = medallion(iw * 0.62, il * 0.60, 0.10)
+        let inner = medallion(iw * 0.36, il * 0.36, 0.07)
+        makers[0].polygon_with_holes(field, [outer.clone()], f, true)
+        makers[1].polygon_with_holes(outer, [inner.clone()], f, true)
+        let heart = medallion(iw * 0.33, il * 0.335, 0.07)
+        makers[2].polygon_with_holes(inner, [heart.clone()], f, true)
+        makers[0].polygon(heart, f, true)
+    }
+    // The thickness of the pile.
+    makers[1].wall(rectangle(v2(-w, -l), v2(w, l)), f, -0.009, 0.0)
+    if detail == .Near {
+        // Knotted fringe on the short ends.
+        let count = std.f32.floor(width / 0.013).to_u32()
+        for i in 0..count {
+            for end in [-1.0f32, 1.0] {
+                let n = i * 2 + if end > 0.0 { 1 } else { 0 }
+                let x = -w + (i.to_f32() + 0.5) * width / count.to_f32()
+                let turn = math.Quat.from_rotation_y((room_luck(5, n) - 0.5) * 0.16 + if end > 0.0 { 0.0 } else { std.f32.PI })
+                let long = 0.05 + 0.025 * room_luck(6, n)
+                let g = Frame.turned(v3(x, 0.0, l * end), turn)
+                makers[2].strip_down(g, long)
+            }
+        }
+    }
+    [
+        RugPart { mesh: makers[0].mesh.clone(), color: red },
+        RugPart { mesh: makers[1].mesh.clone(), color: blue },
+        RugPart { mesh: makers[2].mesh.clone(), color: cream },
+    ]
+}
+
+/// One tuft of fringe along +Z: a low ridge that lies on the floor.
+priv fn Maker.strip_down(mut m: Maker, f: Frame, long: f32) {
+    let (a, b) = (f.point(v3(-0.0055, 0.001, long)), f.point(v3(0.0055, 0.001, long)))
+    let (c, d) = (f.point(v3(0.0062, 0.002, 0.0)), f.point(v3(-0.0062, 0.002, 0.0)))
+    let (top, end) = (f.point(v3(0.0, 0.0045, 0.0)), f.point(v3(0.0, 0.0025, long)))
+    m.quad(a, end, top, d)
+    m.quad(end, b, c, top)
+    m.flat(a, b, end)
+}
+
+priv fn medallion(a: f32, b: f32, wave: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..48u64 {
+        let t = i.to_f32() / 48.0 * TURN
+        let (s, c) = std.f32.sin_cos(t)
+        let r = 1.0 + wave * std.f32.cos(t * 12.0)
+        out.push(v2(c * a * r * (0.75 + 0.25 * c.abs()), s * b * r * (0.75 + 0.25 * s.abs())))
+    }
+    out
+}

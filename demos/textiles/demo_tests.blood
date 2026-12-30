@@ -1,0 +1,14 @@
+namespace textiles
+
+test "every copy names a part that exists" {
+    let s = Scene.new()
+    for c in s.copies { assert c.part.index.to_u64() < s.model.parts.len() }
+}
+
+test "the tour lights the lamps after the last view" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    for _ in 0..STAY * views().len() { d.tick(stage.Input {}) }
+    let f = stage.Frame.new(1.6)
+    d.draw(mut f)
+    assert f.lamps.len() == 4
+}

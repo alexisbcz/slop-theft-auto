@@ -1,0 +1,58 @@
+namespace house
+
+test "the walk is smooth and stays on its feet" {
+    let h = building.carriage_house(5)
+    let all = steps(h)
+    for i in 1..all.len() { assert all[i].time > all[i - 1].time }
+    let last = at_time(all, 0.0).eye
+    for tick in 1..3600u64 {
+        let eye = at_time(all, tick.to_f32() / 60.0).eye
+        // Never faster than a brisk walk.
+        assert eye.distance(last) < 2.5 / 60.0
+        last = eye
+    }
+}
+
+/// Triangles the camera draws at a moment, leaving out copies beside and behind the view as the hosts do.
+fn drawn(s: Scene, step: Step, copies: [stage.Placement]) -> u64 {
+    let ahead = step.look.sub(step.eye).normalize_or_zero()
+    let sum: u64 = 0
+    for c in copies {
+        let part = s.model.parts[c.part.index.to_u64()]
+        let at = c.position.add(c.rotation.mul_vec3(part.center))
+        if in_view(step.eye, ahead, at, part.radius) { sum += (part.index_count / 3).to_u64() }
+    }
+    sum
+}
+
+test "no view draws more than 1.5 million triangles" {
+    let s = Scene.new()
+    let all = steps(s.house)
+    let many: Vec<str> = []
+    for i in 0..30u64 {
+        let step = at_time(all, i.to_f32() * 2.0)
+        let sum = drawn(s, step, s.seen(step.eye, i % 2 == 1))
+        if sum > 1500000 {
+            let rooms: u64 = 0
+            for t in s.work.storeys { for r in t.rooms { rooms += drawn(s, step, r) } }
+            let fits: u64 = 0
+            for t in s.work.storeys { for r in t.fittings { fits += drawn(s, step, r) } }
+            let stair: u64 = 0
+            for t in s.work.flights { stair += drawn(s, step, t) }
+            many.push("${i * 2} s: ${sum / 1000}k; front ${drawn(s, step, s.work.front) / 1000} iron ${drawn(s, step, s.work.iron.seen(step.eye)) / 1000} around ${drawn(s, step, s.around.copies) / 1000} rooms ${rooms / 1000} fittings ${fits / 1000} stair ${stair / 1000} yard ${drawn(s, step, s.work.yard) / 1000}")
+        }
+    }
+    assert std.text.join(many, " | ") == ""
+}
+
+test "the eye keeps 0.4 metres from every wall" {
+    let h = building.carriage_house(5)
+    let all = steps(h)
+    let near: Vec<str> = []
+    for tick in 0..720u64 {
+        let time = tick.to_f32() / 12.0
+        let eye = at_time(all, time).eye
+        if h.clearance(eye) < 0.4 { near.push("${time} s at ${eye.x} ${eye.z}") }
+    }
+    assert std.text.join(near, " | ") == ""
+}

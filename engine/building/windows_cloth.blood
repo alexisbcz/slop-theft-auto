@@ -1,0 +1,287 @@
+namespace building
+
+// Curtains and blinds, seen from the street through the glass and from the room. They hang inside the reveal, so a
+// window leaf that stands open needs them drawn aside.
+
+@derive(Copy, Eq)
+pub enum WindowDress {
+    None
+    /// Net over the whole window, in even folds.
+    Net
+    /// Net tied back on both sides.
+    NetTied
+    /// Heavy curtains drawn aside, with or without net behind them.
+    Heavy
+    HeavyNet
+    /// Heavy curtains closed, as at night.
+    Closed
+    /// A short lace curtain on the leaves themselves.
+    Half
+    /// Linen on a roller, partly down.
+    Roller
+    /// Thin wooden slats on tapes.
+    Slats
+}
+
+/// What one flat has at its windows. Give all windows of a flat the same seed.
+pub fn flat_dress(seed: u32) -> WindowDress {
+    let luck = window_chance(seed, 40)
+    if luck < 0.26 { .Net } else if luck < 0.44 { .NetTied } else if luck < 0.56 { .Heavy } else if luck < 0.72 { .HeavyNet } else if luck < 0.79 { .Half } else if luck < 0.86 { .Roller } else if luck < 0.90 { .Slats } else { .None }
+}
+
+fn net_colour(seed: u32) -> stage.Color {
+    let t = window_chance(seed, 41)
+    let warm = window_chance(seed, 42)
+    stage.Color { r: 0.98 + t * 0.26, g: 0.98 + t * 0.26, b: 1.04 + t * 0.27 - warm * 0.16 }
+}
+
+/// Crimson, moss, old gold, slate blue, rust, cream.
+fn heavy_colour(seed: u32) -> stage.Color {
+    match (window_chance(seed, 43) * 6.0).to_u64() {
+        0 => stage.Color { r: 0.34, g: 0.035, b: 0.04 }
+        1 => stage.Color { r: 0.10, g: 0.15, b: 0.07 }
+        2 => stage.Color { r: 0.50, g: 0.32, b: 0.10 }
+        3 => stage.Color { r: 0.10, g: 0.14, b: 0.22 }
+        4 => stage.Color { r: 0.36, g: 0.13, b: 0.05 }
+        _ => stage.Color { r: 0.70, g: 0.62, b: 0.46 }
+    }
+}
+
+/// A hanging cloth: where its two edges are at each level, how deep its folds are there, and how many it has.
+struct Cloth {
+    /// From the top down: height, left edge, right edge, depth of folds.
+    rows: Vec<(f32, f32, f32, f32)>
+    z: f32
+    folds: u64
+    seed: u32
+    /// Folds stay regular near a rod and wander further down.
+    loose: f32
+    /// Light from the room shows through to the street.
+    lit: bool
+}
+
+const FOLD_STEPS: u64 = 5
+
+fn Maker.cloth(mut m: Maker, c: Cloth) {
+    let across = c.folds * FOLD_STEPS
+    let points: Vec<math.Vec3> = []
+    let top = c.rows[0].0
+    let foot = c.rows[c.rows.len() - 1].0
+    for r in c.rows {
+        let down = (top - r.0) / std.f32.max(top - foot, 0.01)
+        for i in 0..=across {
+            let u = i.to_f32() / across.to_f32()
+            let fold = i.to_f32() / FOLD_STEPS.to_f32()
+            // Every fold has its own width, depth and lean.
+            let k = (i / FOLD_STEPS).to_u32()
+            let t = fold - k.to_f32()
+            let wander = std.f32.lerp(window_shift(c.seed, 100 + k, 1.0), window_shift(c.seed, 101 + k, 1.0), t) * c.loose * down
+            let deep = std.f32.lerp(window_chance(c.seed, 200 + k), window_chance(c.seed, 201 + k), t) * 0.6 + 0.55
+            let swing = std.f32.sin((fold + wander * 0.4) * TURN)
+            // The front of a fold is rounder than its hollow.
+            let wave = swing * 0.75 + std.f32.sin((fold + wander * 0.4) * TURN * 2.0 + 0.8) * 0.18
+            let bow = std.f32.sin((fold * 0.23 + c.seed.to_f32()) * TURN) * 0.35
+            let x = std.f32.lerp(r.1, r.2, u) + std.f32.cos(fold * TURN) * r.3 * 0.25 + wander * r.3 * 0.7
+            points.push(v3(x, r.0, c.z + (wave * deep + bow * down) * r.3))
+        }
+    }
+    m.woven(points, across + 1, c.lit)
+}
+
+/// Both faces of a grid of points, listed row by row from the top down and left to right as seen from the street.
+fn Maker.woven(mut m: Maker, points: [math.Vec3], wide: u64, lit: bool) {
+    let rows = points.len() / wide
+    let first = m.mesh.vertices.len().to_u32()
+    for side in [1.0f32, -1.0] {
+        for r in 0..rows {
+            let u: f32 = 0.0
+            for i in 0..wide {
+                let k = r * wide + i
+                if i > 0 { u += points[k].distance(points[k - 1]) }
+                let right = points[r * wide + std.num.min(i + 1, wide - 1)].sub(points[r * wide + if i > 0 { i - 1 } else { 0 }])
+                let up = points[(if r > 0 { r - 1 } else { 0 }) * wide + i].sub(points[std.num.min(r + 1, rows - 1) * wide + i])
+                let n = right.cross(up).normalize_or_zero()
+                let facing = if lit { -side } else { side }
+                let p = points[k].add(n.scale(side * 0.0008))
+                let _ = m.vertex(p, n.scale(facing), v2(u, -points[k].y))
+            }
+        }
+    }
+    let half = (rows * wide).to_u32()
+    for r in 0..rows - 1 {
+        for i in 0..wide - 1 {
+            let a = first + (r * wide + i).to_u32()
+            let below = a + wide.to_u32()
+            m.triangle(below, below + 1, a + 1)
+            m.triangle(below, a + 1, a)
+            m.triangle(half + below + 1, half + below, half + a)
+            m.triangle(half + below + 1, half + a, half + a + 1)
+        }
+    }
+}
+
+/// What hangs behind a window, as fixed pieces on the frame of the opening. `lit` lets the light of the room show
+/// through net and linen: use it at night when a lamp burns.
+pub fn window_dress(w: Window, dress: WindowDress, lit: bool, seed: u32, detail: Detail) -> Joinery {
+    let out: Vec<WindowPiece> = []
+    let back = -w.set_back
+    let (net_z, heavy_z) = (back - 0.125, back - 0.20)
+    let half = w.width * 0.5 - 0.012
+    let top = w.height - 0.02
+    let foot: f32 = 0.09
+    if detail == .Far {
+        far_dress(mut out, w, dress, lit, seed)
+        return Joinery { fixed: out, leaves: [] }
+    }
+    let metal = Maker.new(BRASS)
+    if dress == .Net || dress == .HeavyNet {
+        let m = Maker.new(CLOTH)
+        let folds = std.f32.round(half / (0.050 + window_chance(seed, 1) * 0.02)).to_u64()
+        let gap: f32 = 0.003 + window_chance(seed, 2) * 0.02
+        for s in [-1.0f32, 1.0] {
+            let (a, b) = if s < 0.0 { (-half, -gap) } else { (gap, half) }
+            m.next_piece()
+            m.cloth(Cloth {
+                rows: [(top, a, b, 0.010), (top - 0.05, a, b, 0.014), (top * 0.6, a, b, 0.017), (foot + 0.3, a, b, 0.019), (foot, a, b, 0.020)],
+                z: net_z, folds, seed: seed + if s < 0.0 { 0 } else { 9 }, loose: 0.5, lit,
+            })
+        }
+        out.push(piece_of(move m, .Solid, .Own(net_colour(seed))))
+        metal.curtain_rod(half, top + 0.004, net_z, 0.005)
+    }
+    if dress == .NetTied {
+        let m = Maker.new(CLOTH)
+        for s in [-1.0f32, 1.0] {
+            m.next_piece()
+            m.cloth(tied_cloth(s, half, top, foot, 0.62, 0.15, net_z, seed, lit))
+        }
+        out.push(piece_of(move m, .Solid, .Own(net_colour(seed))))
+        metal.curtain_rod(half, top + 0.004, net_z, 0.005)
+    }
+    if dress == .Heavy || dress == .HeavyNet || dress == .Closed {
+        let m = Maker.new(CLOTH)
+        for s in [-1.0f32, 1.0] {
+            m.next_piece()
+            let wide = if dress == .Closed { half } else { half * (0.26 + window_chance(seed, if s < 0.0 { 3 } else { 4 }) * 0.22) }
+            if dress != .Closed && window_chance(seed, 5) < 0.5 {
+                m.cloth(tied_cloth(s, half, top, 0.05, 0.86, wide * 0.8, heavy_z, seed, false))
+                continue
+            }
+            let (a, b) = if s < 0.0 { (-half, wide - half) } else { (half - wide, half) }
+            let folds = std.f32.max(3.0, std.f32.round(wide / 0.075)).to_u64()
+            m.cloth(Cloth { rows: [(top, a, b, 0.018), (top - 0.10, a, b, 0.026), (top * 0.5, a, b, 0.030), (0.05, a, b, 0.032)], z: heavy_z, folds, seed: seed + if s < 0.0 { 20 } else { 29 }, loose: 0.7, lit: false })
+        }
+        out.push(piece_of(move m, .Solid, .Own(heavy_colour(seed))))
+        metal.curtain_rod(half, top + 0.004, heavy_z, 0.011)
+    }
+    if dress == .Half {
+        // On the leaves: lace over the lower panes, on two thin rods.
+        let m = Maker.new(CLOTH)
+        let z = back - 0.062
+        let low = WOOD_SILL + FOOT_RAIL + w.panel + 0.02
+        let high = low + (w.height - low) * (1.0 / w.panes.to_f32()) * if w.panes > 2 { 2.0 } else { 1.0 } - 0.06
+        let edge = half - 0.075
+        for s in [-1.0f32, 1.0] {
+            let (a, b) = if s < 0.0 { (-edge, -0.065f32) } else { (0.065f32, edge) }
+            m.next_piece()
+            m.cloth(Cloth { rows: [(high, a, b, 0.006), (high - 0.02, a, b, 0.004), (high - 0.05, a, b, 0.008), (low + 0.05, a, b, 0.008), (low, a, b, 0.006)], z, folds: 11, seed: seed + if s < 0.0 { 40 } else { 49 }, loose: 0.3, lit })
+            metal.tube([v3(a - 0.015, high - 0.02, z), v3(b + 0.015, high - 0.02, z)], 0.003, 6, math.Vec3.Y)
+        }
+        out.push(piece_of(move m, .Solid, .Own(net_colour(seed))))
+    }
+    if dress == .Roller {
+        let m = Maker.new(CLOTH)
+        let z = back - 0.085
+        let end = std.f32.lerp(0.25, 0.75, window_chance(seed, 6)) * w.height
+        m.woven([v3(-half, top - 0.04, z), v3(half, top - 0.04, z), v3(-half, end, z), v3(half, end, z)], 2, lit)
+        m.tube([v3(-half, top - 0.03, z - 0.02), v3(half, top - 0.03, z - 0.02)], 0.022, 10, math.Vec3.Y)
+        m.block(v3(-half, end - 0.028, z - 0.006), v3(half, end, z + 0.006), 0.002)
+        out.push(piece_of(move m, .Solid, .Own(stage.Color { r: 0.88, g: 0.82, b: 0.74 })))
+        metal.tube([v3(0.0, end - 0.028, z), v3(0.0, end - 0.12, z)], 0.0015, 4, math.Vec3.Z)
+        metal.turned_on(v3(0.0, end - 0.15, z), math.Vec3.Y, [(0.0, 0.0), (7.0, 6.0), (8.0, 14.0), (3.0, 30.0), (0.0, 32.0)], 8)
+    }
+    if dress == .Slats {
+        let m = Maker.new(PAINT)
+        let z = back - 0.095
+        let end = std.f32.lerp(0.1, 0.6, window_chance(seed, 6)) * w.height
+        let n = ((top - 0.05 - end) / 0.034).to_u64()
+        let tilt = 0.35 + window_chance(seed, 7) * 0.5
+        let (s, c) = std.f32.sin_cos(tilt)
+        for i in 0..n {
+            let y = top - 0.05 - 0.034 * i.to_f32()
+            let (dy, dz) = (s * 0.02, c * 0.02)
+            m.quad(v3(-half, y - dy, z + dz), v3(half, y - dy, z + dz), v3(half, y + dy, z - dz), v3(-half, y + dy, z - dz))
+            m.quad(v3(-half, y + dy - 0.002, z - dz), v3(half, y + dy - 0.002, z - dz), v3(half, y - dy - 0.002, z + dz), v3(-half, y - dy - 0.002, z + dz))
+        }
+        m.block(v3(-half, top - 0.05, z - 0.022), v3(half, top, z + 0.022), 0.003)
+        m.block(v3(-half, end - 0.02, z - 0.02), v3(half, end, z + 0.02), 0.003)
+        for x in [-half * 0.62, half * 0.62] { m.block(v3(x - 0.014, end, z + 0.021), v3(x + 0.014, top, z + 0.022), 0.0) }
+        out.push(piece_of(move m, .Solid, .Own(window_paint(0.62, 0.55, 0.42))))
+    }
+    out.push(piece_of(move metal, .Solid, .Own(NO_TINT)))
+    Joinery { fixed: out, leaves: [] }
+}
+
+fn Maker.curtain_rod(mut m: Maker, half: f32, y: f32, z: f32, r: f32) {
+    m.tube([v3(-half, y, z), v3(half, y, z)], r, 8, math.Vec3.Y)
+}
+
+/// One side of a pair that meets at the top, is held by a cord at the wall and falls straight from there.
+fn tied_cloth(side: f32, half: f32, top: f32, foot: f32, reach: f32, kept: f32, z: f32, seed: u32, lit: bool) -> Cloth {
+    let tie = top * (0.36 + window_chance(seed, 8) * 0.08)
+    let rows: Vec<(f32, f32, f32, f32)> = []
+    let n: u64 = 7
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        let y = std.f32.lerp(top, tie, t)
+        // The free edge falls in a slack curve towards the cord.
+        let inner = std.f32.lerp(half * (1.0 - reach) * 0.1, half - kept * 0.62, std.f32.pow(t, 2.1))
+        let deep = std.f32.lerp(0.012, 0.024, t)
+        rows.push(cloth_row(side, y, inner, half, deep))
+    }
+    for q in [(0.06f32, 0.80f32, 0.026f32), (0.25, 1.05, 0.028), (0.6, 1.2, 0.026), (1.0, 1.25, 0.024)] {
+        rows.push(cloth_row(side, std.f32.lerp(tie, foot, q.0), half - kept * q.1, half, q.2))
+    }
+    Cloth { rows, z, folds: std.f32.round(half / 0.062).to_u64(), seed: seed + if side < 0.0 { 60 } else { 69 }, loose: 0.25, lit }
+}
+
+fn cloth_row(side: f32, y: f32, inner: f32, outer: f32, deep: f32) -> (f32, f32, f32, f32) {
+    if side < 0.0 { (y, -outer, -inner, deep) } else { (y, inner, outer, deep) }
+}
+
+/// Flat stand-ins with the same outline.
+fn far_dress(mut out: Vec<WindowPiece>, w: Window, dress: WindowDress, lit: bool, seed: u32) {
+    let half = w.width * 0.5 - 0.01
+    let top = w.height - 0.02
+    let z = -w.set_back - 0.125
+    let net = Maker.new(CLOTH)
+    let heavy = Maker.new(CLOTH)
+    let sheet = (dress == .Net || dress == .HeavyNet)
+    if sheet { net.far_cloth(v2(-half, 0.09), v2(half, top), z, lit) }
+    if dress == .NetTied {
+        for s in [-1.0f32, 1.0] {
+            let a = v3(s * half, top, z)
+            let shape = [a, v3(s * 0.03, top, z), v3(s * (half - 0.10), top * 0.4, z), v3(s * half, top * 0.4, z)]
+            if s < 0.0 { net.quad(shape[0], shape[3], shape[2], shape[1]) } else { net.quad(shape[1], shape[2], shape[3], shape[0]) }
+            net.far_cloth(v2(std.f32.min(s * half, s * (half - 0.17)), 0.09), v2(std.f32.max(s * half, s * (half - 0.17)), top * 0.4), z, lit)
+        }
+    }
+    if dress == .Half { net.far_cloth(v2(-half, 0.12 + w.panel), v2(half, w.height * 0.6), z + 0.06, lit) }
+    if dress == .Roller || dress == .Slats { net.far_cloth(v2(-half, w.height * 0.5), v2(half, top), z + 0.03, lit) }
+    if dress == .Closed { heavy.far_cloth(v2(-half, 0.05), v2(half, top), z - 0.07, false) }
+    if dress == .Heavy || dress == .HeavyNet {
+        let wide = half * 0.36
+        heavy.far_cloth(v2(-half, 0.05), v2(wide - half, top), z - 0.07, false)
+        heavy.far_cloth(v2(half - wide, 0.05), v2(half, top), z - 0.07, false)
+    }
+    // Folds hide part of the cloth from the light, so the flat one is a little darker.
+    let c = net_colour(seed)
+    out.push(piece_of(move net, .Solid, .Own(stage.Color { r: c.r * 0.85, g: c.g * 0.85, b: c.b * 0.85 })))
+    out.push(piece_of(move heavy, .Solid, .Own(heavy_colour(seed))))
+}
+
+fn Maker.far_cloth(mut m: Maker, low: math.Vec2, high: math.Vec2, z: f32, lit: bool) {
+    let first = m.mesh.vertices.len()
+    m.facing(low, high, z)
+    if lit { for i in first..m.mesh.vertices.len() { m.mesh.vertices[i].normal = math.Vec3.NEG_Z } }
+}

@@ -1,0 +1,159 @@
+namespace building
+
+/// Share of triangle corners whose normal agrees with the side the triangle faces.
+priv fn hearth_facing(m: stage.Mesh) -> f32 {
+    let good: u64 = 0
+    let i: u64 = 0
+    while i < m.indices.len() {
+        let (a, b, c) = (m.vertices[m.indices[i].to_u64()], m.vertices[m.indices[i + 1].to_u64()], m.vertices[m.indices[i + 2].to_u64()])
+        let flat = b.position.sub(a.position).cross(c.position.sub(a.position)).normalize_or_zero()
+        for v in [a, b, c] { if v.normal.dot(flat) > -0.05 { good += 1 } }
+        i += 3
+    }
+    good.to_f32() / m.indices.len().to_f32()
+}
+
+priv fn hearth_bounds(m: stage.Mesh) -> (math.Vec3, math.Vec3) {
+    let (low, high) = (m.vertices[0].position, m.vertices[0].position)
+    for v in m.vertices {
+        low = low.min(v.position)
+        high = high.max(v.position)
+    }
+    (low, high)
+}
+
+priv fn hearth_sound(m: stage.Mesh) -> bool {
+    for v in m.vertices { if !v.position.is_finite() || (v.normal.length() - 1.0).abs() > 0.01 { return false } }
+    hearth_facing(m) > 0.99
+}
+
+priv fn hearth_near(a: f32, b: f32, slack: f32) -> bool { (a - b).abs() <= slack }
+
+test "fireplaces have their drawn size and stay in budget" {
+    for style in [Mantel.Bracket, Mantel.Curved, Mantel.Fluted] {
+        let p = Fireplace { style }
+        let near = fireplace(p)
+        let far = fireplace(Fireplace { style, detail: .Far })
+        assert near.triangles() < 40000
+        assert far.triangles() < 3000
+        assert hearth_sound(near)
+        assert hearth_sound(far)
+        let shelf = p.shelf()
+        for m in [near, far] {
+            let (low, high) = hearth_bounds(m)
+            assert hearth_near(high.x - low.x, shelf.x, 0.004)
+            assert hearth_near(high.x, -low.x, 0.002)
+            assert hearth_near(high.y, shelf.y, 0.002)
+            assert hearth_near(high.z, shelf.z, 0.008)
+            // Behind the wall there is only the firebox, inside the hole that the wall must leave for it.
+            let hole = p.recess()
+            assert low.z >= -hole.z
+            for v in m.vertices { if v.position.z < -0.001 { assert v.position.x.abs() <= hole.x * 0.5 && v.position.y <= hole.y } }
+        }
+    }
+}
+
+test "the slab lies 2 mm above the floor and reaches past the mantel" {
+    let p = Fireplace {}
+    let (low, high) = hearth_bounds(hearth_slab(p))
+    assert hearth_near(high.y, 0.002, 0.0001)
+    assert high.z > p.shelf().z + 0.3
+    assert high.x - low.x > p.shelf().x
+}
+
+test "glass lies exactly in the mirror plane, wherever the mirror hangs" {
+    let place = v3(3.2, 1.05, -7.5)
+    for turn in [0.0f32, 1.5707964f32, 2.3f32, -0.7f32] {
+        let rotation = math.Quat.from_rotation_y(turn)
+        let plane = mirror_plane(place, rotation)
+        for style in [MirrorStyle.Crested, MirrorStyle.Rounded, MirrorStyle.Pier] {
+            for v in mirror_glass(Mirror { style }).vertices {
+                let at = place.add(rotation.mul_vec3(v.position))
+                assert at.sub(plane.point).dot(plane.normal).abs() < 0.00001
+                assert rotation.mul_vec3(v.normal).dot(plane.normal) > 0.9999
+            }
+        }
+    }
+}
+
+test "no hole between frame and glass, and nothing of the frame in front of the picture" {
+    for style in [MirrorStyle.Crested, MirrorStyle.Rounded, MirrorStyle.Pier] {
+        let w = Mirror { style }
+        let s = w.sight()
+        let (low, high) = hearth_bounds(mirror_glass(w))
+        // The glass goes on under the lip.
+        assert low.x < -s.half - 0.004 && high.x > s.half + 0.004
+        assert low.y < s.low - 0.004 && high.y > s.high + 0.004
+        // Inside the opening, clear of leaves that hang over the top, everything solid is behind the glass.
+        for v in mirror_frame(w).vertices {
+            let p = v.position
+            if p.x.abs() < s.half - 0.004 && p.y > s.low + 0.004 && p.y < s.high - 0.11 { assert p.z < MIRROR_GLASS - 0.002 }
+        }
+    }
+}
+
+test "mirror frames have their size, a crest, and stay in budget" {
+    for style in [MirrorStyle.Crested, MirrorStyle.Rounded, MirrorStyle.Pier] {
+        let near = mirror_frame(Mirror { style })
+        let far = mirror_frame(Mirror { style, detail: .Far })
+        assert near.triangles() < 40000
+        assert far.triangles() < 4000
+        assert hearth_sound(near)
+        assert hearth_sound(far)
+        for m in [near, far] {
+            let (low, high) = hearth_bounds(m)
+            assert hearth_near(low.y, 0.0, 0.001)
+            assert low.z > -0.001
+            assert high.x - low.x < 1.2 + 0.065
+            if style == .Crested { assert hearth_near(high.y, 1.7 + MIRROR_CREST, 0.03) } else { assert hearth_near(high.y, 1.7, 0.004) }
+        }
+    }
+}
+
+test "the mirror in front of the camera weighs most, and one seen from behind nothing" {
+    let w = Mirror {}
+    let ahead = w.weight(v3(0.0, 1.05, 0.0), math.Quat.IDENTITY, v3(0.0, 1.6, 3.0), v3(0.0, 0.0, -1.0))
+    let aside = w.weight(v3(2.9, 1.05, 2.5), math.Quat.from_rotation_y(-1.5707964), v3(0.0, 1.6, 3.0), v3(0.0, 0.0, -1.0))
+    let behind = w.weight(v3(0.0, 1.05, 4.0), math.Quat.IDENTITY, v3(0.0, 1.6, 3.0), v3(0.0, 0.0, -1.0))
+    assert ahead > aside
+    assert behind == 0.0
+}
+
+test "lamps sit inside their bulbs, hang to the asked length and stay in budget" {
+    for style in [ChandelierStyle.Brass, ChandelierStyle.Crystal] {
+        let c = Chandelier { style }
+        let near = chandelier(c)
+        let far = chandelier(Chandelier { style, detail: .Far })
+        assert near.mesh.triangles() + near.crystal.triangles() < 60000
+        assert far.mesh.triangles() + far.crystal.triangles() < 6000
+        assert hearth_sound(near.mesh)
+        let (low, high) = hearth_bounds(near.mesh)
+        let lowest = if near.crystal.triangles() > 0 { std.f32.min(low.y, hearth_bounds(near.crystal).0.y) } else { low.y }
+        assert hearth_near(lowest, -c.drop, 0.01)
+        assert hearth_near(high.y, 0.0, 0.001)
+        assert near.lamps.len() == if style == .Brass { 8 } else { 12 }
+        assert far.lamps.len() == near.lamps.len()
+        for l in near.lamps {
+            let glowing = false
+            for v in near.mesh.vertices { if v.material == GLOW && v.position.distance(l.position) < 0.02 { glowing = true } }
+            assert glowing
+        }
+        let one = near.one_lamp_at(math.Vec3.ZERO, math.Quat.IDENTITY)
+        assert hearth_near(one.position.x, 0.0, 0.001)
+        assert hearth_near(one.color.r, c.strength * near.lamps.len().to_f32(), 0.001)
+    }
+}
+
+test "small lamps and shelf pieces are sound and stand on their origin" {
+    for f in [table_lamp(TableLamp {}), candlestick(Candlestick { lit: true })] {
+        assert hearth_sound(f.mesh)
+        assert hearth_near(hearth_bounds(f.mesh).0.y, 0.0, 0.0001)
+        assert f.lamps.len() == 1
+    }
+    assert hearth_sound(wall_light(WallLight { arms: 3 }).mesh)
+    assert hearth_sound(lantern(Lantern {}).mesh)
+    let clock = mantel_clock(10.2, .Near)
+    assert hearth_sound(clock)
+    assert hearth_near(hearth_bounds(clock).0.y, 0.0, 0.0001)
+    assert clock.triangles() < 12000
+}

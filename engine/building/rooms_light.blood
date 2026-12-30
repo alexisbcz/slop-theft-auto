@@ -1,0 +1,17 @@
+namespace building
+
+/// Asks the light tool for probes and a picture of every room with a floor, for a flat whose origin stands at `origin`.
+/// Streets and courts outside the walls get none: add a coarse box for them. See `docs/lighting.md`.
+pub fn Plan.light_up(p: Plan, origin: math.Vec3, mut l: stage.Lighting) {
+    for r in p.rooms {
+        if !r.has_floor() { continue }
+        let low = origin.add(v3(r.x0, 0.0, r.back))
+        let high = origin.add(v3(r.x1, p.clear, r.front))
+        let wide = high.sub(low)
+        // Large rooms can do with fewer probes to the metre; in small ones light changes faster.
+        let step: f32 = if wide.x * wide.z > 14.0 { 0.45 } else { 0.38 }
+        let margin = v3(0.12, 0.12, 0.12)
+        l.probes.push(stage.ProbeBox { low: low.add(margin), high: high.sub(margin), step: v3(step, step, step) })
+        l.rooms.push(stage.Room { low, high })
+    }
+}

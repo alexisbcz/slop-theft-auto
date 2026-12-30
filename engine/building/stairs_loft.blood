@@ -1,0 +1,174 @@
+namespace building
+
+// Smooth surfaces for the stair: everything there bends and climbs at once, which mitred sweeps do not draw well.
+
+/// Points in rows and columns that make one smooth surface. Seen from outside, rows follow each other to the right of
+/// where the columns grow, like the sides of a [[Sweep]]: row direction cross column direction points out.
+pub struct StairGrid {
+    pub columns: u64
+    pub points: Vec<math.Vec3>
+    pub uvs: Vec<math.Vec2>
+    /// Openness of each point, 1 where nothing hides it.
+    pub open: Vec<f32>
+    /// The first and last column are the same line.
+    pub round: bool
+}
+
+pub fn StairGrid.new(columns: u64) -> StairGrid { StairGrid { columns, points: [], uvs: [], open: [], round: false } }
+
+pub fn StairGrid.put(mut g: StairGrid, point: math.Vec3, uv: math.Vec2, open: f32) {
+    g.points.push(point)
+    g.uvs.push(uv)
+    g.open.push(open)
+}
+
+/// Adds the surface, with normals averaged over the triangles around each point.
+pub fn Maker.stair_grid(mut m: Maker, g: StairGrid) {
+    let n = g.columns
+    if n < 2 || g.points.len() < n * 2 { return }
+    let rows = g.points.len() / n
+    let normals: Vec<math.Vec3> = Vec.filled(g.points.len(), math.Vec3.ZERO)
+    let cells: Vec<(u64, u64, u64)> = []
+    for i in 0..rows - 1 {
+        for j in 0..n - 1 {
+            let (a, b, c, d) = (i * n + j, (i + 1) * n + j, (i + 1) * n + j + 1, i * n + j + 1)
+            // The shorter diagonal keeps a twisted cell flat.
+            let cut = g.points[a].distance_sq(g.points[c]) <= g.points[b].distance_sq(g.points[d])
+            for t in if cut { [(a, b, c), (a, c, d)] } else { [(a, b, d), (b, c, d)] } {
+                let (p, q, r) = (g.points[t.0], g.points[t.1], g.points[t.2])
+                let normal = q.sub(p).cross(r.sub(p))
+                if normal.length_sq() < 1e-18 { continue }
+                normals[t.0] = normals[t.0].add(normal)
+                normals[t.1] = normals[t.1].add(normal)
+                normals[t.2] = normals[t.2].add(normal)
+                cells.push(t)
+            }
+        }
+    }
+    if g.round {
+        for i in 0..rows {
+            let both = normals[i * n].add(normals[i * n + n - 1])
+            normals[i * n] = both
+            normals[i * n + n - 1] = both
+        }
+    }
+    let first = m.mesh.vertices.len().to_u32()
+    let kept = m.open
+    for i in 0..g.points.len() {
+        m.open = kept * g.open[i]
+        let _ = m.vertex(g.points[i], normals[i].normalize_or_zero(), g.uvs[i])
+    }
+    m.open = kept
+    for t in cells { m.triangle(first + t.0.to_u32(), first + t.1.to_u32(), first + t.2.to_u32()) }
+}
+
+/// One cross-section of a loft: a section point (x, y) lies at `at + side x + up y`. `side` points to the right of the way
+/// the rings follow each other and may be longer than 1 at a mitre.
+@derive(Copy)
+pub struct StairRing {
+    pub at: math.Vec3
+    pub side: math.Vec3
+    pub up: math.Vec3 = math.Vec3.Y
+    /// Texture distance along the path.
+    pub along: f32
+}
+
+/// Draws a section along rings. List a closed section counter-clockwise as seen along the path. Section corners that turn
+/// more than the maker's crease stay sharp.
+pub fn Maker.stair_loft(mut m: Maker, rings: [StairRing], section: [math.Vec2], closed: bool) {
+    let n = section.len()
+    if rings.len() < 2 || n < 2 { return }
+    let edges = if closed { n } else { n - 1 }
+    let sharp: Vec<bool> = []
+    for j in 0..n {
+        if !closed && (j == 0 || j + 1 == n) {
+            sharp.push(true)
+            continue
+        }
+        let into = section[j].sub(section[(j + n - 1) % n]).normalize_or_zero()
+        let out = section[(j + 1) % n].sub(section[j]).normalize_or_zero()
+        sharp.push(into.dot(out) < std.f32.cos(m.crease))
+    }
+    // Start at a sharp corner, so that every smooth stretch is one grid.
+    let start: u64 = 0
+    let any = for j in 0..n {
+        if sharp[j] {
+            start = j
+            break true
+        }
+    } else { false }
+    let down: f32 = 0.0
+    let from: u64 = 0
+    while from < edges {
+        let to = from + 1
+        while to < edges && !sharp[(start + to) % n] { to += 1 }
+        let g = StairGrid.new(to - from + 1)
+        g.round = !any
+        let lengths: Vec<f32> = [down]
+        for j in from..to { lengths.push(lengths[j - from] + section[(start + j) % n].distance(section[(start + j + 1) % n])) }
+        for r in rings {
+            for j in from..=to {
+                let p = section[(start + j) % n]
+                g.put(r.at.add(r.side.scale(p.x)).add(r.up.scale(p.y)), v2(r.along, lengths[j - from]), 1.0)
+            }
+        }
+        m.stair_grid(g)
+        down = lengths[to - from]
+        from = to
+    }
+}
+
+/// Closes one end of a loft. `first` is the end it starts from.
+pub fn Maker.stair_cap(mut m: Maker, r: StairRing, section: [math.Vec2], first: bool) {
+    let out = r.side.cross(r.up).normalize_or_zero()
+    m.polygon(section, Frame { origin: r.at, x: r.side, y: r.up, z: out }, first)
+}
+
+/// Rings along a line of points, for bars and mouldings that lie on a surface: `up` gives the way out of the surface at
+/// each point, and the section's x runs across the bar.
+pub fn stair_rings(points: [math.Vec3], ups: [math.Vec3], closed: bool) -> Vec<StairRing> {
+    let n = points.len()
+    let out: Vec<StairRing> = []
+    let along: f32 = 0.0
+    for i in 0..if closed { n + 1 } else { n } {
+        let at = points[i % n]
+        let before = if i == 0 && !closed { at } else { points[(i + n - 1) % n] }
+        let after = if i + 1 >= n && !closed { at } else { points[(i + 1) % n] }
+        if i > 0 { along += at.distance(before) }
+        let up = ups[i % n]
+        let into = at.sub(before).normalize_or_zero()
+        let leave = after.sub(at).normalize_or_zero()
+        let travel = into.add(leave).normalize_or_zero()
+        let side = travel.cross(up).normalize_or_zero()
+        // Wider at a corner by one over the cosine of half the turn.
+        let half = if into.length_sq() == 0.0 || leave.length_sq() == 0.0 { 1.0 } else { std.f32.max(travel.dot(leave), 0.3) }
+        out.push(StairRing { at, side: side.scale(1.0 / half), up, along })
+    }
+    out
+}
+
+/// A list of section points in millimetres.
+pub fn stair_section(points: [(f32, f32)]) -> Vec<math.Vec2> { [v2(mm(p.0), mm(p.1)) for p in points] }
+
+/// The nosing of a tread, from the flat top round to its back. x is 0 at the riser face and grows towards the walker, y is
+/// 0 at the top. `thick` is 54 mm in the pattern.
+priv fn stair_nosing(thick: f32) -> Vec<math.Vec2> {
+    let points = stair_section([
+        (28.6, 0.0), (31.2, -1.0), (33.5, -2.9), (35.1, -5.9), (35.3, -11.7), (34.8, -16.9), (33.8, -21.8), (29.8, -29.3),
+        (26.0, -31.6), (22.1, -33.2), (15.9, -34.5), (10.3, -35.0), (10.6, -37.1), (13.7, -40.7), (13.9, -42.0), (12.7, -43.6),
+        (9.4, -44.6), (6.8, -46.2), (4.7, -49.1), (4.4, -54.0), (0.0, -54.0),
+    ])
+    [v2(p.x, p.y * thick / 0.054) for p in points]
+}
+
+/// Moves a value from 0 to 1 between two edges, softly.
+priv fn stair_soft(low: f32, high: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A repeatable number from 0 to 1.
+priv fn stair_luck(a: u64, b: u64) -> f32 {
+    let x = std.f32.sin(a.to_f32() * 12.9898 + b.to_f32() * 78.233) * 437.585
+    x - std.f32.floor(x)
+}

@@ -1,0 +1,248 @@
+namespace roof
+
+/// Everything that stands in the picture, made once.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+    /// Triangles of each roof as drawn, near and far.
+    pub near: Vec<u64>
+    pub far: Vec<u64>
+}
+
+/// A roof and where the left end of its front stands.
+struct Lot { roof: building.Roof, at: building.Frame }
+
+const LEG: f32 = 2.5455844
+
+pub fn Scene.new() -> Scene {
+    let s = Scene { model: stage.Model.new(), copies: [], near: [], far: [] }
+    let lots = lots()
+    let glazing = s.glazing()
+    for lot in lots {
+        let work = building.roof(lot.roof, .Near)
+        s.near.push(work.triangles())
+        s.far.push(building.roof(lot.roof, .Far).triangles())
+        for c in work.place(mut s.model, lot.at) { s.copies.push(c) }
+        s.walls(lot)
+        for o in lot.roof.opening_frames() { s.window(glazing, lot.at, o) }
+    }
+    s.yard(lots[1])
+    // The same rich roof as it is drawn from far away, on its own at the back.
+    let far = building.roof(lots[1].roof, .Far)
+    let at = building.Frame.at(building.v3(0.0, 0.0, -60.0))
+    for c in far.place(mut s.model, at) { s.copies.push(c) }
+    s.walls(Lot { roof: building.rich_roof(5), at })
+    for o in lots[1].roof.opening_frames() { s.window(glazing, at, o) }
+    let ground = building.Maker.new(building.ASPHALT)
+    ground.block(building.v3(-80.0, -0.2, -90.0), building.v3(90.0, 0.0, 60.0), 0.0)
+    s.put(ground.mesh, .Solid, building.Frame {}, WHITE)
+    s
+}
+
+const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+/// A street of four houses: plain, rich, one with a curved roof, and a corner with a dome.
+fn lots() -> Vec<Lot> {
+    let plain = building.plain_roof(4)
+    let rich = building.rich_roof(5)
+    let bent = curved()
+    let (a, b, c) = (plain.width(), rich.width(), bent.width())
+    let corner = b + c
+    let zinc = building.Dormer { make: .Zinc, head: .Curved, width: 0.9, height: 1.5, sill: 0.3 }
+    let side = building.Dormer { make: .Zinc, head: .Triangle, face: 0.25 }
+    let house = building.Roof {
+        bays: [building.RoofBay { dormer: .Some(if i % 2 == 0 { side } else { zinc }) } for i in 0..4u64],
+        court: [building.RoofBay {} for _ in 0..4u64],
+        profile: building.mansard(12.0),
+        seed: 43,
+    }
+    let main = building.Roof { left: .Party, right: .Corner(LEG), bays: house.bays.clone(), court: house.court.clone(), profile: building.mansard(12.0), brick: true, seed: 43 }
+    let stone = building.Dormer { make: .Stone, head: .Triangle, width: 1.2, height: 1.8, face: 0.08 }
+    let cut = building.Roof {
+        bays: [building.RoofBay { width: 3.6, dormer: .Some(stone) }],
+        court: [],
+        profile: building.mansard(12.0),
+        left: .Corner(0.0),
+        right: .Corner(0.0),
+        dome: true,
+        seed: 41,
+    }
+    let wing = building.Roof { left: .Corner(LEG), bays: house.bays.clone(), court: house.court.clone(), profile: building.mansard(12.0), brick: true, seed: 37 }
+    let end = corner + main.width()
+    let r: f32 = 0.70710677
+    [
+        Lot { at: building.Frame.at(building.v3(-a, 0.0, 0.0)), roof: plain },
+        Lot { roof: rich, at: building.Frame {} },
+        Lot { roof: bent, at: building.Frame.at(building.v3(b, 0.0, 0.0)) },
+        Lot { roof: main, at: building.Frame.at(building.v3(corner, 0.0, 0.0)) },
+        Lot { roof: cut, at: building.Frame { origin: building.v3(end, 0.0, 0.0), x: building.v3(r, 0.0, -r), z: building.v3(r, 0.0, r) } },
+        Lot { roof: wing, at: building.Frame { origin: building.v3(end + LEG, 0.0, -LEG), x: building.v3(0.0, 0.0, -1.0), z: math.Vec3.X } },
+    ]
+}
+
+fn curved() -> building.Roof {
+    let arch = building.Dormer { make: .Timber, head: .Curved }
+    let oval = building.Dormer { width: 0.6, height: 0.8, sill: 1.1, face: 0.12, oval: true }
+    let stone = building.Dormer { make: .Stone, head: .Flat, face: 0.08 }
+    building.Roof {
+        bays: [building.RoofBay { dormer: .Some(if i == 1 { oval } else if i == 3 { stone } else { arch }) } for i in 0..4u64],
+        court: [building.RoofBay { light: true } for _ in 0..4u64],
+        profile: building.curved_roof(12.0),
+        covering: .Zinc,
+        eaves: 20.4,
+        paint: stage.Color { r: 0.07, g: 0.11, b: 0.16 },
+        modern: true,
+        seed: 29,
+    }
+}
+
+fn Scene.put(mut s: Scene, mesh: stage.Mesh, layer: stage.Layer, at: building.Frame, tint: stage.Color) {
+    let part = s.model.add(mesh, layer)
+    s.copies.push(stage.Placement { part, position: at.origin, rotation: turn_of(at), tint })
+}
+
+/// Only for frames that stand upright.
+fn turn_of(at: building.Frame) -> math.Quat { math.Quat.from_rotation_y(std.f32.atan2(-at.x.z, at.x.x)) }
+
+/// Plain stand-ins for the fronts below, so that each roof sits on something.
+fn Scene.walls(mut s: Scene, lot: Lot) {
+    let r = lot.roof
+    let w = r.width()
+    let e = r.eaves
+    let corner = !(r.left == .Party && r.right == .Party)
+    let m = building.Maker.new(building.STONE)
+    let holes: Vec<Vec<math.Vec2>> = []
+    let x: f32 = if r.left == .Party { r.strip } else { 0.0 }
+    for b in r.bays {
+        for k in 0..5u64 {
+            let y = e - 3.3 - k.to_f32() * 3.2
+            holes.push(building.rectangle(building.v2(x + b.width * 0.5 - 0.62, y), building.v2(x + b.width * 0.5 + 0.62, y + 2.3)))
+        }
+        x += b.width
+    }
+    m.polygon_with_holes(building.rectangle(building.v2(0.0, 0.0), building.v2(w, e - 0.7)), holes, building.Frame {}, true)
+    for h in holes {
+        let hole = h.clone()
+        hole.reverse()
+        m.wall(hole, building.Frame.at(building.v3(0.0, 0.0, 0.0)), -0.22, 0.0)
+    }
+    // The cornice, cut on the mitre at a street corner.
+    let out = [(0.0f32, -0.75f32), (0.02, -0.74), (0.05, -0.6), (0.08, -0.43), (0.113, -0.42), (0.113, -0.36), (0.155, -0.33), (0.194, -0.29), (0.194, -0.25), (0.36, -0.25), (0.36, -0.15), (0.38, -0.13), (0.38, -0.1), (0.44, -0.05), (0.46, -0.04), (0.46, 0.0), (0.0, 0.05)]
+    let left = [building.v3(if r.left == .Party { 0.0 } else { -p.0 * 0.41421357 }, e + p.1, p.0) for p in out]
+    let right = [building.v3(if r.right == .Party { w } else { w + p.0 * 0.41421357 }, e + p.1, p.0) for p in out]
+    let end = [building.v2(-p.0, p.1 + e) for p in out]
+    m.polygon(end, building.Frame { origin: building.v3(w, 0.0, 0.0), x: math.Vec3.Z.neg(), z: math.Vec3.X }, true)
+    m.polygon([building.v2(p.0, p.1 + e) for p in out], building.Frame { origin: math.Vec3.ZERO, x: math.Vec3.Z, z: math.Vec3.X.neg() }, true)
+    for i in 0..out.len() - 1 { m.quad(left[i], right[i], right[i + 1], left[i + 1]) }
+    if !r.court.is_empty() {
+        let render = building.Maker.new(building.RENDER)
+        let back = building.Frame { origin: building.v3(w, 0.0, -r.depth), x: math.Vec3.X.neg(), z: math.Vec3.Z.neg() }
+        // One upright strip for each window axis, cut by its windows.
+        let count = r.court.len()
+        for i in 0..count {
+            let c = r.strip + r.court[0].width * (i.to_f32() + 0.5)
+            let from = if i == 0 { 0.0 } else { c - r.court[0].width * 0.5 }
+            let to = if i + 1 == count { w } else { c + r.court[0].width * 0.5 }
+            // Kitchens and washrooms have small windows, one above another. The stairs stand half a storey off.
+            let (half, high): (f32, f32) = if i == 0 { (0.4, 1.3) } else if i == 3 { (0.55, 2.0) } else { (0.5, 1.9) }
+            let below: f32 = 0.0
+            for k in 0..6u64 {
+                let y = 1.0 + k.to_f32() * 3.15 + if i == 3 { 1.6 } else { 0.0 }
+                let door = k == 0 && i == 2
+                let bottom = if door { 0.1 } else { y }
+                let top = if door { 2.6 } else { y + high }
+                if corner || top > e - 0.5 { continue }
+                wall_piece(mut render, back, from, below, to, bottom)
+                wall_piece(mut render, back, from, bottom, c - half, top)
+                wall_piece(mut render, back, c + half, bottom, to, top)
+                below = top
+                let hole = building.rectangle(building.v2(c - half, bottom), building.v2(c + half, top))
+                hole.reverse()
+                render.wall(hole, back, -0.2, 0.0)
+                render.next_piece()
+                if !door { render.block_on(back, building.v3(c - half - 0.08, bottom - 0.07, -0.1), building.v3(c + half + 0.08, bottom, 0.05), 0.005) }
+            }
+            wall_piece(mut render, back, from, below, to, e - 0.2)
+        }
+        for x in [0.0f32, w] {
+            let facing = if x == 0.0 { building.Frame { origin: math.Vec3.ZERO, x: math.Vec3.Z, z: math.Vec3.X.neg() } } else { building.Frame { origin: building.v3(w, 0.0, 0.0), x: math.Vec3.Z.neg(), z: math.Vec3.X } }
+            let (a, b) = if x == 0.0 { (-r.depth, 0.0f32) } else { (0.0f32, r.depth) }
+            if corner { continue }
+            render.polygon(building.rectangle(building.v2(a, 0.0), building.v2(b, e)), facing, true)
+        }
+        s.put(render.mesh, .Solid, lot.at, stage.Color { r: 0.95, g: 0.92, b: 0.87 })
+    }
+    s.put(m.mesh, .Solid, lot.at, WHITE)
+    // Something dark behind the windows.
+    let dark = building.Maker.new(building.IRON)
+    dark.block(building.v3(0.3, 0.1, -r.depth + 0.3), building.v3(w - 0.3, e - 0.75, -0.21), 0.0)
+    if !corner { s.put(dark.mesh, .Solid, lot.at, WHITE) } else {
+        let thin = building.Maker.new(building.IRON)
+        thin.block(building.v3(0.0, 0.1, -0.3), building.v3(w, e - 0.75, -0.21), 0.0)
+        s.put(thin.mesh, .Solid, lot.at, WHITE)
+    }
+}
+
+fn wall_piece(mut m: building.Maker, f: building.Frame, x0: f32, y0: f32, x1: f32, y1: f32) {
+    m.polygon(building.rectangle(building.v2(x0, y0), building.v2(x1, y1)), f, true)
+}
+
+/// Dark panes for the holes that are not square.
+@derive(Copy)
+struct Glazing { round: stage.PartId, oval: stage.PartId }
+
+fn Scene.glazing(mut s: Scene) -> Glazing {
+    let round = building.Maker.new(building.GLASS)
+    let arch: Vec<math.Vec2> = [building.v2(-0.46, -0.02), building.v2(0.46, -0.02)]
+    for q in building.arc(building.v2(0.0, 1.05), 0.46, 0.0, 3.1415927, 16) { arch.push(q) }
+    round.polygon(arch, building.Frame.at(building.v3(0.0, 0.0, -0.15)), true)
+    let oval = building.Maker.new(building.GLASS)
+    oval.polygon([building.v2(q.x * 0.32, 0.4 + q.y * 0.42) for q in building.circle(math.Vec2.ZERO, 1.0, 24)], building.Frame.at(building.v3(0.0, 0.0, -0.13)), true)
+    Glazing { round: s.model.add(round.mesh, .Solid), oval: s.model.add(oval.mesh, .Solid) }
+}
+
+fn Scene.window(mut s: Scene, g: Glazing, at: building.Frame, o: building.RoofOpening) {
+    let f = building.Frame { origin: at.point(o.frame.origin), x: at.direction(o.frame.x), z: at.direction(o.frame.z) }
+    let grey = stage.Color { r: 0.25, g: 0.27, b: 0.3 }
+    if o.hole != .Square {
+        s.copies.push(stage.Placement { part: if o.hole == .Oval { g.oval } else { g.round }, position: f.origin, rotation: turn_of(f), tint: grey })
+        return
+    }
+    // Two leaves with two cross bars each, made for this size.
+    let m = building.Maker.new(building.PAINT)
+    let (half, high) = (o.width * 0.5, o.height)
+    let z: f32 = -0.12
+    for side in [-1.0f32, 1.0f32] {
+        let c = side * half * 0.5
+        let w = half * 0.5 - 0.004
+        m.sweep(building.Sweep {
+            section: building.rectangle(building.v2(0.0, -0.025), building.v2(0.05, 0.025)),
+            path: [building.v3(c - w, 0.02, z), building.v3(c - w, high - 0.01, z), building.v3(c + w, high - 0.01, z), building.v3(c + w, 0.02, z)],
+            path_closed: true,
+            up: math.Vec3.Z,
+        })
+        for k in 1..3u64 {
+            let y = high * k.to_f32() / 3.0
+            m.block(building.v3(c - w + 0.03, y - 0.014, z - 0.015), building.v3(c + w - 0.03, y + 0.014, z + 0.015), 0.003)
+        }
+    }
+    s.put(m.mesh, .Solid, f, WHITE)
+    let pane = building.Maker.new(building.GLASS)
+    pane.open = 0.4
+    pane.quad(building.v3(-half, 0.0, -0.14), building.v3(half, 0.0, -0.14), building.v3(half, high, -0.14), building.v3(-half, high, -0.14))
+    s.put(pane.mesh, .Solid, f, grey)
+}
+
+/// Pipes, and the canopy over the yard door of the rich house.
+fn Scene.yard(mut s: Scene, lot: Lot) {
+    let r = lot.roof
+    let back = building.Frame { origin: building.v3(r.width(), 0.0, -r.depth), x: math.Vec3.X.neg(), z: math.Vec3.Z.neg() }
+    for x in [0.35f32, r.width() - 0.35] {
+        s.put(building.downpipe(building.downpipe_on_wall(x, 0.0, 0.29, r.eaves - 0.04, 0.0), .Near), .Solid, back, WHITE)
+    }
+    s.put(building.downpipe(building.downpipe_on_wall(0.2, 0.0, 0.0, r.eaves - 0.3, 0.0), .Near), .Solid, lot.at, WHITE)
+    let c = building.canopy(building.Canopy {}, .Near)
+    let door = building.Frame { origin: back.point(building.v3(r.strip + 7.0, 2.9, 0.0)), ..back }
+    s.put(c.iron, .Solid, door, WHITE)
+    s.put(c.glass, .Glass, door, WHITE)
+}

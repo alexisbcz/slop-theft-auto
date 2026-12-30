@@ -1,0 +1,154 @@
+namespace stairs
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    motion: people.Motion
+    ground: people.Ground
+    walker: people.Walker
+    /// Storey the visitor climbs, and the height of its lower floor.
+    level: u64
+    base: f32
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let blocks: Vec<people.Block> = []
+    let height: f32 = 0.0
+    for (s, _) in storeys() {
+        for b in ground_blocks(s, v(0.0, height, 0.0)) { blocks.push(b) }
+        for b in extra_floor(s, v(0.0, height, 0.0)) { blocks.push(b) }
+        height += s.climb
+    }
+    let motion = people.Motion.load(start.motion)
+    let walker = people.Walker.new(v(0.55, 0.0, -0.6), std.f32.PI)
+    walker.animate(motion, people.Ground { blocks: [] })
+    Demo { ticks: 0, scene: Scene.new(), motion: move motion, ground: people.Ground { blocks: move blocks }, walker: move walker, level: 0, base: 0.0 }
+}
+
+pub fn Demo.tick(mut d: Demo, _input: stage.Input) {
+    d.ticks += 1
+    d.climb_on()
+}
+
+/// The visitor follows the walking line, looking a little ahead.
+priv fn Demo.climb_on(mut d: Demo) {
+    let s = storeys()[d.level].0
+    let at = d.walker.at.sub(v(0.0, d.base, 0.0))
+    let place = s.place_of(at) ?? 0.0
+    // On the landing the walk goes round to the next flight.
+    if at.y > s.climb - 0.05 && d.level < 1 {
+        d.level += 1
+        d.base += s.climb
+        return
+    }
+    if at.y > s.climb - 0.05 && at.z > -1.0 {
+        // Upstairs. Stand still.
+        d.walker.move_on(d.motion, d.ground, people.Wish { look: d.walker.yaw })
+        d.walker.animate(d.motion, d.ground)
+        return
+    }
+    let goal = if d.level > 0 && at.y < 0.1 && at.x > 0.75 {
+        v(0.5, 0.0, if at.z < -0.95 && at.x > 1.5 { -0.6 } else { -0.95 })
+    } else {
+        building.walk_glide(s, place - s.riser_place(1) + s.going() * 0.5 + 0.35, 0.0).0
+    }
+    let way = v(goal.x - at.x, 0.0, goal.z - at.z).normalize_or_zero()
+    d.walker.move_on(d.motion, d.ground, people.Wish { go: way.scale(0.62), look: d.walker.yaw, walk: true })
+    d.walker.animate(d.motion, d.ground)
+}
+
+/// A place to look from. `lamps` lights the globes and the lantern, and `day` the windows and the sky.
+@derive(Copy)
+priv struct View {
+    eye: math.Vec3
+    target: math.Vec3
+    fov: f32 = 60.0
+    lamps: f32 = 0.0
+    day: f32 = 1.0
+    /// How far up the lift is, 0 to 1, and how far its gates stand open.
+    ride: f32 = 1.0
+    gate: f32 = 0.0
+}
+
+priv fn views() -> Vec<View> {
+    [
+        View { eye: v(-1.6, 1.55, 8.2), target: v(4.2, 1.2, 6.9), fov: 65.0 },
+        View { eye: v(2.5, 1.6, 8.0), target: v(1.5, 1.35, 4.0) },
+        View { eye: v(2.3, 1.6, 5.3), target: v(1.45, 1.4, -1.5), fov: 65.0 },
+        View { eye: v(0.9, 1.6, 0.9), target: v(3.2, 1.55, 4.2), fov: 65.0 },
+        View { eye: v(1.95, 1.6, 0.6), target: v(1.2, 1.25, -2.5) },
+        View { eye: v(0.75, 1.0, -1.65), target: v(0.83, 0.55, -2.05), fov: 25.0 },
+        View { eye: v(2.9, 5.2, -0.5), target: v(0.9, 4.0, -2.6), fov: 65.0 },
+        View { eye: v(1.6, 5.2, -2.0), target: v(1.75, 4.75, 0.0), fov: 70.0 },
+        View { eye: v(1.7, 9.0, -2.4), target: v(1.7, 0.0, -2.41), fov: 62.0 },
+        View { eye: v(1.7, 1.9, -2.2), target: v(1.15, 1.55, -2.75), fov: 40.0 },
+        View { eye: v(2.3, 1.6, 5.3), target: v(1.45, 1.4, -1.5), fov: 65.0, lamps: 1.0, day: 0.0 },
+        View { eye: v(2.9, 5.2, -0.5), target: v(0.9, 4.0, -2.6), fov: 65.0, lamps: 1.0, day: 0.0 },
+        View { eye: v(19.9, 4.6, 0.9), target: v(19.7, 2.6, -2.2) },
+        View { eye: v(20.3, 1.9, -0.2), target: v(18.9, 1.2, -2.4) },
+        View { eye: v(28.7, 2.6, 2.6), target: v(28.3, 1.5, -1.2) },
+        // The lift.
+        View { eye: v(LIFT_HOUSE + 2.4, 1.6, 1.6), target: v(LIFT_HOUSE + 1.6, 1.3, -1.8), fov: 65.0, ride: 0.0, gate: 1.0 },
+        View { eye: v(LIFT_HOUSE + 1.75, 1.5, -0.35), target: v(LIFT_HOUSE + 1.65, 1.35, -2.4), fov: 60.0, ride: 0.0, gate: 1.0 },
+        View { eye: v(LIFT_HOUSE + 1.75, 1.5, -0.2), target: v(LIFT_HOUSE + 1.7, 1.25, -2.4), fov: 60.0, ride: 0.0 },
+        View { eye: v(LIFT_HOUSE + 2.9, 5.2, -0.4), target: v(LIFT_HOUSE + 1.5, 4.3, -2.2), fov: 65.0, ride: 0.62 },
+        View { eye: v(LIFT_HOUSE + 0.45, 2.7, -3.2), target: v(LIFT_HOUSE + 2.0, 2.6, -2.1), fov: 65.0, ride: 0.35 },
+        View { eye: v(LIFT_HOUSE + 2.6, 5.0, -0.5), target: v(LIFT_HOUSE + 1.6, 4.0, -1.5), fov: 60.0, ride: 0.55 },
+        View { eye: v(LIFT_HOUSE + 2.3, 8.1, -0.5), target: v(LIFT_HOUSE + 1.7, 8.1, -2.3), fov: 65.0, ride: 0.65 },
+        View { eye: v(LIFT_HOUSE + 1.7, 1.6, 0.5), target: v(LIFT_HOUSE + 1.7, 1.2, 3.0), fov: 70.0 },
+        View { eye: v(LIFT_HOUSE + 2.4, 1.6, 1.6), target: v(LIFT_HOUSE + 1.6, 1.3, -1.8), fov: 65.0, ride: 0.0, gate: 1.0, lamps: 1.0, day: 0.0 },
+    ]
+}
+
+/// Ticks for which each view is shown, before the visitor starts to climb.
+const LOOK: u64 = 10
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = views()
+    let i = d.ticks / LOOK
+    let view = if i < all.len() { all[i] } else {
+        let target = d.walker.at.add(v(0.0, 0.8, 0.0))
+        View { eye: v(1.7, d.walker.at.y + 1.7, -1.9).lerp(target, -0.35), target, fov: 55.0 }
+    }
+    if d.motion.ready() { f.add_person(d.walker.gait.body.person(d.motion, stage.Color.hex(0xd9dad8), stage.Color.hex(0x2d2f36))) }
+    f.camera = stage.Camera { eye: view.eye, target: view.target, fov: view.fov }
+    f.mood = stage.Mood {
+        sun: d.scene.lighting.suns[0],
+        sun_strength: 1.12 * view.day,
+        sky_strength: 0.0008 + 0.45 * view.day,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 18.0,
+        far_shadow_area: 60.0,
+        adapt: 1.0,
+        ..stage.Mood.studio()
+    }
+    let back = v(0.0, 0.0, HALL_BACK)
+    for i in 0..2u64 {
+        let .Some(g) = hall().mirror(i) else { continue }
+        let plane = g.plane()
+        f.reflect(stage.MirrorPlane { point: plane.point.add(back), normal: plane.normal }, g.weight(view.eye.sub(back), view.target.sub(view.eye)))
+        f.place(d.scene.model, [stage.Placement { part: d.scene.glass[i], position: back }])
+    }
+    let dark = 0.002 + 0.998 * view.day
+    let model = d.scene.model
+    f.place(model, d.scene.copies)
+    f.place(model, if view.lamps > 0.0 { d.scene.at_night } else { d.scene.by_day })
+    let l = lift()
+    let pose = building.lift_pose(l, l.stops[0] + (l.stops[l.stops.len() - 1] - l.stops[0]) * view.ride, view.gate)
+    let moving: Vec<stage.Placement> = []
+    d.scene.lift.put_moving(mut moving, lift_at(), pose, 0, view.gate * 1.5)
+    f.place(model, moving)
+    // Whoever looks into the open cabin sees its mirror.
+    if view.gate > 0.0 {
+        let plane = building.lift_mirror()
+        let cabin = lift_at().add(pose.cabin)
+        f.reflect(stage.MirrorPlane { point: plane.point.add(cabin), normal: plane.normal }, 10.0)
+        f.place(model, [stage.Placement { part: d.scene.cabin_glass, position: cabin }])
+    }
+    let warm = 0.0004 + 0.004 * view.day
+    f.lamps.push(stage.Lamp { position: lift_at().add(pose.cabin).add(building.lift_lamp()), reach: 2.6, color: stage.Color { r: warm, g: warm * 0.74, b: warm * 0.42 }, size: 0.06 })
+    f.light(d.scene.lighting, [view.lamps, dark])
+}
+
+pub fn v(x: f32, y: f32, z: f32) -> math.Vec3 { building.v3(x, y, z) }

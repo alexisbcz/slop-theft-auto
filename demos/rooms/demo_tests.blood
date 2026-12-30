@@ -1,0 +1,39 @@
+namespace rooms
+
+test "every copy names a part that exists" {
+    let s = Scene.new()
+    for f in s.flats {
+        for r in f.rooms {
+            for c in r.copies { assert c.part.index.to_u64() < s.model.parts.len() }
+        }
+    }
+}
+
+test "a furnished salon with all its doors stays inside its budget" {
+    let s = Scene.new()
+    for i in 0..s.plans.len() {
+        for r in 0..s.plans[i].rooms.len() {
+            let n = s.triangles(i, r)
+            assert n < 250_000
+        }
+    }
+}
+
+/// Triangles drawn for one room: everything in it, and the cases and leaves of every door that leads to it.
+priv fn Scene.triangles(s: Scene, flat: u64, room: u64) -> u64 {
+    let f = s.flats[flat]
+    let sum = s.drawn(f.rooms[room].copies) + s.drawn(f.rooms[room].shell) + s.drawn(f.rooms[room].above)
+    let doors = s.plans[flat].doors
+    let ajar: Vec<stage.Placement> = []
+    for i in 0..doors.len() { if doors[i].rooms.0 == room || doors[i].rooms.1 == room { sum += s.drawn(f.cases[i]) } }
+    for l in f.leaves {
+        if doors[l.door].rooms.0 == room || doors[l.door].rooms.1 == room { l.place(s.plans[flat], 0.0, mut ajar) }
+    }
+    sum + s.drawn(ajar)
+}
+
+priv fn Scene.drawn(s: Scene, copies: [stage.Placement]) -> u64 {
+    let sum: u64 = 0
+    for c in copies { sum += s.model.parts[c.part.index.to_u64()].index_count.to_u64() / 3 }
+    sum
+}

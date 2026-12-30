@@ -1,0 +1,125 @@
+namespace building
+
+// What stands between the castings: handrails, flat rails, posts and feet.
+
+/// Outlines of the handrails, across and up, from a drawing of 1898. The groove sits on the top rail.
+fn iron_handrail_section(kind: IronHandrail, detail: IronDetail) -> Vec<math.Vec2> {
+    let right: [(f32, f32)] = match (kind, detail) {
+        (.Oak, .Near | .Mid | .Street) => [(20.1, 0.0), (20.1, 5.6), (24.0, 16.3), (28.5, 20.3), (29.9, 26.0), (27.9, 31.6), (22.1, 36.8), (13.0, 39.5)]
+        (.Oak, .Far) => [(20.1, 0.0), (29.9, 26.0), (13.0, 39.5)]
+        (.Iron, .Near | .Mid | .Street) => [(17.6, 0.0), (20.5, 5.2), (25.9, 5.2), (27.5, 7.9), (27.1, 10.2), (21.2, 12.9), (17.6, 15.2), (8.2, 18.3)]
+        (.Iron, .Far) => [(17.6, 0.0), (27.5, 8.0), (8.2, 18.3)]
+    }
+    let sink: f32 = if kind == .Oak { 4.0 } else { 0.0 }
+    let out = [v2(p.0, p.1 - sink).scale(0.001) for p in right]
+    for i in 0..right.len() {
+        let p = right[right.len() - 1 - i]
+        out.push(v2(-p.0, p.1 - sink).scale(0.001))
+    }
+    out
+}
+
+/// Handrail and flat rails in one piece from wall to wall, mitred at the corners.
+fn Ironwork.iron_rails(mut w: Ironwork, path: [math.Vec3], base: f32, levels: IronLevels, style: IronStyle) {
+    let from = path[0]
+    let local: Vec<math.Vec3> = [v3(p.x - from.x, 0.0, p.z - from.z) for p in path]
+    // The ends are let into the stone.
+    let n = local.len()
+    local[0] = local[0].sub(local[1].sub(local[0]).normalize_or_zero().scale(0.03))
+    local[n - 1] = local[n - 1].add(local[n - 1].sub(local[n - 2]).normalize_or_zero().scale(0.03))
+    let name = "${iron_round(levels.top)} ${iron_round(levels.bottom_rail)} ${iron_round(levels.band)} ${style.handrail == .Oak}"
+    for p in local { name.push(" ${iron_round(p.x)},${iron_round(p.z)}") }
+    let frame = Frame.at(v3(from.x, base, from.z))
+    let seed = (from.x * 13.0).abs().to_u32()
+    let detail = w.detail
+    let oak = style.handrail == .Oak
+    w.put("handrail $name", IronCopy { mesh: 0, frame, seed, oak, path: path.to_vec() }) { =>
+        let m = Maker.new(if oak { OAK } else { IRON })
+        m.crease = 0.75
+        m.sweep(Sweep { section: iron_handrail_section(style.handrail, detail), path: iron_raised(local, levels.handrail) })
+        std.mem.replace(mut m.mesh, stage.Mesh.new())
+    }
+    w.put("rails $name", IronCopy { mesh: 0, frame, seed, path: path.to_vec() }) { =>
+        let m = Maker.new(IRON)
+        let bars: Vec<(f32, f32)> = []
+        if !levels.framed {
+            bars.push((levels.top_rail, IRON_RAIL))
+            if !levels.stands { bars.push((levels.bottom_rail, IRON_RAIL)) }
+        }
+        if levels.band > 0.0 { bars.push((levels.bottom_rail - levels.band - 0.014, 0.014)) }
+        for (y, height) in bars {
+            let (d, h, b) = (IRON_RAIL_DEPTH * 0.5, height, 0.003f32)
+            let section: Vec<math.Vec2> = if detail != .Far {
+                [v2(-d + b, 0.0), v2(d - b, 0.0), v2(d, b), v2(d, h - b), v2(d - b, h), v2(-d + b, h), v2(-d, h - b), v2(-d, b)]
+            } else { rectangle(v2(-d, 0.0), v2(d, h)) }
+            m.sweep(Sweep { section, path: iron_raised(local, y) })
+        }
+        std.mem.replace(mut m.mesh, stage.Mesh.new())
+    }
+}
+
+fn iron_raised(path: [math.Vec3], y: f32) -> Vec<math.Vec3> { [v3(p.x, y, p.z) for p in path] }
+
+/// A square post with a moulded foot and a collar under the rail. Its origin is on the lowest place of the slab.
+fn Ironwork.iron_post(mut w: Ironwork, r: IronRun, at: f32, base: f32, levels: IronLevels, hangs: bool, seed: u32) {
+    let end = std.f32.min(at + 0.02, r.length())
+    let f = r.frame(end - 0.02, end, base)
+    let p = r.point(at)
+    let slab = if hangs { levels.bottom_rail - 0.02 } else { p.y - base }
+    let detail = w.detail
+    w.put("post ${iron_round(slab)} ${iron_round(levels.top)} $hangs", IronCopy { mesh: 0, frame: Frame { origin: v3(p.x, base, p.z), ..f }, seed, rust: iron_rust(seed) * 0.4 }) { =>
+        let m = Maker.new(IRON)
+        let h = IRON_POST * 0.5
+        let close = detail == .Near
+        m.block(v3(-h, slab, -h), v3(h, levels.handrail + 0.004, h), if close { 0.003 } else { 0.0 })
+        if detail != .Far {
+            let foot: Vec<math.Vec2> = if hangs {
+                [v2(0.0, -0.05), v2(0.014, -0.032), v2(0.008, -0.014), v2(0.02, 0.0), v2(0.012, 0.014)]
+            } else if close {
+                [v2(0.036, -0.004), v2(0.036, 0.010), v2(0.030, 0.014), v2(0.030, 0.020), v2(0.022, 0.030), v2(0.025, 0.038), v2(0.018, 0.048)]
+            } else {
+                [v2(0.036, -0.004), v2(0.036, 0.012), v2(0.018, 0.048)]
+            }
+            m.lathe(Frame.at(v3(0.0, slab, 0.0)), foot, if close { 14 } else { 8 })
+            for y in [levels.casting + 0.02, levels.top_rail - 0.03] {
+                if close {
+                    m.block(v3(-h - 0.005, y - 0.009, -h - 0.005), v3(h + 0.005, y + 0.009, h + 0.005), 0.004)
+                } else {
+                    // A swelling in place of a square ring.
+                    m.lathe(Frame.at(v3(0.0, y, 0.0)), [v2(0.012, -0.012), v2(0.024, 0.0), v2(0.012, 0.012)], 4)
+                }
+            }
+        }
+        iron_stain(mut m.mesh, slab)
+        std.mem.replace(mut m.mesh, stage.Mesh.new())
+    }
+}
+
+/// A turned foot between the slab and the bottom rail, set in the stone.
+fn Ironwork.iron_foot(mut w: Ironwork, f: Frame, height: f32, slab: f32, seed: u32) {
+    let tall = height - slab
+    if tall < 0.012 { return }
+    let detail = w.detail
+    w.put("foot ${iron_round(tall)}", IronCopy { mesh: 0, frame: Frame { origin: f.origin.add(v3(0.0, slab, 0.0)), ..f }, seed, rust: iron_rust(seed) }) { =>
+        let m = Maker.new(IRON)
+        if detail != .Far {
+            let t = tall
+            m.lathe(Frame {}, [v2(0.031, -0.004), v2(0.031, 0.006), v2(0.026, 0.011), v2(0.017, t * 0.42), v2(0.012, t * 0.72), v2(0.016, t * 0.82), v2(0.016, t + 0.002)], if detail == .Near { 14 } else { 8 })
+        } else {
+            m.lathe(Frame {}, [v2(0.031, 0.0), v2(0.013, tall)], 4)
+        }
+        iron_stain(mut m.mesh, 0.0)
+        std.mem.replace(mut m.mesh, stage.Mesh.new())
+    }
+}
+
+/// Most feet hold their paint; every third or fourth lets rust through.
+fn iron_rust(seed: u32) -> f32 {
+    let luck = (seed * 37 + 11) % 100
+    if luck < 30 { 0.05 + luck.to_f32() * 0.005 } else { 0.01 }
+}
+
+/// Dirt and shade gather where iron meets the slab.
+fn iron_stain(mut mesh: stage.Mesh, slab: f32) {
+    for v in mut mesh.vertices { v.open = std.f32.clamp(0.35 + (v.position.y - slab) * 8.0, 0.0, 1.0) }
+}

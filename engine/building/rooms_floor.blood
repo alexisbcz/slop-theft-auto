@@ -1,0 +1,507 @@
+namespace building
+
+// Floors, board by board. Everything is laid out flat in (x, deep), where deep = -z grows away from the street.
+
+/// Sizes of wooden and tiled floors.
+@derive(Copy)
+pub struct FloorSizes {
+    /// Between joint lines of a chevron floor, before it is stretched to fit the room.
+    pub bay: f32 = 0.44
+    /// From the square across the bay.
+    pub angle: f32 = 0.6632
+    pub strip: f32 = 0.08
+    pub herringbone_strip: f32 = 0.07
+    /// Length of a herringbone strip, in strip widths.
+    pub herringbone_ratio: f32 = 6.0
+    /// Border strips along the walls.
+    pub borders: u64 = 2
+    pub board: f32 = 0.095
+    pub clay_tile: f32 = 0.16
+    pub small_tile: f32 = 0.075
+    /// Half the gap between two boards.
+    pub joint: f32 = 0.0004
+    pub bevel: f32 = 0.0011
+}
+
+const PARQUET: f32 = 0.027
+/// A woven panel with the loose strip beside it.
+const PANEL: f32 = 1.0
+const PANEL_PITCH: f32 = 1.09
+
+/// One board or tile. Boards with the same `shape` above 0 are copies of one mesh, moved to `at`.
+priv struct FloorPiece {
+    outline: Vec<math.Vec2>
+    grain: math.Vec2
+    shape: u64
+    at: math.Vec2
+    material: u32
+}
+
+/// A box of floor, low and high corner.
+@derive(Copy)
+priv struct Patch {
+    low: math.Vec2
+    high: math.Vec2
+}
+
+priv fn Patch.outline(p: Patch) -> Vec<math.Vec2> { rectangle(p.low, p.high) }
+
+/// The plane floors are drawn on: x along the street, y away from it, z up.
+priv fn floor_frame() -> Frame { Frame { origin: math.Vec3.ZERO, x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y } }
+
+/// The part of the room that the pattern fills, once border strips are down, and the places it must leave free.
+priv fn floor_pieces(p: Plan, room: u64, s: FloorSizes) -> Vec<FloorPiece> {
+    let r = p.rooms[room].clone()
+    let whole = Patch { low: v2(r.x0, -r.front), high: v2(r.x1, -r.back) }
+    let holes: Vec<Patch> = []
+    let out: Vec<FloorPiece> = []
+    let wooden = r.floor != .ClayTiles && r.floor != .SmallTiles
+    for c in p.chimneys {
+        if c.room != room { continue }
+        hearth_hole(c, s, mut holes, mut out)
+    }
+    let borders: u64 = if !wooden || r.floor == .Boards { 0 } else if r.kind == .GrandSalon || r.kind == .Dining { s.borders } else { 1 }
+    for i in 0..borders { border(whole, i.to_f32() * s.strip, s, holes, mut out) }
+    let edge = borders.to_f32() * s.strip
+    let field = Patch { low: whole.low.add(math.Vec2.splat(edge)), high: whole.high.sub(math.Vec2.splat(edge)) }
+    // Joint lines run from the window into the room, so that light rakes across every strip.
+    let deep = lines_run_deep(p, room)
+    let pattern: Vec<FloorPiece> = match r.floor {
+        .Chevron => chevron(field, deep, s)
+        .Herringbone => herringbone(field, deep, s)
+        .Woven => woven(field)
+        .Boards => long_boards(field, whole.high.y - whole.low.y > whole.high.x - whole.low.x, s, room.to_u32())
+        .ClayTiles => hexagons(field, s.clay_tile, TERRACOTTA)
+        .SmallTiles => hexagons(field, s.small_tile, FLOOR_STONE)
+        .Bare => []
+    }
+    for piece in pattern { keep_inside(piece, field, holes, mut out) }
+    out
+}
+
+priv fn lines_run_deep(p: Plan, room: u64) -> bool {
+    for w in p.windows { if w.room == room { return w.along_x } }
+    p.rooms[room].front - p.rooms[room].back > p.rooms[room].x1 - p.rooms[room].x0
+}
+
+/// The slab and the breast stay free, with one strip as a frame round them.
+priv fn hearth_hole(c: RoomChimney, s: FloorSizes, mut holes: Vec<Patch>, mut out: Vec<FloorPiece>) {
+    let at = v2(c.at.x, -c.at.z)
+    let into = v2(c.faces.x, -c.faces.z)
+    let side = v2(-into.y, into.x)
+    let reach = c.breast + c.hearth_depth
+    let (w, half) = (s.strip, c.hearth_width * 0.5)
+    // Two short strips at the sides, mitred with the long one in front.
+    holes.push(box_of([spot(at, side, into, -half - w, 0.0), spot(at, side, into, half + w, reach + w)]))
+    let pieces = [
+        ([spot(at, side, into, -half - w, 0.0), spot(at, side, into, -half - w, reach + w), spot(at, side, into, -half, reach), spot(at, side, into, -half, 0.0)], into),
+        ([spot(at, side, into, half + w, 0.0), spot(at, side, into, half, 0.0), spot(at, side, into, half, reach), spot(at, side, into, half + w, reach + w)], into),
+        ([spot(at, side, into, -half - w, reach + w), spot(at, side, into, half + w, reach + w), spot(at, side, into, half, reach), spot(at, side, into, -half, reach)], side),
+    ]
+    for (outline, grain) in pieces { out.push(loose(outline.to_vec(), grain, OAK)) }
+}
+
+priv fn spot(at: math.Vec2, side: math.Vec2, into: math.Vec2, u: f32, v: f32) -> math.Vec2 { at.add(side.scale(u)).add(into.scale(v)) }
+
+priv fn box_of(points: [math.Vec2]) -> Patch {
+    let low = points[0]
+    let high = points[0]
+    for q in points {
+        low = low.min(q)
+        high = high.max(q)
+    }
+    Patch { low, high }
+}
+
+priv fn loose(move outline: Vec<math.Vec2>, grain: math.Vec2, material: u32) -> FloorPiece {
+    if signed_area(outline) < 0.0 { outline.reverse() }
+    FloorPiece { outline: move outline, grain, shape: 0, at: math.Vec2.ZERO, material }
+}
+
+/// One ring of strips `in_by` from the walls, mitred in the corners and made of lengths a man can carry.
+priv fn border(whole: Patch, in_by: f32, s: FloorSizes, holes: [Patch], mut out: Vec<FloorPiece>) {
+    let a = Patch { low: whole.low.add(math.Vec2.splat(in_by)), high: whole.high.sub(math.Vec2.splat(in_by)) }.outline()
+    let b = Patch { low: whole.low.add(math.Vec2.splat(in_by + s.strip)), high: whole.high.sub(math.Vec2.splat(in_by + s.strip)) }.outline()
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        let grain = a[j].sub(a[i]).normalize_or_zero()
+        let side = [a[i], a[j], b[j], b[i]]
+        let length = a[i].distance(a[j])
+        let lengths = std.f32.max(1.0, std.f32.round(length / 1.9)).to_u64()
+        let start = a[i].dot(grain)
+        for k in 0..lengths {
+            // Joints of the two rings do not meet.
+            let shift: f32 = if in_by > 0.0 { 0.31 } else { 0.0 }
+            let from = if k == 0 { -1.0 } else { length * k.to_f32() / lengths.to_f32() + shift }
+            let to = if k + 1 == lengths { length + 1.0 } else { length * (k + 1).to_f32() / lengths.to_f32() + shift }
+            let part = cut(cut(side, grain, start + to), grain.neg(), -start - from)
+            keep_inside(loose(move part, grain, OAK), whole, holes, mut out)
+        }
+    }
+}
+
+/// Cuts a piece to the field and round the holes. A piece that loses nothing stays a copy.
+priv fn keep_inside(piece: FloorPiece, field: Patch, holes: [Patch], mut out: Vec<FloorPiece>) {
+    let area = signed_area(piece.outline)
+    let inside = cut_box(piece.outline, field.low, field.high)
+    if inside.len() < 3 { return }
+    let parts: Vec<Vec<math.Vec2>> = [move inside]
+    for h in holes {
+        let next: Vec<Vec<math.Vec2>> = []
+        for part in parts { cut_round(part, h, mut next) }
+        parts = next
+    }
+    for part in parts {
+        if part.len() < 3 { continue }
+        let left = signed_area(part)
+        if left < 0.00006 { continue }
+        let untouched = left > area * 0.99999
+        if untouched {
+            out.push(piece.clone())
+        } else {
+            out.push(FloorPiece { outline: part.clone(), grain: piece.grain, shape: 0, at: math.Vec2.ZERO, material: piece.material })
+        }
+    }
+}
+
+/// The parts of a convex outline outside a box. One straight cut is enough unless the outline goes round a corner.
+priv fn cut_round(outline: [math.Vec2], h: Patch, mut out: Vec<Vec<math.Vec2>>) {
+    let hidden = cut_box(outline, h.low, h.high)
+    let lost = if hidden.len() < 3 { 0.0 } else { signed_area(hidden) }
+    if lost < 0.000001 {
+        out.push(outline.to_vec())
+        return
+    }
+    let left = signed_area(outline) - lost
+    if left < 0.00004 { return }
+    let sides = [(math.Vec2.X, h.low.x), (math.Vec2.X.neg(), -h.high.x), (math.Vec2.Y, h.low.y), (math.Vec2.Y.neg(), -h.high.y)]
+    for (n, limit) in sides {
+        let part = cut(outline, n, limit)
+        if part.len() >= 3 && signed_area(part) > left - 0.00001 {
+            out.push(move part)
+            return
+        }
+    }
+    // Peel the box off side by side.
+    let rest: Vec<math.Vec2> = outline.to_vec()
+    for (n, limit) in sides {
+        let part = cut(rest, n, limit)
+        if part.len() >= 3 { out.push(move part) }
+        rest = cut(rest, n.neg(), -limit)
+        if rest.len() < 3 { return }
+    }
+}
+
+/// Turns pattern coordinates (`a` across the joint lines, `l` along them) into floor coordinates.
+priv fn on_floor(field: Patch, deep: bool, a: f32, l: f32) -> math.Vec2 {
+    if deep { v2(field.low.x + a, field.low.y + l) } else { v2(field.low.x + l, field.low.y + a) }
+}
+
+/// Point de Hongrie: slanted strips whose ends are cut along straight joint lines, so that all tips meet.
+priv fn chevron(field: Patch, deep: bool, s: FloorSizes) -> Vec<FloorPiece> {
+    let size = field.high.sub(field.low)
+    let (across, along) = if deep { (size.x, size.y) } else { (size.y, size.x) }
+    // An even number of bays puts a joint line in the middle of the room.
+    let wish = if across < 3.0 { s.bay * 0.8 } else { s.bay }
+    let bays = std.f32.max(1.0, std.f32.round(across / wish * 0.5)).to_u64() * 2
+    let bay = across / bays.to_f32()
+    let step = s.strip / std.f32.cos(s.angle)
+    let rise = bay * std.f32.tan(s.angle)
+    let out: Vec<FloorPiece> = []
+    let count = std.f32.ceil((along + rise) / step).to_u64() + 1
+    for b in 0..bays {
+        let left = b.to_f32() * bay
+        // Neighbours slope opposite ways. Points of the V look towards the window.
+        let (start, finish) = if b % 2 == 0 { (0.0f32, rise) } else { (rise, 0.0f32) }
+        for i in 0..count {
+            let l = i.to_f32() * step - rise
+            let q = [on_floor(field, deep, left, l + start), on_floor(field, deep, left + bay, l + finish), on_floor(field, deep, left + bay, l + finish + step), on_floor(field, deep, left, l + start + step)]
+            let piece = loose(q.to_vec(), q[1].sub(q[0]).normalize_or_zero(), OAK)
+            piece.shape = 1 + b % 2
+            piece.at = q[0].add(q[2]).scale(0.5)
+            out.push(move piece)
+        }
+    }
+    out
+}
+
+/// Bâtons rompus: strips cut square, each end against the side of the next.
+priv fn herringbone(field: Patch, deep: bool, s: FloorSizes) -> Vec<FloorPiece> {
+    let size = field.high.sub(field.low)
+    let (across, along) = if deep { (size.x, size.y) } else { (size.y, size.x) }
+    let w = s.herringbone_strip
+    let long = w * s.herringbone_ratio
+    let out: Vec<FloorPiece> = []
+    // Strips lie along u and v, which stand at 45 degrees. A pair of strips repeats by (w, w) and by (long, -long).
+    let rows = std.f32.ceil(along / (w * 1.4142135)).to_i32() + 8
+    let columns = std.f32.ceil(across / (long * 1.4142135)).to_i32() + 1
+    for j in -columns..=columns {
+        for i in -8i32..rows {
+            let (u, v) = (i.to_f32() * w + j.to_f32() * long, i.to_f32() * w - j.to_f32() * long)
+            let pair = [
+                (1u64, [zigzag(field, deep, u, v), zigzag(field, deep, u + long, v), zigzag(field, deep, u + long, v + w), zigzag(field, deep, u, v + w)]),
+                (2u64, [zigzag(field, deep, u - w, v), zigzag(field, deep, u - w, v + long), zigzag(field, deep, u, v + long), zigzag(field, deep, u, v)]),
+            ]
+            for (shape, q) in pair {
+                let piece = loose(q.to_vec(), q[1].sub(q[0]).normalize_or_zero(), OAK)
+                piece.shape = shape
+                piece.at = q[0].add(q[2]).scale(0.5)
+                out.push(move piece)
+            }
+        }
+    }
+    out
+}
+
+priv fn zigzag(field: Patch, deep: bool, u: f32, v: f32) -> math.Vec2 {
+    let q = turn_45(v2(u, v))
+    let across = if deep { field.high.x - field.low.x } else { field.high.y - field.low.y }
+    on_floor(field, deep, across * 0.5 + q.x, q.y)
+}
+
+priv fn turn_45(q: math.Vec2) -> math.Vec2 { v2((q.x - q.y) * 0.70710677, (q.x + q.y) * 0.70710677) }
+
+/// Woven panels in frames, laid on the diagonal of the room.
+priv fn woven(field: Patch) -> Vec<FloorPiece> {
+    let out: Vec<FloorPiece> = []
+    let middle = field.low.lerp(field.high, 0.5)
+    let cell = woven_cell()
+    let reach = std.f32.ceil(field.low.distance(field.high) * 0.5 / PANEL_PITCH).to_i32() + 1
+    for i in -reach..=reach {
+        for j in -reach..=reach {
+            let at = middle.add(turn_45(v2(i.to_f32() * PANEL_PITCH, j.to_f32() * PANEL_PITCH)))
+            if at.x < field.low.x - 0.8 || at.x > field.high.x + 0.8 || at.y < field.low.y - 0.8 || at.y > field.high.y + 0.8 { continue }
+            for k in 0..cell.len() {
+                let c = cell[k].clone()
+                let outline = [at.add(turn_45(q)) for q in c.outline]
+                out.push(FloorPiece { outline, grain: turn_45(c.grain), shape: 10 + k, at, material: c.material })
+            }
+        }
+    }
+    out
+}
+
+/// The pieces of one panel around its middle, with the loose strips on two sides.
+priv fn woven_cell() -> Vec<FloorPiece> {
+    let out: Vec<FloorPiece> = []
+    let (o, n) = (PANEL * 0.5, PANEL * 0.5 - 0.085)
+    let outer = rectangle(v2(-o, -o), v2(o, o))
+    let inner = rectangle(v2(-n, -n), v2(n, n))
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        out.push(loose([outer[i], outer[j], inner[j], inner[i]], outer[j].sub(outer[i]).normalize_or_zero(), OAK))
+    }
+    let far = PANEL_PITCH - o
+    out.push(loose(rectangle(v2(o, -o), v2(far, o)), math.Vec2.Y, OAK))
+    out.push(loose(rectangle(v2(-o, o), v2(o, far)), math.Vec2.X, OAK))
+    out.push(loose(rectangle(v2(o, o), v2(far, far)), math.Vec2.X, OAK))
+    // Bars at 45 degrees on centres of 235 pass over and under each other.
+    let (pitch, b) = (0.235f32, 0.0425f32)
+    for i in -3i32..=3 {
+        for j in -3i32..=3 {
+            let (u, v) = (i.to_f32() * pitch, j.to_f32() * pitch)
+            if (i + j) & 1 == 0 {
+                add_slanted(mut out, n, v2(u - pitch + b, v - b), v2(u + pitch - b, v + b), math.Vec2.X)
+            } else {
+                add_slanted(mut out, n, v2(u - b, v - pitch + b), v2(u + b, v + pitch - b), math.Vec2.Y)
+            }
+            // The square between four bars holds one board or two, with the grain turned from square to square.
+            let (low, high) = (v2(u + b, v + b), v2(u + pitch - b, v + pitch - b))
+            let flip = (i + j) & 1 == 0
+            let grain = if flip { math.Vec2.X } else { math.Vec2.Y }
+            if (i * 3 + j * 5) & 3 == 0 {
+                let mid = low.lerp(high, 0.5)
+                if flip {
+                    add_slanted(mut out, n, low, v2(high.x, mid.y), grain)
+                    add_slanted(mut out, n, v2(low.x, mid.y), high, grain)
+                } else {
+                    add_slanted(mut out, n, low, v2(mid.x, high.y), grain)
+                    add_slanted(mut out, n, v2(mid.x, low.y), high, grain)
+                }
+            } else {
+                add_slanted(mut out, n, low, high, grain)
+            }
+        }
+    }
+    out
+}
+
+/// A box on the slanted grid of a panel, cut to the inside of its frame.
+priv fn add_slanted(mut list: Vec<FloorPiece>, n: f32, low: math.Vec2, high: math.Vec2, grain: math.Vec2) {
+    let part = cut_box([turn_45(c) for c in rectangle(low, high)], v2(-n, -n), v2(n, n))
+    if part.len() >= 3 && signed_area(part) > 0.0001 { list.push(loose(move part, turn_45(grain), OAK)) }
+}
+
+/// Two pegs at every crossing of a panel, as small dark discs.
+priv fn woven_pegs(mut m: Maker, f: Frame) {
+    let (pitch, n) = (0.235f32, PANEL * 0.5 - 0.1)
+    for i in -2i32..=2 {
+        for j in -2i32..=2 {
+            let along = if (i + j) & 1 == 0 { math.Vec2.Y } else { math.Vec2.X }
+            for side in [-0.0175f32, 0.0175] {
+                let at = turn_45(v2(i.to_f32() * pitch, j.to_f32() * pitch).add(along.scale(side)))
+                if at.x.abs() > n || at.y.abs() > n { continue }
+                m.polygon(circle(at, 0.0045, 7), Frame { origin: f.point(v3(0.0, 0.0, 0.0005)), ..f }, true)
+            }
+        }
+    }
+}
+
+/// Plain boards along the room, with joints at random places.
+priv fn long_boards(field: Patch, deep: bool, s: FloorSizes, seed: u32) -> Vec<FloorPiece> {
+    let size = field.high.sub(field.low)
+    let (across, along) = if deep { (size.x, size.y) } else { (size.y, size.x) }
+    let rows = std.f32.max(1.0, std.f32.round(across / s.board)).to_u64()
+    let w = across / rows.to_f32()
+    let out: Vec<FloorPiece> = []
+    for r in 0..rows {
+        let l = -room_luck(seed + 7, r.to_u32()) * 1.8
+        let k: u32 = 0
+        while l < along {
+            let next = l + 0.8 + 1.6 * room_luck(seed + 100 + r.to_u32(), k)
+            let a = r.to_f32() * w
+            let q = [on_floor(field, deep, a, l), on_floor(field, deep, a, next), on_floor(field, deep, a + w, next), on_floor(field, deep, a + w, l)]
+            out.push(loose(q.to_vec(), q[1].sub(q[0]).normalize_or_zero(), OAK))
+            l = next
+            k += 1
+        }
+    }
+    out
+}
+
+/// Six-sided tiles, `flat` from side to side.
+priv fn hexagons(field: Patch, flat: f32, material: u32) -> Vec<FloorPiece> {
+    let radius = flat / 1.7320508
+    let size = field.high.sub(field.low)
+    let out: Vec<FloorPiece> = []
+    for r in 0..=std.f32.ceil(size.y / (radius * 1.5)).to_u64() {
+        for c in 0..=std.f32.ceil(size.x / flat).to_u64() {
+            let at = field.low.add(v2((c.to_f32() + (r % 2).to_f32() * 0.5) * flat, r.to_f32() * radius * 1.5))
+            let q = [at.add(v2(std.f32.sin(k.to_f32() * TURN / 6.0), -std.f32.cos(k.to_f32() * TURN / 6.0)).scale(radius)) for k in 0..6u64]
+            out.push(loose(move q, math.Vec2.X, material))
+        }
+    }
+    out
+}
+
+/// Boards in a doorway or a window recess, along the wall, where the pattern of the room stops.
+priv fn threshold(p: Patch, along_x: bool, material: u32, mut out: Vec<FloorPiece>) {
+    let size = p.high.sub(p.low)
+    let depth = if along_x { size.y } else { size.x }
+    // One slab of stone, or boards.
+    let rows = if material == OAK { std.f32.max(1.0, std.f32.round(depth / 0.1)).to_u64() } else { 1 }
+    for r in 0..rows {
+        let (a, b) = (depth * r.to_f32() / rows.to_f32(), depth * (r + 1).to_f32() / rows.to_f32())
+        let (low, high) = if along_x { (v2(p.low.x, p.low.y + a), v2(p.high.x, p.low.y + b)) } else { (v2(p.low.x + a, p.low.y), v2(p.low.x + b, p.high.y)) }
+        out.push(loose(rectangle(low, high), if along_x { math.Vec2.X } else { math.Vec2.Y }, material))
+    }
+}
+
+/// The floor in a doorway.
+priv fn door_threshold(d: RoomDoor, s: FloorSizes) -> stage.Mesh {
+    let pieces: Vec<FloorPiece> = []
+    let half = d.width * 0.5 + 0.01
+    threshold(across_wall(d.along_x, d.center, half, d.near, d.far), d.along_x, OAK, mut pieces)
+    let m = Maker.new(OAK)
+    for q in pieces {
+        m.next_piece()
+        put_board(mut m, floor_frame(), inset(q.outline, s.joint), q.grain, s.bevel, PARQUET)
+    }
+    m.mesh
+}
+
+/// Floor pieces in the window recesses of a room.
+priv fn threshold_pieces(p: Plan, room: u64) -> Vec<FloorPiece> {
+    let out: Vec<FloorPiece> = []
+    let tiled = p.rooms[room].floor == .ClayTiles || p.rooms[room].floor == .SmallTiles
+    for w in p.windows {
+        if w.room != room || !p.rooms[room].has_floor() { continue }
+        let sign: f32 = if w.outside > w.inside { 1.0 } else { -1.0 }
+        let half = window_hole_half(p, w)
+        threshold(across_wall(w.along_x, w.center, half, w.inside, w.inside + sign * w.recess()), w.along_x, if tiled { FLOOR_STONE } else { OAK }, mut out)
+    }
+    out
+}
+
+priv fn across_wall(along_x: bool, center: f32, half: f32, a: f32, b: f32) -> Patch {
+    if along_x {
+        box_of([v2(center - half, -a), v2(center + half, -b)])
+    } else {
+        box_of([v2(a, -(center - half)), v2(b, -(center + half))])
+    }
+}
+
+priv fn middle_of(outline: [math.Vec2]) -> math.Vec2 {
+    let sum = math.Vec2.ZERO
+    for q in outline { sum = sum.add(q) }
+    sum.scale(1.0 / outline.len().to_f32())
+}
+
+/// How boards differ: brightness, warmth, one in fifteen dark, one in twenty-five pale.
+priv fn board_tint(base: stage.Color, seed: u32, i: u32) -> stage.Color {
+    let value = 0.88 + 0.24 * room_luck(seed, i)
+    let odd = room_luck(seed + 1, i)
+    if odd < 0.066 { value *= 0.78 } else if odd > 0.96 { value *= 1.18 }
+    let warm = (room_luck(seed + 2, i) - 0.5) * 0.10
+    stage.Color { r: base.r * value * (1.0 + warm), g: base.g * value, b: base.b * value * (1.0 - warm) }
+}
+
+/// Puts the floor of one room into the model and returns its copies.
+priv fn lay_floor(mut model: stage.Model, p: Plan, room: u64, s: FloorSizes, base: stage.Color, seed: u32) -> Vec<stage.Placement> {
+    let copies: Vec<stage.Placement> = []
+    let r = p.rooms[room].clone()
+    if !r.has_floor() { return copies }
+    let pieces = floor_pieces(p, room, s)
+    for t in threshold_pieces(p, room) { pieces.push(t.clone()) }
+    let f = floor_frame()
+    let tiled = r.floor == .ClayTiles || r.floor == .SmallTiles
+    let depth: f32 = if tiled { 0.004 } else { PARQUET }
+    let white = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+    // Shapes seen so far, and their parts.
+    let known: Vec<(u64, stage.PartId)> = []
+    let cut_pieces = Maker.new(OAK)
+    for i in 0..pieces.len() {
+        let q = pieces[i].clone()
+        if q.shape == 0 || tiled {
+            cut_pieces.material = q.material
+            cut_pieces.next_piece()
+            put_board(mut cut_pieces, f, inset(q.outline, s.joint), q.grain, s.bevel, if q.material == OAK { PARQUET } else { depth })
+            continue
+        }
+        let part = for k in known { if k.0 == q.shape { break Option.Some(k.1) } } else { Option.None }
+        let id = match part {
+            .Some(id) => id
+            .None => {
+                let m = Maker.new(q.material)
+                put_board(mut m, f, inset([c.sub(q.at) for c in q.outline], s.joint), q.grain, s.bevel, PARQUET)
+                let id = model.add(m.mesh, .Solid)
+                known.push((q.shape, id))
+                id
+            }
+        }
+        // Every strip lies a hair out of level, so each catches the window on its own.
+        let n = i.to_u32()
+        let axis = f.direction(v3(q.grain.x, q.grain.y, 0.0))
+        let tilt = math.Quat.from_axis_angle(axis, (room_luck(seed + 3, n) - 0.5) * 0.013)
+        // A piece of a panel turns about its own middle, not the panel's.
+        let own = f.direction(middle_of(q.outline).sub(q.at).extend(0.0))
+        copies.push(stage.Placement { part: id, position: f.point(v3(q.at.x, q.at.y, 0.0)).add(own).sub(tilt.mul_vec3(own)), rotation: tilt, tint: board_tint(base, seed, n), seed: n + seed })
+    }
+    copies.push(stage.Placement { part: model.add(cut_pieces.mesh, .Solid), position: math.Vec3.ZERO, tint: if tiled { white } else { base }, seed })
+
+    if r.floor == .Woven {
+        let pegs = Maker.new(WALNUT)
+        woven_pegs(mut pegs, Frame { x: f.direction(v3(0.70710677, 0.70710677, 0.0)), y: f.direction(v3(-0.70710677, 0.70710677, 0.0)), ..f })
+        let id = model.add(pegs.mesh, .Solid)
+        for q in pieces { if q.shape == 10 { copies.push(stage.Placement { part: id, position: f.point(v3(q.at.x, q.at.y, 0.0)), tint: stage.Color { r: 0.3, g: 0.3, b: 0.3 } }) } }
+    }
+
+    // What shows between the boards, and under a slab that is not there yet.
+    let under = Maker.new(if tiled { PLASTER } else { IRON })
+    under.open = 0.3
+    let y = if tiled { -0.0016 } else { -PARQUET }
+    under.quad(v3(r.x0 - 0.02, y, r.front + 0.02), v3(r.x1 + 0.02, y, r.front + 0.02), v3(r.x1 + 0.02, y, r.back - 0.02), v3(r.x0 - 0.02, y, r.back - 0.02))
+    copies.push(stage.Placement { part: model.add(under.mesh, .Solid), position: math.Vec3.ZERO, tint: if tiled { stage.Color.hex(0xb8b0a2) } else { white } })
+    copies
+}

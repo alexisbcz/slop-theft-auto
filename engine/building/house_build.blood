@@ -1,0 +1,562 @@
+namespace building
+
+// Turns a [[House]] into meshes, in groups that a scene can draw or leave out: the front near or far, the courtyard side,
+// each storey room by room, each flight of the stair. All copies stand on the axes of the house.
+
+pub struct HouseWork {
+    /// Stone, roof, windows and railings seen from the street, in full and simple.
+    pub front: Vec<stage.Placement>
+    pub front_far: Vec<stage.Placement>
+    /// The same behind, once.
+    pub yard: Vec<stage.Placement>
+    /// Walls and slabs that nobody sees, but which stop light.
+    pub core: Vec<stage.Placement>
+    pub storeys: Vec<HouseStorey>
+    /// The detailed flat once more, plainer, for those who see it from the street.
+    pub flat_far: HouseStorey
+    /// Flight and landing, with the walls of the cage beside them.
+    pub flights: Vec<Vec<stage.Placement>>
+    /// Milky glass of the stair, by day and at night.
+    pub day: Vec<stage.Placement>
+    pub night: Vec<stage.Placement>
+    /// Lanterns and globes of passage, hall and stair. They burn all day: hardly any sun comes in there.
+    pub globes: Vec<stage.Placement>
+    /// Daylight that the milky glass spreads.
+    pub glow: Vec<stage.Lamp>
+    /// Doors of the flats on their landings, by storey. The first is the door from the passage into the hall.
+    pub doors: Vec<HouseDoor>
+    pub hall: Hall
+    pub hall_glass: Vec<stage.PartId>
+    /// The carriage door, and the window you can step through to the balcony.
+    pub gate: HouseSwing
+    pub casement: HouseSwing
+    pub shelf: HouseShelf
+    pub mirrors: Vec<HouseMirror>
+    pub lamps: Vec<HouseLamp>
+    /// Balconies and window guards. Ask it for what an eye sees.
+    pub iron: IronScene
+}
+
+pub struct HouseStorey {
+    /// In the order of the plan's rooms. Bounding walls, floor, ceiling and everything fixed in them.
+    pub rooms: Vec<Vec<stage.Placement>>
+    /// Chandeliers and lanterns, by room. Kept apart: a lamp in the middle of one would be shaded by it.
+    pub fittings: Vec<Vec<stage.Placement>>
+    /// Linings of the doors, in the order of the plan's doors.
+    pub cases: Vec<Vec<stage.Placement>>
+    pub leaves: Vec<FlatLeaf>
+}
+
+/// Something with leaves that open.
+pub struct HouseSwing { stock: u64, at: Frame, paint: stage.Color }
+
+pub struct HouseMirror { pub mirror: Mirror, pub glass: stage.Placement, pub storey: u64 }
+
+@derive(Copy)
+pub struct HouseLamp { pub lamp: stage.Lamp, pub storey: u64, pub room: u64 }
+
+const HOUSE_WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+/// The leaves of one opening, open by `angles`, with all that is fixed in it.
+pub fn HouseWork.swing(w: HouseWork, s: HouseSwing, angles: [f32], mut out: Vec<stage.Placement>) {
+    for c in w.shelf.stocks[s.stock].copies(s.at, angles, s.paint, 1) { out.push(c) }
+}
+
+fn house_lift(copies: [stage.Placement], up: f32, mut out: Vec<stage.Placement>) {
+    for c in copies { out.push(stage.Placement { position: c.position.add(v3(0.0, up, 0.0)), ..c }) }
+}
+
+/// Puts a mesh on an upright frame.
+fn house_put(mut model: stage.Model, mesh: stage.Mesh, layer: stage.Layer, f: Frame, tint: stage.Color, mut out: Vec<stage.Placement>) {
+    if mesh.indices.is_empty() { return }
+    out.push(stage.Placement { part: model.add(mesh, layer), position: f.origin, rotation: turn_to(f.z), tint })
+}
+
+/// Everything. `near` is the storey whose flat is made in full detail.
+pub fn build_house(mut model: stage.Model, h: House, near: u64) -> HouseWork {
+    let w = HouseWork {
+        front: [], front_far: [], yard: [], core: [], storeys: [], flat_far: HouseStorey { rooms: [], fittings: [], cases: [], leaves: [] }, flights: [], day: [], night: [], globes: [], glow: [], doors: [], hall: h.hall(), hall_glass: [], mirrors: [], lamps: [],
+        iron: iron_scene([StoneFront { facade: h.front.clone(), frame: Frame {} }], IronDress {}, mut model, Frame {}, IRON_BLACK),
+        gate: HouseSwing { stock: 0, at: Frame {}, paint: NO_TINT }, casement: HouseSwing { stock: 0, at: Frame {}, paint: NO_TINT }, shelf: HouseShelf.new(),
+    }
+    let here = Frame {}
+    for c in stonework(h.front, .Near).place(mut model, here) { w.front.push(c) }
+    for c in stonework(h.front, .Far).place(mut model, here) { w.front_far.push(c) }
+    for c in roof(h.roof, .Near).place(mut model, here) { w.front.push(c) }
+    for c in roof(h.roof, .Far).place(mut model, here) { w.front_far.push(c) }
+    w.windows(mut model, h, near)
+    w.yard_wall(mut model, h)
+    w.sides(mut model, h)
+    for i in 0..h.flats.len() {
+        house_lift_core(mut model, h, i, mut w.core)
+        w.storeys.push(if i == 0 { house_ground(mut model, h, mut w.lamps) } else { house_storey(mut model, h, i, if i == near { .Near } else { .Far }, mut w.mirrors, mut w.lamps) })
+    }
+    let mirrors: Vec<HouseMirror> = []
+    let lamps: Vec<HouseLamp> = []
+    w.flat_far = house_storey(mut model, h, near, .Far, mut mirrors, mut lamps)
+    w.stairs(mut model, h, near)
+    w.entrance(mut model, h)
+    w
+}
+
+fn house_lift_core(mut model: stage.Model, h: House, i: u64, mut out: Vec<stage.Placement>) {
+    let up = Frame.at(v3(0.0, h.floor(i), 0.0))
+    house_put(mut model, wall_core(h.flats[i]), .Solid, up, HOUSE_WHITE, mut out)
+}
+
+/// The two party walls, and what closes the cage of the stair under the attic.
+fn HouseWork.sides(mut w: HouseWork, mut model: stage.Model, h: House) {
+    let m = Maker.new(RENDER)
+    let (x, y, z) = (h.front.width(), h.front.eaves, -HOUSE_DEPTH + HOUSE_YARD_REVEAL)
+    m.quad(v3(0.0, 0.0, z), v3(0.0, 0.0, -HOUSE_REVEAL), v3(0.0, y, -HOUSE_REVEAL), v3(0.0, y, z))
+    m.quad(v3(x, 0.0, -HOUSE_REVEAL), v3(x, 0.0, z), v3(x, y, z), v3(x, y, -HOUSE_REVEAL))
+    house_put(mut model, m.mesh, .Solid, Frame {}, HOUSE_WHITE, mut w.core)
+}
+
+/// Windows in every hole of the front, the yard and the roof, shopfronts, and the carriage door.
+fn HouseWork.windows(mut w: HouseWork, mut model: stage.Model, h: House, near: u64) {
+    for o in opening_frames(h.front) {
+        let seed = h.seed + (o.storey_index * 31 + o.bay).to_u32()
+        if o.storey_index == 0 {
+            w.street_floor(mut model, o, seed)
+            continue
+        }
+        let made = window_for(o.storey, o.width, o.height)
+        let name = "window ${house_size(o.width, o.height)} ${o.storey.sill}"
+        // The grand salon's second window opens on the balcony.
+        if o.storey_index == near && o.bay == 1 {
+            let stock = w.shelf.get(mut model, name) { window_joinery(made, .Near) }
+            w.casement = HouseSwing { stock, at: o.frame, paint: old_white() }
+            continue
+        }
+        w.shelf.put(mut model, name, o.frame, old_white(), seed, mut w.front) { window_joinery(made, .Near) }
+        w.shelf.put(mut model, "far $name", o.frame, old_white(), seed, mut w.front_far) { window_joinery(made, .Far) }
+    }
+    for i in 0..h.yard.len() {
+        let o = h.yard[i].clone()
+        if o.kind != .Window { continue }
+        // The frame ends where the plaster of the rooms begins.
+        let made = Window { set_back: HOUSE_YARD_REVEAL - 0.054, sill: o.frame.origin.y - h.floor(o.storey), ..kitchen_window(o.width, o.height) }
+        w.shelf.put(mut model, "yard ${house_size(o.width, o.height)}", o.frame, old_white(), i.to_u32(), mut w.yard) { window_joinery(made, .Near) }
+    }
+    for o in h.roof.opening_frames() {
+        let seed = h.seed + 400 + o.bay.to_u32()
+        let made = dormer_window(o.width, o.height)
+        let size = house_size(o.width, o.height)
+        if o.court {
+            w.shelf.put(mut model, "dormer far $size", o.frame, old_white(), seed, mut w.yard) { window_joinery(made, .Far) }
+        } else {
+            w.shelf.put(mut model, "dormer $size", o.frame, old_white(), seed, mut w.front) { window_joinery(made, .Near) }
+            w.shelf.put(mut model, "dormer far $size", o.frame, old_white(), seed, mut w.front_far) { window_joinery(made, .Far) }
+        }
+    }
+}
+
+/// A shop, or the carriage door with its guard posts and the number of the house.
+fn HouseWork.street_floor(mut w: HouseWork, mut model: stage.Model, o: StoneOpening, seed: u32) {
+    let b = o.bay
+    if o.door {
+        let stock = w.shelf.get(mut model, "gate") { carriage_door(o.width, o.height, .Near) }
+        w.gate = HouseSwing { stock, at: o.frame, paint: door_green() }
+        for x in [-1.0f32, 1.0] { w.shelf.put(mut model, "post", house_beside(o.frame, x * (o.width * 0.5 - 0.09), 0.0, -0.09), NO_TINT, 1, mut w.front) { guard_post(.Near) } }
+        w.shelf.put(mut model, "plate", house_beside(o.frame, o.width * 0.5 + 0.25, 2.45, 0.0), NO_TINT, 1, mut w.front) { number_plate("27") }
+        return
+    }
+    let signs: [str; 5] = ["LIVRES", "VINS", "FLEURS", "", "TABAC"]
+    let paints = [door_brown(), door_red(), door_green(), door_green(), door_blue()]
+    let shop = Shopfront { sign: signs[b].clone(), number: "27", door: if b == 0 { .Left } else { .Right }, seed }
+    w.shelf.put(mut model, "shop $b", o.frame, paints[b], seed, mut w.front) { shopfront(shop, .Near) }
+    w.shelf.put(mut model, "far shop $b", o.frame, paints[b], seed, mut w.front_far) { shopfront(shop, .Far) }
+    w.shelf.put(mut model, "goods $b", o.frame, NO_TINT, seed, mut w.front) { shop_goods(shop, .Near) }
+}
+
+/// The courtyard side in one sheet of render, because the stair windows ignore the storeys: face, reveals, sills, and the
+/// plaster behind.
+fn HouseWork.yard_wall(mut w: HouseWork, mut model: stage.Model, h: House) {
+    let (wide, high) = (h.front.width(), h.front.eaves)
+    let m = Maker.new(RENDER)
+    // Seen from the yard: x from the right end of the front to the left.
+    let f = Frame { origin: v3(wide, 0.0, -HOUSE_DEPTH), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z }
+    let back = Frame { origin: f.point(v3(0.0, 0.0, -HOUSE_YARD_REVEAL)), ..f }
+    let holes: Vec<Vec<math.Vec2>> = []
+    // A door reaches the ground, but a hole may not touch the outline.
+    for o in h.yard { holes.push([v2(p.x, std.f32.max(p.y, 0.0005)) for p in o.outline]) }
+    m.polygon_with_holes(rectangle(v2(0.0, 0.0), v2(wide, high)), holes, f, true)
+    m.paint(PLASTER)
+    m.polygon_with_holes(rectangle(v2(0.0, 0.0), v2(wide, high)), holes, back, false)
+    for i in 0..holes.len() {
+        let o = h.yard[i].clone()
+        let hole = holes[i].clone()
+        hole.reverse()
+        m.paint(RENDER)
+        m.open = 0.85
+        m.wall(hole, f, -HOUSE_YARD_REVEAL, 0.0)
+        if o.kind == .Window || o.kind == .Stair {
+            m.paint(WORN_STONE)
+            m.open = 1.0
+            let sill = section_mm([(0.0, 12.0), (52.0, 0.0), (58.0, -6.0), (58.0, -58.0), (46.0, -64.0), (30.0, -64.0), (0.0, -66.0)])
+            // The sill of a stair window climbs with the flight.
+            let (a, b) = (o.outline[0], o.outline[1])
+            let low = std.f32.min(a.y, b.y)
+            let line = Frame { origin: f.point(v3((a.x + b.x) * 0.5, low, 0.0)), ..f }
+            let one = Maker.new(WORN_STONE)
+            one.moulding(sill, -0.012, -o.width * 0.5 - 0.09, o.width * 0.5 + 0.09, .Return, .Return)
+            m.append(one.mesh, line)
+        }
+        m.open = 1.0
+    }
+    let crown = Maker.new(STONE)
+    crown.moulding(crown_section(.Band), high, 0.0, wide, .Butt, .Butt)
+    crown.moulding(string_section(0.18, 0.08), h.floor(1), 0.0, wide, .Butt, .Butt)
+    m.append(crown.mesh, f)
+    house_put(mut model, m.mesh, .Solid, Frame {}, HOUSE_WHITE, mut w.yard)
+    // What fills the wall between the stair and the yard.
+    let core = Maker.new(PLASTER)
+    let cage = Stair {}
+    let (a, b) = (wide - HOUSE_CAGE_LEFT - cage.cage_width, wide - HOUSE_CAGE_LEFT)
+    let through: Vec<Vec<math.Vec2>> = []
+    for k in 0..holes.len() { if h.yard[k].kind == .Stair { through.push(holes[k].clone()) } }
+    core.plate_with_holes(rectangle(v2(a, 0.0), v2(b, h.floor(h.front.walls()))), through, Frame { origin: f.point(v3(0.0, 0.0, -HOUSE_YARD_WALL + 0.003)), ..f }, HOUSE_YARD_WALL - HOUSE_YARD_REVEAL - 0.006)
+    house_put(mut model, core.mesh, .Solid, Frame {}, HOUSE_WHITE, mut w.core)
+}
+
+/// The rooms of one storey with their fireplaces, mirrors and lamps.
+fn house_storey(mut model: stage.Model, h: House, i: u64, detail: Detail, mut mirrors: Vec<HouseMirror>, mut lamps: Vec<HouseLamp>) -> HouseStorey {
+    let p = h.flats[i].clone()
+    let up = h.floor(i)
+    let seed = h.seed * 7919 + i.to_u32() * 100_000
+    let s = HouseStorey { rooms: [], fittings: [], cases: [], leaves: [] }
+    for r in 0..p.rooms.len() {
+        let list: Vec<stage.Placement> = []
+        let main = p.rooms[r].name == "main_stair" || p.rooms[r].kind == .Court
+        // The stair brings the walls of its own cage.
+        if !main {
+            let room = house_room(mut model, p, r, detail, seed + r.to_u32() * 1000)
+            house_lift(room.shell, up, mut list)
+            house_lift(room.above, up, mut list)
+            house_lift(room.copies, up, mut list)
+        }
+        s.rooms.push(move list)
+    }
+    let white = paint_tint(0xe9e5da)
+    for k in 0..p.doors.len() {
+        let d = p.doors[k].clone()
+        let f = door_frame(p, d)
+        let other = if d.into == d.rooms.0 { d.rooms.1 } else { d.rooms.0 }
+        let (a, b) = (room_style(p, d.into), room_style(p, other))
+        // The stair brings the doors of its landings.
+        if p.rooms[d.rooms.0].name == "main_stair" || p.rooms[d.rooms.1].name == "main_stair" {
+            s.cases.push([])
+            continue
+        }
+        let list: Vec<stage.Placement> = []
+        let case = door_case(d, (p.clear - cornice_drop(a.cornice), p.clear - cornice_drop(b.cornice)), (a.caps, b.caps), detail)
+        list.push(on(f, model.add(case, .Solid), white))
+        list.push(stage.Placement { part: model.add(door_threshold(d, FloorSizes {}), .Solid), position: math.Vec3.ZERO, tint: a.oak, seed: seed + k.to_u32() })
+        let lifted: Vec<stage.Placement> = []
+        house_lift(list, up, mut lifted)
+        s.cases.push(move lifted)
+        for l in 0..d.leaves() {
+            let leaf = d.leaf(l, detail)
+            let glass: Option<stage.PartId> = match leaf.glass {
+                .Some(g) => .Some(model.add(g, .Glass))
+                .None => .None
+            }
+            s.leaves.push(FlatLeaf { door: k, leaf: l, wood: model.add(leaf.wood, .Solid), metal: model.add(leaf.metal, .Solid), glass, tint: white })
+        }
+    }
+    s.hearths(mut model, h, i, detail, mut mirrors)
+    s.lights(mut model, h, i, detail, mut lamps)
+    s
+}
+
+/// Fireplace, slab, mirror and clock on every chimney breast.
+fn HouseStorey.hearths(mut s: HouseStorey, mut model: stage.Model, h: House, i: u64, detail: Detail, mut mirrors: Vec<HouseMirror>) {
+    let p = h.flats[i].clone()
+    let frames = chimney_frames(p)
+    for k in 0..frames.len() {
+        let c = p.chimneys[k]
+        let best = p.rooms[c.room].kind == .GrandSalon || p.rooms[c.room].kind == .Dining
+        let fire = Fireplace { style: if best { .Fluted } else { .Bracket }, marble: if p.rooms[c.room].kind == .Dining { DARK_MARBLE } else { WHITE_MARBLE }, detail }
+        let at = Frame { origin: frames[k].origin.add(v3(0.0, h.floor(i), 0.0)), ..frames[k] }
+        house_put(mut model, fireplace(fire), .Solid, at, HOUSE_WHITE, mut s.rooms[c.room])
+        house_put(mut model, hearth_slab(fire), .Solid, at, HOUSE_WHITE, mut s.rooms[c.room])
+        let shelf = fire.shelf().y
+        // Up to the frieze under the cornice, with the crest.
+        let room = p.clear - shelf - 0.45 - MIRROR_CREST
+        let glass = Mirror { style: if best { .Crested } else { .Rounded }, width: std.f32.min(1.2, fire.shelf().x - 0.12), height: std.f32.min(1.75, room), detail }
+        let stand = Frame { origin: at.point(v3(0.0, shelf, 0.0)), ..at }
+        house_put(mut model, mirror_frame(glass), .Solid, stand, HOUSE_WHITE, mut s.rooms[c.room])
+        house_put(mut model, mirror_glass(glass), .Mirror, stand, HOUSE_WHITE, mut s.rooms[c.room])
+        mirrors.push(HouseMirror { mirror: glass, glass: s.rooms[c.room][s.rooms[c.room].len() - 1], storey: i })
+        if best && detail == .Near { house_put(mut model, mantel_clock(10.15, detail), .Solid, Frame { origin: stand.point(v3(0.0, 0.0, 0.15)), ..stand }, HOUSE_WHITE, mut s.rooms[c.room]) }
+    }
+}
+
+/// A chandelier in each good room, a lantern in the gallery.
+fn HouseStorey.lights(mut s: HouseStorey, mut model: stage.Model, h: House, i: u64, detail: Detail, mut lamps: Vec<HouseLamp>) {
+    let p = h.flats[i].clone()
+    for r in 0..p.rooms.len() {
+        s.fittings.push([])
+        let kind = p.rooms[r].kind
+        if !p.rooms[r].has_floor() { continue }
+        let drop = std.f32.min(p.clear - 2.12, 1.1)
+        let fit: Fitting = match kind {
+            .GrandSalon => chandelier(Chandelier { style: .Crystal, drop, detail })
+            .PetitSalon | .Dining | .Bedroom => chandelier(Chandelier { arms: 6, across: 0.62, drop, detail })
+            .Gallery => lantern(Lantern { drop: std.f32.min(drop, 0.8), detail })
+            _ => continue
+        }
+        let at = Frame.at(ceiling_middle(p, r).add(v3(0.0, h.floor(i), 0.0)))
+        house_put(mut model, fit.mesh, .Solid, at, HOUSE_WHITE, mut s.fittings[r])
+        house_put(mut model, fit.crystal, .Glass, at, HOUSE_WHITE, mut s.fittings[r])
+        lamps.push(HouseLamp { lamp: fit.one_lamp_at(at.origin, math.Quat.IDENTITY), storey: i, room: r })
+    }
+}
+
+/// Shops, lodge and stores. Passage and hall are made by [[HouseWork.entrance]].
+fn house_ground(mut model: stage.Model, h: House, mut lamps: Vec<HouseLamp>) -> HouseStorey {
+    let p = h.flats[0].clone()
+    let s = HouseStorey { rooms: [], fittings: [], cases: [], leaves: [] }
+    for r in 0..p.rooms.len() {
+        s.fittings.push([])
+        let list: Vec<stage.Placement> = []
+        let name = p.rooms[r].name.clone()
+        if name == "passage" || name == "hall" || name == "main_stair" || name == "stair_wall" {
+            s.rooms.push([])
+            continue
+        }
+        let room = build_room(mut model, p, r, .Far, h.seed + r.to_u32() * 1000)
+        for c in room.shell { list.push(c) }
+        for c in room.above { list.push(c) }
+        for c in room.copies { list.push(c) }
+        if name.starts_with("shop") { lamps.push(HouseLamp { lamp: stage.Lamp { position: ceiling_middle(p, r).sub(v3(0.0, 0.5, 0.0)), reach: 8.0, color: house_bulb(1.2), size: 0.1 }, storey: 0, room: r }) }
+        s.rooms.push(move list)
+    }
+    s
+}
+
+/// The hall in front of the stair. Its origin is its back left corner, at the wall of the cage.
+pub fn House.hall(h: House) -> Hall {
+    let p = h.flats[0].clone()
+    let r = p.rooms[p.find("hall")].clone()
+    let middle = (r.x1 - r.x0) * 0.5
+    Hall {
+        width: r.x1 - r.x0, depth: r.front - r.back, height: p.clear - HOUSE_STEP,
+        inner: house_tucked(StairDoorway { x: middle, width: HOUSE_STAIR_ARCH.0, height: HOUSE_STAIR_ARCH.1 }),
+        outer: house_tucked(StairDoorway { x: middle, width: HOUSE_LODGE_DOOR.0, height: HOUSE_LODGE_DOOR.1 }),
+        right: .Some(house_tucked(StairDoorway { x: HOUSE_HALL_DOOR.0 - r.back, width: HOUSE_HALL_DOOR.1, height: HOUSE_HALL_DOOR.2 })),
+    }
+}
+
+pub fn House.hall_at(h: House) -> math.Vec3 {
+    let p = h.flats[0].clone()
+    let r = p.rooms[p.find("hall")].clone()
+    v3(r.x0, HOUSE_STEP, r.back)
+}
+
+/// A door whose leaves move, loaded once.
+pub struct HouseDoor {
+    set: StairDoorset
+    ids: Vec<Vec<stage.PartId>>
+    pub at: math.Vec3
+    turn: math.Quat
+}
+
+/// Loads a door and adds its frame, which stands still, to `out`.
+fn house_door_set(move set: StairDoorset, mut model: stage.Model, at: math.Vec3, turn: math.Quat, mut out: Vec<stage.Placement>) -> HouseDoor {
+    set.frame.put(set.frame.load(mut model), mut out, at, turn)
+    let ids: Vec<Vec<stage.PartId>> = []
+    for l in set.leaves { ids.push(l.kit.load(mut model)) }
+    HouseDoor { set: move set, ids: move ids, at, turn }
+}
+
+/// The leaves, open by an angle in radians.
+pub fn HouseDoor.leaves(d: HouseDoor, open: f32, mut out: Vec<stage.Placement>) {
+    for i in 0..d.set.leaves.len() {
+        let l = d.set.leaves[i].clone()
+        l.kit.put(d.ids[i], mut out, d.turn.mul_vec3(l.hinge).add(d.at), d.turn.mul(math.Quat.from_rotation_y(l.opens * open)))
+    }
+}
+
+fn HouseWork.burning(mut w: HouseWork, mut model: stage.Model, kit: StairKit, places: [(math.Vec3, math.Quat)]) {
+    let ids = kit.load(mut model)
+    for p in places { kit.put(ids, mut w.globes, p.0, p.1) }
+}
+
+/// Old bulbs behind milky glass.
+fn house_bulb(power: f32) -> stage.Color { stage.Color { r: power * 0.74, g: power * 0.74, b: power * 0.78 } }
+
+/// The carriage passage from the street door to the yard, and the hall beside it with its doors.
+fn HouseWork.entrance(mut w: HouseWork, mut model: stage.Model, h: House) {
+    let p = h.flats[0].clone()
+    let (pass, room) = (p.find("passage"), p.find("hall"))
+    let r = p.rooms[pass].clone()
+    let list: Vec<stage.Placement> = []
+    let way = Passage {
+        width: r.x1 - r.x0, length: r.front - r.back, height: p.clear,
+        left: [house_tucked(StairDoorway { x: HOUSE_HALL_DOOR.0 - r.back, width: HOUSE_HALL_DOOR.1, height: HOUSE_HALL_DOOR.2 + HOUSE_STEP })],
+    }
+    stair_passage(way, PassageColors {}).place(mut model, mut list, [v3(r.x0, 0.0, r.back)])
+    house_put(mut model, house_passage_ends(p, pass), .Solid, Frame {}, PassageColors {}.wall, mut list)
+    let (slab, lid) = slab_and_ceiling(p, pass)
+    let low = Frame.at(v3(0.0, -0.02, 0.0))
+    house_put(mut model, slab, .Solid, low, HOUSE_WHITE, mut list)
+    house_put(mut model, lid, .Solid, Frame.at(v3(0.0, 0.004, 0.0)), HOUSE_WHITE, mut list)
+    let hang: Vec<(math.Vec3, math.Quat)> = []
+    for share in [0.375f32, 0.625] {
+        let at = v3((r.x0 + r.x1) * 0.5, p.clear, std.f32.lerp(r.back, r.front, share))
+        hang.push((at, math.Quat.IDENTITY))
+        w.lamps.push(HouseLamp { lamp: stage.Lamp { position: at.sub(v3(0.0, LANTERN_DROP, 0.0)), reach: 9.0, color: house_bulb(0.7), size: 0.045 }, storey: 0, room: pass })
+    }
+    w.storeys[0].rooms[pass] = move list
+
+    let inside: Vec<stage.Placement> = []
+    let hall = h.hall()
+    let at = h.hall_at()
+    stair_hall(hall, HallColors {}).place(mut model, mut inside, [at])
+    let (under, over) = slab_and_ceiling(p, room)
+    house_put(mut model, under, .Solid, Frame.at(v3(0.0, HOUSE_STEP - 0.02, 0.0)), HOUSE_WHITE, mut inside)
+    house_put(mut model, over, .Solid, Frame.at(v3(0.0, 0.004, 0.0)), HOUSE_WHITE, mut inside)
+    hang.push((at.add(v3(hall.width * 0.5, hall.height, hall.depth * 0.5)), math.Quat.IDENTITY))
+    w.burning(mut model, hall_lantern(true), hang)
+    w.burning(mut model, wall_globe(true), [(f.origin.add(at), stair_turn(f.x)) for f in hall.globes()])
+    for q in hall.lamps() { w.lamps.push(HouseLamp { lamp: stage.Lamp { position: q.add(at), reach: 8.0, color: house_bulb(0.22), size: 0.085 }, storey: 0, room }) }
+    let wall = r.x0 - p.rooms[room].x1
+    let back = math.Quat.from_rotation_y(std.f32.PI)
+    // The door from the passage is the first of the doors that move.
+    let glazed = glass_door(GlassDoor { width: HOUSE_HALL_DOOR.1, height: HOUSE_HALL_DOOR.2, wall })
+    let first = house_door_set(glazed, mut model, v3(r.x0, HOUSE_STEP, HOUSE_HALL_DOOR.0), turn_to(math.Vec3.X), mut inside)
+    w.doors[0] = move first
+    let cage = h.flight_at(0)
+    stair_opening(StairDoorway { x: hall.inner.x, width: HOUSE_STAIR_ARCH.0, height: HOUSE_STAIR_ARCH.1 }, HOUSE_GALLERY - HOUSE_CAGE, StairColors {}.wall).put_new(mut model, mut inside, cage.add(v3(hall.inner.x, 0.0, 0.0)), back)
+    glass_door(GlassDoor { width: HOUSE_LODGE_DOOR.0, height: HOUSE_LODGE_DOOR.1, double: false, wall: 0.25, net: true, panes: 2 }).place(mut model, mut inside, at.add(v3(hall.outer.x, 0.0, hall.depth)), back, 0.0)
+    house_put(mut model, coir_doormat(1.3, 0.85, h.seed, .Near), .Solid, Frame { origin: at.add(v3(hall.width - 0.62, 0.0, HOUSE_HALL_DOOR.0 - at.z)), x: math.Vec3.NEG_Z, y: math.Vec3.Y, z: math.Vec3.X }, HOUSE_WHITE, mut inside)
+    w.storeys[0].rooms[room] = move inside
+    for i in 0..2u64 { if hall.mirror(i) is .Some(g) { w.hall_glass.push(model.add(hall_glass(g), .Mirror)) } }
+}
+
+fn StairKit.put_new(k: StairKit, mut model: stage.Model, mut out: Vec<stage.Placement>, at: math.Vec3, turn: math.Quat) { k.put(k.load(mut model), mut out, at, turn) }
+
+/// The two end walls of the passage around the street door and the way to the yard, with the sides of both openings and
+/// the paving in them.
+fn house_passage_ends(p: Plan, pass: u64) -> stage.Mesh {
+    let m = Maker.new(STONE)
+    for f in faces_of(p, pass) {
+        if f.frame.z.z.abs() < 0.5 { continue }
+        let holes: Vec<Vec<math.Vec2>> = []
+        for g in f.gaps { holes.push(rectangle(v2(g.from, 0.0005), v2(g.to, g.head))) }
+        m.next_piece()
+        m.polygon_with_holes(rectangle(v2(0.0, 0.0), v2(f.length, p.clear)), holes, f.frame, true)
+    }
+    m.append(wall_shell(p, pass, 0.0, STONE).rest.mesh, Frame {})
+    for i in 0..m.mesh.vertices.len() { m.mesh.vertices[i].material = STONE }
+    let r = p.rooms[pass].clone()
+    m.paint(GRANITE)
+    m.block(v3(r.x0, -0.2, p.plot.3 - 0.02), v3(r.x1, 0.0, r.back), 0.0)
+    m.block(v3(r.x0, -0.2, r.front), v3(r.x1, 0.0, p.plot.2 - WINDOW_BACK), 0.0)
+    m.mesh
+}
+
+/// Stone slabs, laid across the way.
+fn house_paving(r: Room, top: f32) -> stage.Mesh {
+    let m = Maker.new(FLOOR_STONE)
+    let (dx, dz) = (r.x1 - r.x0, r.front - r.back)
+    let (nx, nz) = (std.f32.round(dx / 0.6).to_u64(), std.f32.round(dz / 0.6).to_u64())
+    let (w, d) = (dx / nx.to_f32(), dz / nz.to_f32())
+    for i in 0..nx {
+        for k in 0..nz {
+            m.next_piece()
+            m.block(v3(r.x0 + i.to_f32() * w + 0.0015, top - 0.15, r.back + k.to_f32() * d + 0.0015), v3(r.x0 + (i + 1).to_f32() * w - 0.0015, top, r.back + (k + 1).to_f32() * d - 0.0015), 0.003)
+        }
+    }
+    m.mesh
+}
+
+/// All flights of the main stair, the walls round them, the floor below and the ceiling above.
+fn HouseWork.stairs(mut w: HouseWork, mut model: stage.Model, h: House, near: u64) {
+    let colors = StairColors {}
+    let metal = StairMetal {}
+    let last = h.stair.len() - 1
+    for i in 0..=last {
+        let s = h.stair[i]
+        let next: Option<Stair> = if i < last { .Some(h.stair[i + 1]) } else { .None }
+        let detail: Detail = if i <= near { .Near } else { .Far }
+        let k = StairKit.new()
+        k.join(stair_steps(s, colors))
+        k.join(stair_string(s, colors))
+        k.join(stair_soffit(s, colors))
+        k.join(stair_landing(s, next, colors))
+        k.join(stair_trim(s, colors))
+        k.join(stair_iron(s, detail, metal))
+        k.join(stair_handrail(s, detail, metal))
+        k.join(stair_carpet(s, Carpet {}, next, detail))
+        let top = h.flats[i + 1].clear
+        k.join(stair_walls(s, next, i < last, top, colors))
+        if next is .Some(n) {
+            let night = StairColors { glass: stage.Color { r: 0.0002, g: 0.0003, b: 0.0006 }, ..colors }
+            let day = StairColors { glass: stage.Color { r: 0.012, g: 0.017, b: 0.028 }, ..colors }
+            stair_window(s, n, day).place(mut model, mut w.day, [h.flight_at(i)])
+            stair_window(s, n, night).place(mut model, mut w.night, [h.flight_at(i)])
+            let (low, high) = s.window_box(n)
+            w.glow.push(stage.Lamp { position: h.flight_at(i).add(v3((low.x + high.x) * 0.5, (low.y + high.y) * 0.5, 0.35 - s.cage_depth)), reach: 9.0, color: stage.Color { r: 0.040, g: 0.041, b: 0.043 }, size: 0.45 })
+        }
+        if i == 0 { k.join(stair_spandrel(s, colors)) }
+        k.join(stair_front_wall(s, [house_tucked(h.landing_door(i))], s.climb + STAIR_SOFFIT, colors))
+        let list: Vec<stage.Placement> = []
+        k.place(mut model, mut list, [h.flight_at(i)])
+        if i == last {
+            // The top landing has a wall of its own, and a flat ceiling closes the cage.
+            let end = StairKit.new()
+            end.join(stair_front_wall(s, [house_tucked(h.landing_door(i + 1))], top, colors))
+            end.place(mut model, mut list, [h.flight_at(i).add(v3(0.0, s.climb, 0.0))])
+            w.landing(mut model, h, i + 1, mut list)
+            let m = Maker.new(PLASTER)
+            m.block(v3(-0.05, s.climb + top, -s.cage_depth - 0.05), v3(s.cage_width + 0.05, s.climb + top + 0.25, 0.05), 0.0)
+            house_put(mut model, m.mesh, .Solid, Frame.at(h.flight_at(i)), HOUSE_WHITE, mut list)
+        }
+        w.landing(mut model, h, i, mut list)
+        if i == 0 {
+            let at = h.flight_at(0).sub(v3(0.0, 0.0, s.cage_depth))
+            hall_floor(v2(s.cage_width, s.cage_depth)).place(mut model, mut list, [at])
+            let m = Maker.new(STONE)
+            m.block(v3(-0.02, -0.3, -0.02), v3(s.cage_width + 0.02, -0.02, s.cage_depth + 0.25), 0.0)
+            house_put(mut model, m.mesh, .Solid, Frame.at(at), HOUSE_WHITE, mut list)
+        }
+        w.flights.push(move list)
+    }
+}
+
+/// The door of a flat with its mat, and a globe on each side of it. The hall has no such door, only its place in the list.
+fn HouseWork.landing(mut w: HouseWork, mut model: stage.Model, h: House, storey: u64, mut out: Vec<stage.Placement>) {
+    let back = math.Quat.from_rotation_y(std.f32.PI)
+    let foot = v3(HOUSE_CAGE_LEFT, h.flight_foot(storey), HOUSE_CAGE)
+    let d = h.landing_door(storey)
+    let empty = StairDoorset { frame: StairKit.new(), leaves: [] }
+    if storey == 0 {
+        w.doors.push(house_door_set(empty, mut model, foot, back, mut out))
+        return
+    }
+    let at = foot.add(v3(d.x, 0.0, 0.0))
+    w.doors.push(house_door_set(flat_door(FlatDoor { width: d.width, height: d.height, wall: HOUSE_GALLERY - HOUSE_CAGE, cornice: d.height > 2.2 }), mut model, at, back, mut out))
+    house_put(mut model, coir_doormat(0.75, 0.45, h.seed + storey.to_u32(), .Near), .Solid, Frame.at(at.sub(v3(0.0, 0.0, 0.3))), HOUSE_WHITE, mut out)
+    let globes: Vec<(math.Vec3, math.Quat)> = [(foot.add(v3(d.x + side * (d.width * 0.5 + 0.4), 1.85, 0.0)), back) for side in [-1.0f32, 1.0]]
+    for g in globes { w.lamps.push(HouseLamp { lamp: stage.Lamp { position: g.0.add(back.mul_vec3(GLOBE_LIGHT)), reach: 8.0, color: house_bulb(0.26), size: 0.085 }, storey, room: h.flats[storey].find("main_stair") }) }
+    w.burning(mut model, wall_globe(true), globes)
+}
+
+/// A hole a little smaller than the lining that goes in it, so that no crack of light shows between the two.
+fn house_tucked(d: StairDoorway) -> StairDoorway { StairDoorway { x: d.x, width: d.width - 0.004, height: d.height - 0.002 } }
+
+/// The hole in the front wall of the cage where a flight starts: the door of the flat, or the way in from the hall.
+fn House.landing_door(h: House, storey: u64) -> StairDoorway {
+    let p = h.flats[storey].clone()
+    let stair = p.find("main_stair")
+    for d in p.doors {
+        if d.rooms.0 != stair && d.rooms.1 != stair { continue }
+        let foot = h.flight_foot(storey) - h.floor(storey)
+        return StairDoorway { x: d.center - HOUSE_CAGE_LEFT, width: d.width, height: d.height - foot }
+    }
+    StairDoorway { x: Stair {}.cage_width * 0.5 }
+}
+

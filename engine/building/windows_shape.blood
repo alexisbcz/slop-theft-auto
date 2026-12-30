@@ -1,0 +1,288 @@
+namespace building
+
+// What windows, doors, shutters and shopfronts share: pieces that each have one colour, leaves that turn on hinges,
+// and the ways of pulling a joiner's cross-section along a stile or a rail.
+//
+// Everything stands on the frame of an opening: origin at its bottom centre on the wall face, X along the street,
+// Y up, Z out to the street. The window itself is therefore at negative Z.
+
+/// Who chooses the colour of a piece.
+@derive(Copy)
+pub enum WindowCoat {
+    /// The house painter: the same mesh is reused in any colour.
+    Painted
+    /// The piece itself: brass, cloth, gilding.
+    Own(stage.Color)
+}
+
+pub struct WindowPiece {
+    pub mesh: stage.Mesh
+    pub layer: stage.Layer
+    pub coat: WindowCoat
+}
+
+/// Something that turns on hinges. Its meshes have their origin on the hinge line, at the level of the opening's foot.
+pub struct WindowLeaf {
+    pub pieces: Vec<WindowPiece>
+    /// Where the hinge is when the leaf is shut, on the frame of the opening.
+    pub hinge: Frame
+    /// 1 when a growing angle opens it, -1 when it turns the other way round.
+    pub turn: f32
+    /// The leaf that carries this one, as a carriage door carries its small door.
+    pub carrier: Option<u64> = .None
+}
+
+/// A finished window, door or shopfront.
+pub struct Joinery {
+    pub fixed: Vec<WindowPiece>
+    pub leaves: Vec<WindowLeaf>
+}
+
+/// White, for pieces whose material has the right colour already.
+pub const NO_TINT: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+pub fn Joinery.empty() -> Joinery { Joinery { fixed: [], leaves: [] } }
+
+pub fn Joinery.triangles(j: Joinery) -> u64 {
+    let sum: u64 = 0
+    for p in j.fixed { sum += p.mesh.triangles() }
+    for l in j.leaves { for p in l.pieces { sum += p.mesh.triangles() } }
+    sum
+}
+
+/// Where a leaf stands when it is open by `angle` radians.
+pub fn Joinery.leaf_at(j: Joinery, leaf: u64, angles: [f32]) -> Frame {
+    let l = j.leaves[leaf]
+    turned_leaf(j.leaves, l.hinge, l.turn, l.carrier, leaf, angles)
+}
+
+fn turned_leaf(leaves: [WindowLeaf], hinge: Frame, turn: f32, carrier: Option<u64>, leaf: u64, angles: [f32]) -> Frame {
+    let own = turned_about(hinge, turn * if leaf < angles.len() { angles[leaf] } else { 0.0 })
+    let .Some(k) = carrier else { return own }
+    let c = leaves[k]
+    let moved = turned_about(c.hinge, c.turn * if k < angles.len() { angles[k] } else { 0.0 })
+    // A carrier's hinge frame is never turned when shut, so the way from its hinge is a plain difference.
+    let from = own.origin.sub(c.hinge.origin)
+    Frame { origin: moved.point(from), x: moved.direction(own.x), y: own.y, z: moved.direction(own.z) }
+}
+
+fn turned_about(f: Frame, angle: f32) -> Frame {
+    let q = math.Quat.from_rotation_y(angle)
+    Frame { origin: f.origin, x: q.mul_vec3(f.x), y: f.y, z: q.mul_vec3(f.z) }
+}
+
+/// One frame standing on another.
+pub fn window_on(at: Frame, f: Frame) -> Frame {
+    Frame { origin: at.point(f.origin), x: at.direction(f.x), y: at.direction(f.y), z: at.direction(f.z) }
+}
+
+/// The parts of one [[Joinery]] inside a model, ready to be copied to every opening of the same size.
+pub struct JoineryStock {
+    fixed: Vec<StockPiece>
+    leaves: Vec<StockLeaf>
+    joinery: Joinery
+}
+
+@derive(Copy)
+struct StockPiece { part: stage.PartId, coat: WindowCoat }
+
+struct StockLeaf { pieces: Vec<StockPiece> }
+
+pub fn Joinery.stock(move j: Joinery, mut model: stage.Model) -> JoineryStock {
+    let fixed: Vec<StockPiece> = []
+    for p in j.fixed { if p.mesh.triangles() > 0 { fixed.push(StockPiece { part: model.add(p.mesh, p.layer), coat: p.coat }) } }
+    let leaves: Vec<StockLeaf> = []
+    for l in j.leaves {
+        let pieces: Vec<StockPiece> = []
+        for p in l.pieces { if p.mesh.triangles() > 0 { pieces.push(StockPiece { part: model.add(p.mesh, p.layer), coat: p.coat }) } }
+        leaves.push(StockLeaf { pieces })
+    }
+    JoineryStock { fixed, leaves, joinery: move j }
+}
+
+/// Copies for one opening. `angles` opens the leaves, in radians; missing ones stay shut. The frame may only be turned
+/// about the upright axis. The seed also changes how each pane of glass bends its reflection.
+pub fn JoineryStock.copies(s: JoineryStock, at: Frame, angles: [f32], paint: stage.Color, seed: u32) -> Vec<stage.Placement> {
+    let out: Vec<stage.Placement> = []
+    for p in s.fixed { out.push(stock_copy(p, at, paint, seed)) }
+    for i in 0..s.leaves.len() {
+        let f = window_on(at, s.joinery.leaf_at(i, angles))
+        for p in s.leaves[i].pieces { out.push(stock_copy(p, f, paint, seed + i.to_u32())) }
+    }
+    out
+}
+
+fn stock_copy(p: StockPiece, f: Frame, paint: stage.Color, seed: u32) -> stage.Placement {
+    let tint = match p.coat {
+        .Painted => paint
+        .Own(c) => c
+    }
+    stage.Placement {
+        part: p.part,
+        position: f.origin,
+        rotation: math.Quat.from_rotation_y(std.f32.atan2(-f.x.z, f.x.x)),
+        tint,
+        seed,
+    }
+}
+
+/// Paint of a wanted linear colour: what to multiply white paint with.
+pub fn window_paint(r: f32, g: f32, b: f32) -> stage.Color { stage.Color { r: r / 0.86, g: g / 0.85, b: b / 0.81 } }
+
+pub fn old_white() -> stage.Color { window_paint(0.64, 0.60, 0.51) }
+
+pub fn pale_green() -> stage.Color { window_paint(0.22, 0.26, 0.19) }
+
+pub fn shutter_cream() -> stage.Color { window_paint(0.56, 0.52, 0.43) }
+
+pub fn shutter_blue_grey() -> stage.Color { window_paint(0.17, 0.195, 0.205) }
+
+pub fn door_green() -> stage.Color { window_paint(0.0045, 0.0125, 0.0085) }
+
+pub fn door_brown() -> stage.Color { window_paint(0.016, 0.009, 0.006) }
+
+pub fn door_red() -> stage.Color { window_paint(0.042, 0.0055, 0.005) }
+
+pub fn door_blue() -> stage.Color { window_paint(0.005, 0.009, 0.020) }
+
+/// Tint that makes the oak of [[Joinery.varnished]] look like an old street door.
+pub fn varnished_oak() -> stage.Color { stage.Color { r: 0.50, g: 0.33, b: 0.21 } }
+
+/// The same thing in bare varnished oak: painted pieces get wood grain that runs along each board.
+pub fn Joinery.varnished(move j: Joinery) -> Joinery {
+    for p in mut j.fixed { if p.coat is .Painted { grain(mut p.mesh) } }
+    for i in 0..j.leaves.len() {
+        for p in mut j.leaves[i].pieces { if p.coat is .Painted { grain(mut p.mesh) } }
+    }
+    j
+}
+
+fn grain(mut mesh: stage.Mesh) {
+    let first: u64 = 0
+    let n = mesh.vertices.len()
+    while first < n {
+        // The vertices of one board follow each other.
+        let last = first
+        let (low, high) = (mesh.vertices[first].position, mesh.vertices[first].position)
+        while last < n && mesh.vertices[last].piece == mesh.vertices[first].piece {
+            low = low.min(mesh.vertices[last].position)
+            high = high.max(mesh.vertices[last].position)
+            last += 1
+        }
+        let upright = high.y - low.y > high.x - low.x
+        for i in first..last {
+            let p = mesh.vertices[i].position
+            mesh.vertices[i].uv = if upright { v2(p.y, p.x + p.z) } else { v2(p.x, p.y + p.z) }
+            if mesh.vertices[i].material == PAINT { mesh.vertices[i].material = OAK }
+        }
+        first = last
+    }
+}
+
+/// 0 to 1, always the same for the same numbers.
+@overflow(wrap)
+fn window_chance(seed: u32, index: u32) -> f32 {
+    let h = seed * 0x9e37_79b1u32 + index * 0x85eb_ca77u32 + 0x27d4_eb2fu32
+    h = (h ^ (h >> 15)) * 0x2c1b_3c6du32
+    h = (h ^ (h >> 12)) * 0x297a_2d39u32
+    h = h ^ (h >> 15)
+    (h >> 8).to_f32() / 16777216.0
+}
+
+/// Between `-size` and `size`.
+fn window_shift(seed: u32, index: u32, size: f32) -> f32 { (window_chance(seed, index) * 2.0 - 1.0) * size }
+
+/// A drawn cross-section in millimetres, made counter-clockwise and in metres. `flip` mirrors it left to right.
+fn drawn(points: [(f32, f32)], flip: bool) -> Vec<math.Vec2> {
+    let s: f32 = if flip { -0.001 } else { 0.001 }
+    let out = [v2(p.0 * s, p.1 * 0.001) for p in points]
+    if signed_area(out) < 0.0 { out.reverse() }
+    out
+}
+
+/// The same outline, counter-clockwise.
+fn right_way_round(points: [math.Vec2]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = points.to_vec()
+    if signed_area(out) < 0.0 { out.reverse() }
+    out
+}
+
+/// A stile. The section is drawn from above: x across the window, y towards the street.
+fn Maker.stile(mut m: Maker, section: [math.Vec2], x: f32, z: f32, y0: f32, y1: f32) {
+    m.sweep(Sweep { section: section.to_vec(), path: [v3(x, y0, z), v3(x, y1, z)], up: math.Vec3.Z })
+}
+
+/// A rail with the same section as a stile, whose x grows upwards from level `y`.
+fn Maker.rail_up(mut m: Maker, section: [math.Vec2], y: f32, z: f32, x0: f32, x1: f32) {
+    m.sweep(Sweep { section: section.to_vec(), path: [v3(x1, y, z), v3(x0, y, z)], up: math.Vec3.Z })
+}
+
+/// The same, whose x grows downwards.
+fn Maker.rail_down(mut m: Maker, section: [math.Vec2], y: f32, z: f32, x0: f32, x1: f32) {
+    m.sweep(Sweep { section: section.to_vec(), path: [v3(x0, y, z), v3(x1, y, z)], up: math.Vec3.Z })
+}
+
+/// A sill, cornice or weather bar. The section is drawn from the side: x towards the street, y up.
+fn Maker.ledge(mut m: Maker, section: [math.Vec2], y: f32, z: f32, x0: f32, x1: f32) {
+    m.sweep(Sweep { section: section.to_vec(), path: [v3(x0, y, z), v3(x1, y, z)] })
+}
+
+/// A moulding round a rectangle that faces the street. The section's x points from the edge to the middle, its y out.
+fn Maker.framed(mut m: Maker, section: [math.Vec2], closed: bool, low: math.Vec2, high: math.Vec2, z: f32) {
+    m.sweep(Sweep {
+        section: section.to_vec(),
+        section_closed: closed,
+        path: [v3(low.x, low.y, z), v3(low.x, high.y, z), v3(high.x, high.y, z), v3(high.x, low.y, z)],
+        path_closed: true,
+        up: math.Vec3.Z,
+    })
+}
+
+/// A flat rectangle that faces the street.
+fn Maker.facing(mut m: Maker, low: math.Vec2, high: math.Vec2, z: f32) {
+    m.quad(v3(low.x, low.y, z), v3(high.x, low.y, z), v3(high.x, high.y, z), v3(low.x, high.y, z))
+}
+
+/// The same, seen from the room.
+fn Maker.facing_in(mut m: Maker, low: math.Vec2, high: math.Vec2, z: f32) {
+    m.quad(v3(high.x, low.y, z), v3(low.x, low.y, z), v3(low.x, high.y, z), v3(high.x, high.y, z))
+}
+
+/// A thin sheet that light passes through, such as frosted glass or net. Each side is shaded as if it faced the other
+/// way, so that it glows with the light that falls on its back.
+fn Maker.lit_through(mut m: Maker, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let first = m.mesh.vertices.len()
+    m.quad(a, b, c, d)
+    m.quad(b, a, d, c)
+    for i in first..m.mesh.vertices.len() { m.mesh.vertices[i].normal = m.mesh.vertices[i].normal.neg() }
+}
+
+/// A ring or cone round any axis: knobs, finials, roses. `axis` is the direction the outline's height grows in.
+fn Maker.turned_on(mut m: Maker, at: math.Vec3, axis: math.Vec3, outline: [(f32, f32)], sides: u64) {
+    let y = axis.normalize_or_zero()
+    let help = if y.y.abs() > 0.9 { math.Vec3.Z } else { math.Vec3.Y }
+    let x = help.cross(y).normalize_or_zero()
+    m.lathe(Frame { origin: at, x, y, z: x.cross(y) }, [v2(p.0 * 0.001, p.1 * 0.001) for p in outline], sides)
+}
+
+fn piece_of(move m: Maker, layer: stage.Layer, coat: WindowCoat) -> WindowPiece {
+    WindowPiece { mesh: std.mem.replace(mut m.mesh, stage.Mesh.new()), layer, coat }
+}
+
+/// Moves a mesh, or mirrors it left to right as well.
+fn shifted(mesh: stage.Mesh, by: math.Vec3, mirror: bool) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    m.append(mesh, Frame { origin: by, x: if mirror { math.Vec3.NEG_X } else { math.Vec3.X } })
+    std.mem.replace(mut m.mesh, stage.Mesh.new())
+}
+
+/// The same leaf on the other side of the opening.
+fn WindowLeaf.mirrored(l: WindowLeaf) -> WindowLeaf {
+    let o = l.hinge.origin
+    WindowLeaf {
+        pieces: [WindowPiece { mesh: shifted(p.mesh, math.Vec3.ZERO, true), layer: p.layer, coat: p.coat } for p in l.pieces],
+        hinge: Frame.at(v3(-o.x, o.y, o.z)),
+        turn: -l.turn,
+        carrier: l.carrier,
+    }
+}

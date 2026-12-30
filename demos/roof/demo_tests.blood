@@ -1,0 +1,12 @@
+namespace roof
+
+test "every copy names a part that exists" {
+    let s = Scene.new()
+    for c in s.copies { assert c.part.index.to_u64() < s.model.parts.len() }
+}
+
+test "roofs stay within their budget" {
+    let s = Scene.new()
+    for n in s.near { assert n < 300000 }
+    for n in s.far { assert n < 15000 }
+}

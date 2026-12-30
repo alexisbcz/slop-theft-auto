@@ -1,0 +1,229 @@
+namespace building
+
+// Patterns that are worked out from a width and a height instead of traced: strips, rings, grilles and panels.
+
+/// S-shaped scrolls that fill a strip of any size, with an upright bar on its right side when `closed`.
+fn iron_scroll_panel(width: f32, height: f32, closed: bool) -> IronPattern {
+    let pieces: Vec<IronPiece> = []
+    let half = width * 0.5
+    let from = -half + 5.0
+    let to = half - if closed { 13.0 } else { 5.0 }
+    if closed { pieces.push(iron_line(13.0, .Once, [half - 6.5, 0.0, half - 6.5, height])) }
+    let columns = std.num.max(1u64, std.f32.round((to - from) / 170.0).to_u64())
+    let w = (to - from) / columns.to_f32()
+    let rows = std.num.max(1u64, std.f32.round(height / std.f32.clamp(w * 2.4, 190.0, 560.0)).to_u64())
+    let h = height / rows.to_f32()
+    for c in 0..columns {
+        for r in 0..rows {
+            // Neighbours are mirrored, so that scrolls pair up into hearts.
+            let turn: f32 = if (c + r) % 2 == 0 { 1.0 } else { -1.0 }
+            pieces.push(iron_s_scroll(from + (c.to_f32() + 0.5) * w, (r.to_f32() + 0.5) * h, w * turn, h))
+        }
+    }
+    IronPattern { module: width, height, pieces }
+}
+
+/// One S that touches all four sides of its box.
+fn iron_s_scroll(x: f32, y: f32, w: f32, h: f32) -> IronPiece {
+    let thick = std.f32.clamp(w.abs() * 0.12, 7.0, 12.0)
+    // Curls are as round as the box is wide.
+    let r = std.f32.min((w.abs() - thick) * 0.5, h * 0.23)
+    let side: f32 = if w < 0.0 { -1.0 } else { 1.0 }
+    let top = h * 0.5 - thick * 0.5 - r
+    let numbers: Vec<f32> = []
+    // One and a half turns, opening out, that leave the curl on its far side.
+    for k in 0..=13u64 {
+        let t = k.to_f32() / 13.0
+        let (sin, cos) = std.f32.sin_cos((1.0 - t) * 1.5 * TURN)
+        let reach = r * (0.28 + 0.72 * t)
+        numbers.push(x + side * cos * reach)
+        numbers.push(y + top + sin * reach)
+    }
+    // The other half is the same, turned half round.
+    let n = numbers.len()
+    let i = n
+    while i >= 2 {
+        numbers.push(2.0 * x - numbers[i - 2])
+        numbers.push(2.0 * y - numbers[i - 1])
+        i -= 2
+    }
+    iron_bar(thick, .Once, numbers)
+}
+
+/// A row of rings between two rails.
+fn iron_ring_band(height: f32) -> IronPattern {
+    let r = height * 0.5 - 4.0
+    IronPattern { module: height + 2.0, height, pieces: [iron_ring(8.0, .Once, [0.0, height * 0.5, r, 0.0, 360.0])] }
+}
+
+/// A scrolled stay behind a railing: from an upright at `height` down to the slab, 0.2 m further in. x points into the
+/// balcony, and the origin is under the railing.
+fn iron_stay(height: f32, detail: IronDetail) -> stage.Mesh {
+    let h = height * 1000.0
+    let stay = iron_bar(14.0, .Once, [34.0, h - 62.0, 46.0, h - 46.0, 38.0, h - 24.0, 18.0, h - 16.0, 2.0, h - 34.0, 1.0, h - 80.0,
+        14.0, h * 0.72, 52.0, h * 0.52, 112.0, h * 0.34, 168.0, h * 0.2, 192.0, h * 0.09, 196.0, -4.0])
+    let curl = iron_bar(10.0, .Once, [112.0, h * 0.34, 84.0, h * 0.27, 70.0, h * 0.18, 84.0, h * 0.11, 108.0, h * 0.12, 116.0, h * 0.18,
+        104.0, h * 0.21, 96.0, h * 0.18])
+    let pad = iron_line(46.0, .Once, [196.0, -4.0, 196.0, 7.0])
+    let mesh = iron_module(IronPattern { module: 500.0, height: h, pieces: [stay, curl, pad] }, 0.5, detail)
+    iron_stain(mut mesh, 0.0)
+    mesh
+}
+
+/// Square bars with a row of rings under the rail: attic windows and courtyards.
+fn iron_plain_bars(width: f32, height: f32) -> IronPattern {
+    let half = width * 0.5
+    let gaps = std.f32.ceil((width - 20.0) / 130.0)
+    let step = (width - 20.0) / gaps
+    let ring = std.f32.min(step * 0.5 - 8.0, 52.0)
+    let shelf = height - 26.0 - ring * 2.0 - 8.0
+    let pieces: Vec<IronPiece> = [
+        iron_line(30.0, .Once, [-half - 20.0, height - 15.0, half + 20.0, height - 15.0]),
+        iron_line(16.0, .Once, [-half - 20.0, shelf, half + 20.0, shelf]),
+        iron_line(20.0, .Once, [-half - 20.0, 70.0, half + 20.0, 70.0]),
+    ]
+    for i in 0..=gaps.to_u64() {
+        let x = -half + 10.0 + i.to_f32() * step
+        pieces.push(iron_line(20.0, .Once, [x, 70.0, x, height - 20.0]))
+        if i > 0 { pieces.push(iron_ring(9.0, .Once, [x - step * 0.5, shelf + 8.0 + ring, ring, 0.0, 360.0])) }
+    }
+    IronPattern { module: width + 40.0, height, pieces }
+}
+
+/// A half-round grille over a door: rays with leaves and a scroll between each two. The origin is the middle of its
+/// foot, the rise may be less than half the width.
+pub fn fanlight_grille(width: f32, rise: f32, detail: IronDetail) -> stage.Mesh {
+    let (rx, ry) = (width * 500.0 - 8.0, rise * 1000.0 - 8.0)
+    let pieces: Vec<IronPiece> = [iron_line(16.0, .Once, [-rx - 8.0, 8.0, rx + 8.0, 8.0])]
+    for (reach, thick) in [(1.0f32, 16.0f32), (0.84, 9.0), (0.24, 12.0)] {
+        let numbers: Vec<f32> = []
+        for i in 0..=24u64 {
+            let p = fan_point(rx, ry, TURN * 0.5 * i.to_f32() / 24.0, reach)
+            numbers.push(p.x)
+            numbers.push(p.y + 8.0)
+        }
+        pieces.push(iron_bar(thick, .Once, numbers))
+    }
+    let rays: u64 = 7
+    for i in 0..rays {
+        let angle = TURN * 0.5 * (i.to_f32() + 0.5) / rays.to_f32()
+        let (a, b) = (fan_point(rx, ry, angle, 0.24), fan_point(rx, ry, angle, 0.84))
+        pieces.push(iron_line(12.0, .Once, [a.x, a.y + 8.0, b.x, b.y + 8.0]))
+        for spread in [-0.09f32, 0.0, 0.09] {
+            let (c, d) = (fan_point(rx, ry, angle, 0.62), fan_point(rx, ry, angle + spread, if spread == 0.0 { 0.83 } else { 0.78 }))
+            pieces.push(iron_petal(.Once, [c.x, c.y + 8.0, d.x, d.y + 8.0, 26.0]))
+        }
+        // Rings between the two arches.
+        for k in 0..2u64 {
+            let c = fan_point(rx, ry, TURN * 0.5 * (i.to_f32() + 0.25 + 0.5 * k.to_f32()) / rays.to_f32(), 0.92)
+            pieces.push(iron_ring(8.0, .Once, [c.x, c.y + 8.0, std.f32.min(rx, ry) * 0.07, 0.0, 360.0]))
+        }
+    }
+    for i in 0..=rays {
+        // Two curls spring from the hub between the rays and turn away from each other.
+        let angle = TURN * 0.5 * i.to_f32() / rays.to_f32()
+        for side in [-1.0f32, 1.0f32] {
+            if i == 0 && side < 0.0 || i == rays && side > 0.0 { continue }
+            let numbers: Vec<f32> = []
+            for (turn, reach) in [(0.02f32, 0.25f32), (0.03, 0.42), (0.07, 0.60), (0.125, 0.70), (0.165, 0.64), (0.150, 0.56), (0.105, 0.57), (0.11, 0.62)] {
+                let p = fan_point(rx, ry, angle + side * turn, reach)
+                numbers.push(p.x)
+                numbers.push(p.y + 8.0)
+            }
+            pieces.push(iron_bar(9.0, .Once, numbers))
+        }
+    }
+    pieces.push(iron_petal(.Once, [0.0, 16.0, 0.0, ry * 0.22, 40.0]))
+    iron_module(IronPattern { module: width * 1000.0 + 40.0, height: rise * 1000.0, pieces }, width + 0.04, detail)
+}
+
+fn fan_point(rx: f32, ry: f32, angle: f32, reach: f32) -> math.Vec2 { v2(std.f32.cos(angle) * reach * rx, std.f32.sin(angle) * reach * ry) }
+
+/// Four rails and stiles round a panel.
+fn iron_frame(mut pieces: Vec<IronPiece>, width: f32, height: f32, thick: f32) {
+    let (x, h) = (width * 0.5 - thick * 0.5, thick * 0.5)
+    pieces.push(iron_line(thick, .Once, [-x - h, h, x + h, h]))
+    pieces.push(iron_line(thick, .Once, [-x - h, height - h, x + h, height - h]))
+    pieces.push(iron_line(thick, .Once, [-x, 0.0, -x, height]))
+    pieces.push(iron_line(thick, .Once, [x, 0.0, x, height]))
+}
+
+/// Copies another pattern into a box of this one, stretched to fit.
+fn iron_inset(mut pieces: Vec<IronPiece>, p: IronPattern, x: f32, y: f32, width: f32, height: f32) {
+    for s in p.shapes(width) {
+        let numbers: Vec<f32> = []
+        for q in iron_thinned(s.points, 0.3) {
+            numbers.push(x + q.x)
+            numbers.push(y + q.y * height / p.height)
+        }
+        pieces.push(IronPiece { kind: if s.bar { .Line } else { .Poly }, width: s.width, mirror: .Once, numbers })
+    }
+}
+
+/// A grille for a cellar vent: a frame, upright bars and a ring in each gap. The origin is the middle of its foot.
+pub fn cellar_panel(width: f32, height: f32, detail: IronDetail) -> stage.Mesh {
+    let (w, h) = (width * 1000.0, height * 1000.0)
+    let pieces: Vec<IronPiece> = []
+    iron_frame(mut pieces, w, h, 18.0)
+    let gaps = std.num.max(2u64, std.f32.round((w - 18.0) / 62.0).to_u64())
+    let step = (w - 18.0) / gaps.to_f32()
+    let r = step * 0.5 - 3.0
+    for i in 0..gaps {
+        let x = -w * 0.5 + 9.0 + (i.to_f32() + 0.5) * step
+        if i > 0 { pieces.push(iron_line(14.0, .Once, [x - step * 0.5, 9.0, x - step * 0.5, h - 9.0])) }
+        pieces.push(iron_ring(8.0, .Once, [x, h * 0.5, r, 0.0, 360.0]))
+        pieces.push(iron_disc(.Once, [x, h * 0.5, 9.0]))
+    }
+    iron_module(IronPattern { module: w, height: h, pieces }, width, detail)
+}
+
+/// A panel for a gate or for the glass of a street door: hearts at the foot, long bars, a belt and a scrolled head.
+pub fn gate_panel(width: f32, height: f32, detail: IronDetail) -> stage.Mesh {
+    let (w, h) = (width * 1000.0, height * 1000.0)
+    let pieces: Vec<IronPiece> = []
+    iron_frame(mut pieces, w, h, 24.0)
+    let hearts = iron_pattern(.PalmetteHearts)
+    let inner = w - 48.0
+    let count = std.num.max(1u64, std.f32.round(inner / 300.0).to_u64())
+    let step = inner / count.to_f32()
+    let foot = std.f32.min(step * hearts.height / hearts.module, h * 0.45)
+    for i in 0..count { iron_inset(mut pieces, hearts, -inner * 0.5 + (i.to_f32() + 0.5) * step, 24.0, step, foot) }
+    pieces.push(iron_line(18.0, .Once, [-inner * 0.5, foot + 33.0, inner * 0.5, foot + 33.0]))
+    let loops = iron_pattern(.LongLoops)
+    let across = std.num.max(1u64, std.f32.round(inner / loops.module).to_u64())
+    let room = h - foot - 66.0
+    let each = inner / across.to_f32()
+    for i in 0..across { iron_inset(mut pieces, loops, -inner * 0.5 + (i.to_f32() + 0.5) * each, foot + 42.0, each, room) }
+    iron_module(IronPattern { module: w, height: h, pieces }, width, detail)
+}
+
+/// One side of a lift cage or its door: thin bars with rings between them, scrolls at the head and the foot.
+pub fn lift_panel(width: f32, height: f32, detail: IronDetail) -> stage.Mesh {
+    let (w, h) = (width * 1000.0, height * 1000.0)
+    let pieces: Vec<IronPiece> = []
+    iron_frame(mut pieces, w, h, 20.0)
+    let inner = w - 40.0
+    let band = std.f32.min(h * 0.16, 260.0)
+    for y in [20.0 + band, h - 20.0 - band] { pieces.push(iron_line(12.0, .Once, [-inner * 0.5, y, inner * 0.5, y])) }
+    let scrolls = iron_scroll_panel(inner, band - 6.0, false)
+    iron_inset(mut pieces, scrolls, 0.0, 20.0, inner, band - 6.0)
+    iron_inset(mut pieces, scrolls, 0.0, h - 14.0 - band, inner, band - 6.0)
+    let gaps = std.f32.round(inner / 88.0)
+    let step = inner / gaps
+    for i in 0..gaps.to_u64() {
+        let x = -inner * 0.5 + (i.to_f32() + 0.5) * step
+        if i > 0 { pieces.push(iron_line(9.0, .Once, [x - step * 0.5, 20.0 + band, x - step * 0.5, h - 20.0 - band])) }
+        pieces.push(iron_ring(7.0, .Once, [x, h * 0.5, step * 0.5 - 2.0, 0.0, 360.0]))
+        for y in [h * 0.5 - step, h * 0.5 + step] { pieces.push(iron_petal(.Once, [x, h * 0.5 + (y - h * 0.5) * 0.45, x, y + (y - h * 0.5) * 0.35, 22.0])) }
+    }
+    iron_module(IronPattern { module: w, height: h, pieces }, width, detail)
+}
+
+/// A scroll under a window guard: x runs out from the wall, and the bottom rail lies at y = 0.
+fn iron_bracket(detail: IronDetail) -> stage.Mesh {
+    let out = GUARD_STAND * 1000.0
+    let scroll = iron_bar(13.0, .Once, [out, 4.0, out - 1.0, -32.0, out - 14.0, -66.0, out - 44.0, -94.0, 22.0, -118.0, 14.0, -142.0, 24.0, -158.0,
+        38.0, -152.0, 38.0, -140.0, 30.0, -137.0])
+    let plate = iron_line(34.0, .Once, [3.0, -172.0, 3.0, -104.0])
+    iron_module(IronPattern { module: 400.0, height: 180.0, pieces: [scroll, plate] }, 0.4, detail)
+}

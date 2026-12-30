@@ -1,0 +1,200 @@
+namespace building
+
+/// Pulls a cross-section along a path: mouldings, frames, handrails, iron bars, carpets.
+///
+/// Stand at the start and look along the path: a section point's `x` goes to the right and `y` goes up. List a closed
+/// section counter-clockwise in that view. Corners are mitred, so the section keeps its size on every straight stretch.
+pub struct Sweep {
+    pub section: Vec<math.Vec2>
+    /// Joins the last section point to the first.
+    pub section_closed: bool = true
+    pub path: Vec<math.Vec3>
+    /// Joins the end of the path to its start, as in a picture frame.
+    pub path_closed: bool = false
+    pub up: math.Vec3 = math.Vec3.Y
+    /// Fills both ends of an open path.
+    pub caps: bool = true
+}
+
+/// One place along a path: where, the section's two directions there, and the way in and out.
+@derive(Copy)
+priv struct Ring {
+    at: math.Vec3
+    side: math.Vec3
+    up: math.Vec3
+    into: math.Vec3
+    out: math.Vec3
+    along: f32
+}
+
+pub fn Maker.sweep(mut m: Maker, move s: Sweep) {
+    let path = without_repeats(s.path, s.path_closed)
+    if path.len() < 2 || s.section.len() < 2 { return }
+    let rings = path_rings(path, s.path_closed, s.up)
+    let count = s.section.len()
+    let edges = if s.section_closed { count } else { count - 1 }
+    let down: Vec<f32> = [0.0]
+    for j in 0..edges { down.push(down[j] + s.section[j].distance(s.section[(j + 1) % count])) }
+    for i in 0..rings.len() - 1 {
+        let (a, b) = (rings[i], rings[i + 1])
+        let travel = a.out
+        for j in 0..edges {
+            let p = s.section[j]
+            let q = s.section[(j + 1) % count]
+            let edge = q.sub(p).normalize_or_zero()
+            if edge.length_sq() == 0.0 { continue }
+            let (np, nq) = edge_normals(s.section, j, s.section_closed, m.crease)
+            let first = m.mesh.vertices.len().to_u32()
+            for (ring, point, normal, v) in [(a, p, np, down[j]), (b, p, np, down[j]), (b, q, nq, down[j + 1]), (a, q, nq, down[j + 1])] {
+                let position = ring.at.add(ring.side.scale(point.x)).add(ring.up.scale(point.y))
+                // On a gentle bend both stretches share the direction in the middle; at a corner each keeps its own.
+                let smooth = ring.into.dot(ring.out) > std.f32.cos(m.crease)
+                let forward = if smooth { ring.into.add(ring.out).normalize_or_zero() } else { travel }
+                let side = forward.cross(s.up).normalize_or_zero()
+                let up = side.cross(forward)
+                let _ = m.vertex(position, side.scale(normal.x).add(up.scale(normal.y)).normalize_or_zero(), v2(ring.along, v))
+            }
+            m.triangle(first, first + 1, first + 2)
+            m.triangle(first, first + 2, first + 3)
+        }
+    }
+    if s.caps && !s.path_closed && s.section_closed {
+        let end = rings[rings.len() - 1]
+        m.polygon(s.section, Frame { origin: rings[0].at, x: rings[0].side, y: rings[0].up, z: rings[0].out.neg() }, true)
+        m.polygon(s.section, Frame { origin: end.at, x: end.side, y: end.up, z: end.into }, false)
+    }
+}
+
+priv fn without_repeats(path: [math.Vec3], closed: bool) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for p in path {
+        if out.is_empty() || out[out.len() - 1].distance_sq(p) > 1e-12 { out.push(p) }
+    }
+    if closed && out.len() > 2 && out[0].distance_sq(out[out.len() - 1]) <= 1e-12 { let _ = out.pop() ?? out[0] }
+    out
+}
+
+/// Rings for a clean path. A closed path gets its first ring again at the end.
+priv fn path_rings(path: [math.Vec3], closed: bool, up: math.Vec3) -> Vec<Ring> {
+    let n = path.len()
+    let total = if closed { n + 1 } else { n }
+    let out: Vec<Ring> = []
+    let along: f32 = 0.0
+    for i in 0..total {
+        let at = path[i % n]
+        let before = path[(i + n - 1) % n]
+        let after = path[(i + 1) % n]
+        if i > 0 { along += at.distance(before) }
+        let forward = after.sub(at).normalize_or_zero()
+        let arrival = at.sub(before).normalize_or_zero()
+        let into = if i == 0 && !closed { forward } else { arrival }
+        let leave = if i + 1 == n && !closed { arrival } else { forward }
+        let middle = into.add(leave).normalize_or_zero()
+        let travel = if middle.length_sq() > 0.0 { middle } else { into }
+        let side = travel.cross(up).normalize_or_zero()
+        let top = side.cross(travel)
+        // The mitre is longer than the section by one over the cosine of half the turn, in the plane of the turn.
+        let bend = leave.sub(into)
+        let half_cos = std.f32.max(travel.dot(leave), 0.2)
+        let stretch = 1.0 / half_cos - 1.0
+        let axis = bend.normalize_or_zero()
+        out.push(Ring {
+            at,
+            side: side.add(axis.scale(side.dot(axis) * stretch)),
+            up: top.add(axis.scale(top.dot(axis) * stretch)),
+            into,
+            out: leave,
+            along,
+        })
+    }
+    out
+}
+
+/// Outward normals at both ends of section edge `j`, shared with its neighbours where the section curves gently.
+priv fn edge_normals(section: [math.Vec2], j: u64, closed: bool, crease: f32) -> (math.Vec2, math.Vec2) {
+    let n = section.len()
+    let own = outward(section[j], section[(j + 1) % n])
+    let limit = std.f32.cos(crease)
+    let before = if j > 0 || closed { outward(section[(j + n - 1) % n], section[j]) } else { own }
+    let after = if j + 2 < n || closed { outward(section[(j + 1) % n], section[(j + 2) % n]) } else { own }
+    let start = if before.dot(own) > limit { before.add(own).normalize_or_zero() } else { own }
+    let end = if after.dot(own) > limit { after.add(own).normalize_or_zero() } else { own }
+    (start, end)
+}
+
+/// Right-hand side of the step from `a` to `b`, which is outside for a counter-clockwise outline.
+priv fn outward(a: math.Vec2, b: math.Vec2) -> math.Vec2 {
+    let d = b.sub(a).normalize_or_zero()
+    v2(d.y, -d.x)
+}
+
+/// Turns an outline around the Y axis: balusters, chimney pots, door knobs. `x` is the distance from the axis. List
+/// it from bottom to top.
+pub fn Maker.lathe(mut m: Maker, f: Frame, outline: [math.Vec2], sides: u64) {
+    if outline.len() < 2 || sides < 3 { return }
+    let v: f32 = 0.0
+    for j in 0..outline.len() - 1 {
+        let (p, q) = (outline[j], outline[j + 1])
+        let length = p.distance(q)
+        if length <= 0.0 { continue }
+        let (np, nq) = edge_normals(outline, j, false, m.crease)
+        for i in 0..sides {
+            let (sa, ca) = std.f32.sin_cos(i.to_f32() / sides.to_f32() * TURN)
+            let (sb, cb) = std.f32.sin_cos((i + 1).to_f32() / sides.to_f32() * TURN)
+            let ua = i.to_f32() / sides.to_f32() * TURN * std.f32.max(p.x, q.x)
+            let ub = (i + 1).to_f32() / sides.to_f32() * TURN * std.f32.max(p.x, q.x)
+            let first = m.mesh.vertices.len().to_u32()
+            for (point, normal, s, c, u, w) in [
+                (p, np, sa, ca, ua, v),
+                (p, np, sb, cb, ub, v),
+                (q, nq, sb, cb, ub, v + length),
+                (q, nq, sa, ca, ua, v + length),
+            ] {
+                let position = f.point(v3(point.x * s, point.y, point.x * c))
+                let _ = m.vertex(position, f.direction(v3(normal.x * s, normal.y, normal.x * c)), v2(u, w))
+            }
+            if p.x > 0.0 { m.triangle(first, first + 1, first + 2) }
+            if q.x > 0.0 { m.triangle(first, first + 2, first + 3) }
+        }
+        v += length
+    }
+}
+
+pub const TURN: f32 = 6.2831855
+
+/// A round bar.
+pub fn Maker.tube(mut m: Maker, move path: Vec<math.Vec3>, radius: f32, sides: u64, up: math.Vec3) {
+    m.sweep(Sweep { section: circle(math.Vec2.ZERO, radius, sides), path: move path, up })
+}
+
+pub fn circle(center: math.Vec2, radius: f32, sides: u64) -> Vec<math.Vec2> {
+    [
+        center.add(v2(std.f32.cos(i.to_f32() / sides.to_f32() * TURN), std.f32.sin(i.to_f32() / sides.to_f32() * TURN)).scale(radius))
+        for i in 0..sides
+    ]
+}
+
+pub fn rectangle(low: math.Vec2, high: math.Vec2) -> Vec<math.Vec2> {
+    [low, v2(high.x, low.y), high, v2(low.x, high.y)]
+}
+
+/// Points along an arc, both ends included. Angles in radians, 0 along x, growing towards y.
+pub fn arc(center: math.Vec2, radius: f32, from: f32, to: f32, steps: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..=steps {
+        let (s, c) = std.f32.sin_cos(std.f32.lerp(from, to, i.to_f32() / steps.to_f32()))
+        out.push(center.add(v2(c, s).scale(radius)))
+    }
+    out
+}
+
+/// Points along a cubic curve, both ends included.
+pub fn bezier(a: math.Vec2, b: math.Vec2, c: math.Vec2, d: math.Vec2, steps: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let (ab, bc, cd) = (a.lerp(b, t), b.lerp(c, t), c.lerp(d, t))
+        out.push(ab.lerp(bc, t).lerp(bc.lerp(cd, t), t))
+    }
+    out
+}

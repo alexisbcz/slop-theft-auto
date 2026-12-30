@@ -1,0 +1,126 @@
+namespace building
+
+// What characters need to know about a staircase. Everything is exact: the treads are the flat tops that are drawn, not a
+// ramp. Heights are bare wood; add [[Carpet.rise]] where the runner lies.
+
+/// One flat place to put a foot.
+pub struct StairTread {
+    /// Counted from the lower floor, which is 0. The upper landing is the last one.
+    pub step: u64
+    pub height: f32
+    /// Seen from above, x and z, from the string along the front edge to the wall and back.
+    pub outline: Vec<math.Vec2>
+    /// The front edge of the nosing, from the string to the wall. The first tread's round end lies outside it.
+    pub edge: (math.Vec3, math.Vec3)
+    /// Middle of the tread on the walking line, and the way that climbs there.
+    pub middle: math.Vec3
+    pub along: math.Vec3
+}
+
+/// Everything to walk on and to keep inside of.
+pub struct StairSurface {
+    pub treads: Vec<StairTread>
+    /// The rail side: points on the string at foot height, bottom to top. Bodies stay on the wall side of it.
+    pub guard: Vec<math.Vec3>
+}
+
+/// One stride of someone who climbs without hurry.
+@derive(Copy)
+pub struct StairStride {
+    pub step: u64
+    /// Where the middle of the foot lands.
+    pub foot: math.Vec3
+    pub along: math.Vec3
+    /// Distance walked from the first stride, level.
+    pub walked: f32
+}
+
+/// How much higher a foot stands on the runner.
+pub fn Carpet.rise(c: Carpet) -> f32 { c.thick + c.felt - 0.003 }
+
+pub fn walk_surface(s: Stair) -> StairSurface {
+    let treads: Vec<StairTread> = []
+    for k in 1..s.risers {
+        let d = s.riser_place(k)
+        let l = s.line(d)
+        let y = s.step_height(k)
+        let nose = l.uphill.scale(-STAIR_NOSE).add(v3(0.0, y, 0.0))
+        let edge = (l.string.add(nose), l.wall.add(nose))
+        let outline: Vec<math.Vec2> = [v2(edge.0.x, edge.0.z), v2(edge.1.x, edge.1.z)]
+        let round = s.tread_outline(d, s.riser_place(k + 1), s.string_thick * 0.5)
+        // The outline runs from the string to the wall: turn it round, without the points on the riser line.
+        for i in 1..round.len() - 1 { outline.push(v2(round[round.len() - 1 - i].x, round[round.len() - 1 - i].z)) }
+        let middle = d + s.going() * 0.5
+        let at = s.line(middle)
+        treads.push(StairTread { step: k, height: y, outline: move outline, edge, middle: v3(at.walk.x, y, at.walk.z), along: s.walk_way(middle) })
+    }
+    let guard: Vec<math.Vec3> = []
+    for r in s.string_rings(s.rail_from(), s.rail_to(), 0.0, 0.1) { guard.push(r.at) }
+    StairSurface { treads: move treads, guard: move guard }
+}
+
+/// Way that the walking line climbs at a place on it, level.
+priv fn Stair.walk_way(s: Stair, d: f32) -> math.Vec3 {
+    let inside = std.f32.clamp(d, 0.0, s.walk_length())
+    s.spot(s.walk, inside).along
+}
+
+/// Place on the walking line beside a point, or nothing when the point is in the well or outside the walls.
+pub fn Stair.place_of(s: Stair, p: math.Vec3) -> Option<f32> {
+    if p.x < -0.001 || p.x > s.cage_width + 0.001 || p.z > 0.001 || p.z < -s.cage_depth - 0.001 { return .None }
+    if s.offset_of(p) < s.string_thick * 0.5 - 0.02 { return .None }
+    // The lines never cross, so the point is above some of them and below the others. Start near and halve.
+    let guess = s.unbalance(s.sig_of(p))
+    let (low, high) = (guess - 0.9, guess + 0.9)
+    for _ in 0..24u64 {
+        let middle = (low + high) * 0.5
+        let l = s.line(middle)
+        if p.sub(l.string).dot(l.uphill) > 0.0 { low = middle } else { high = middle }
+    }
+    .Some((low + high) * 0.5)
+}
+
+/// Height of the bare step or landing under a point, the highest one that a person whose feet are at `point.y` can step
+/// onto. Nothing in the well.
+pub fn foot_height(s: Stair, point: math.Vec3) -> Option<f32> {
+    let front = -s.landing + s.front_corner + s.string_thick * 0.5
+    let inside = point.x > -0.001 && point.x < s.cage_width + 0.001 && point.z < 0.001
+    if inside && point.z >= front { return .Some(if point.y > s.climb - STAIR_STEP { s.climb } else { 0.0 }) }
+    let .Some(d) = s.place_of(point) else { return .None }
+    if d < 0.0 && point.y > s.climb - STAIR_STEP { return if point.z > -s.landing { .Some(s.climb) } else { .None } }
+    let y: f32 = 0.0
+    // The nosings stand in front of their risers, so look one step further than the place says.
+    let guess = std.f32.max(std.f32.floor((d - s.riser_place(1)) / s.going()) + 1.0, 0.0).to_u64()
+    for k in guess..=guess + 1 {
+        if k == 0 || k > s.risers { continue }
+        let l = s.line(s.riser_place(k))
+        if point.sub(l.string).dot(l.uphill) >= -STAIR_NOSE { y = s.step_height(k) }
+    }
+    if guess >= s.risers { y = s.climb }
+    .Some(y)
+}
+
+/// The highest rise that is walked and not climbed.
+const STAIR_STEP: f32 = 0.42
+
+/// One stride per step, on the walking line, from the lower floor to the upper landing.
+pub fn walk_line(s: Stair) -> Vec<StairStride> {
+    let g = s.going()
+    let out: Vec<StairStride> = []
+    for k in 0..=s.risers {
+        let d = s.riser_place(1) + (k.to_f32() - 0.5) * g
+        let l = s.line(d)
+        out.push(StairStride { step: k, foot: v3(l.walk.x, s.step_height(k), l.walk.z), along: s.walk_way(d), walked: k.to_f32() * g })
+    }
+    out
+}
+
+/// A smooth place on the same line for hips and cameras: `walked` metres after the first stride, at foot height, without
+/// jumps from step to step. `aside` moves it towards the wall.
+pub fn walk_glide(s: Stair, walked: f32, aside: f32) -> (math.Vec3, math.Vec3) {
+    let d = std.f32.clamp(s.riser_place(1) - 0.5 * s.going() + walked, 0.0 - s.landing, s.walk_length() + s.landing)
+    let l = s.line(d)
+    let level = stair_mix(0.0, s.climb, std.f32.clamp(walked / (s.risers.to_f32() * s.going()), 0.0, 1.0))
+    let p = l.walk.add(l.across.scale(aside))
+    (v3(p.x, level, p.z), s.walk_way(d))
+}

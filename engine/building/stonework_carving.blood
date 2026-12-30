@@ -1,0 +1,484 @@
+namespace building
+
+// Carved stone: leaves, scrolls and what is made of them. Everything is real relief, drawn as curved sheets.
+
+/// An acanthus leaf lying on a curve.
+@derive(Copy)
+struct Acanthus {
+    /// Half its width at the widest place.
+    half: f32
+    /// Points on each side.
+    lobes: u64 = 5
+    relief: f32 = 0.02
+    /// How far its sides bend back towards the stone.
+    cup: f32 = 0.02
+}
+
+/// Lays a leaf along `spine`, points of `(out, up)`, from its foot to its tip. Its width lies along X. A leaf may
+/// climb or hang; its face always looks away from the wall.
+fn Maker.acanthus(mut m: Maker, spine: [math.Vec2], leaf: Acanthus, detail: Detail) {
+    let near = detail == .Near
+    // Small leaves get by with less.
+    let per_lobe: u64 = if !near { 2 } else if leaf.half > 0.11 { 8 } else if leaf.half > 0.045 { 6 } else { 4 }
+    let count = leaf.lobes * per_lobe
+    // Half of the columns, from the edge to the middle. The outermost is a skirt that hides the edge in the stone behind.
+    let side: Vec<f32> = if !near { [1.0, 0.6] } else if per_lobe == 8 { [1.0, 1.0, 0.82, 0.6, 0.36, 0.14, 0.05] } else if per_lobe == 6 { [1.0, 1.0, 0.7, 0.32, 0.1] } else { [1.0, 1.0, 0.45] }
+    let columns: Vec<f32> = [-u for u in side]
+    columns.push(0.0)
+    for i in 0..side.len() { columns.push(side[side.len() - 1 - i]) }
+    let fine = smooth_curve(spine, count + per_lobe)
+    let hangs = spine[spine.len() - 1].y < spine[0].y
+    let rows: Vec<Vec<math.Vec3>> = []
+    for j in 0..=count {
+        let v = j.to_f32() / count.to_f32()
+        let phase = j.to_f32() / per_lobe.to_f32()
+        let beat = std.f32.sin(std.f32.fract(phase) * TURN * 0.5)
+        // Deep, narrow cuts between broad lobes, and three small teeth on each lobe.
+        let tooth = std.f32.sin(std.f32.fract(phase) * TURN * 1.5).abs()
+        let cut = 1.0 - 0.34 * std.f32.pow(1.0 - beat, 3.0) - 0.07 * (1.0 - tooth) * beat
+        let belly = 0.60 + 0.40 * std.f32.sin(std.f32.min(v * 1.5 + 0.12, 1.0) * TURN * 0.5)
+        let tip = std.f32.sqrt(std.f32.max(0.0, 1.0 - std.f32.pow(v, 3.6)))
+        let width = leaf.half * belly * tip * if near { cut } else { 0.88 }
+        let row: Vec<math.Vec3> = []
+        for i in 0..columns.len() {
+            let u = columns[i]
+            let a = u.abs()
+            // The sides reach ahead of the middle, so that every lobe points towards the tip.
+            let ahead = std.f32.min(j.to_f32() + a * per_lobe.to_f32() * 1.15 * (1.0 - v) * std.f32.smoothstep(0.0, 0.3, v), fine.len().to_f32() - 1.001)
+            let k = std.f32.floor(ahead).to_u64()
+            let at = fine[k].lerp(fine[k + 1], std.f32.fract(ahead))
+            let along = fine[k + 1].sub(fine[k]).normalize_or_zero()
+            let out = if hangs { v2(-along.y, along.x) } else { v2(along.y, -along.x) }
+            let swell = ((beat - 0.5) * 0.9 + (tooth - 0.5) * 0.35) * std.f32.smoothstep(0.08, 0.6, a)
+            let rib = std.f32.exp(-(u / 0.12) * (u / 0.12)) * 0.34 - std.f32.exp(-((a - 0.24) / 0.1) * ((a - 0.24) / 0.1)) * 0.22
+            let height = leaf.relief * (0.8 * (1.0 - a * a) + 0.75 * swell + rib * (1.0 - v * 0.85)) * (0.35 + 0.65 * tip) - leaf.cup * a * a
+            if near && (i == 0 || i + 1 == columns.len()) { height -= leaf.relief * 1.6 }
+            let p = at.add(out.scale(height))
+            row.push(v3(u * width, p.y, p.x))
+        }
+        if hangs { row.reverse() }
+        rows.push(row)
+    }
+    let crease = m.crease
+    m.crease = 1.1
+    m.loft(rows, true)
+    m.crease = crease
+}
+
+/// A leaf that stays flat on the wall: `turn` is the direction it grows in, anticlockwise from straight up.
+fn Maker.flat_leaf(mut m: Maker, foot: math.Vec3, turn: f32, length: f32, bend: f32, leaf: Acanthus, detail: Detail) {
+    let part = Maker.new(m.material)
+    part.open = m.open
+    let lift = leaf.relief
+    part.acanthus([v2(0.0, 0.0), v2(lift, length * 0.3), v2(lift * 1.3, length * 0.65), v2(lift * 0.8, length * 0.9), v2(0.0, length)], leaf, detail)
+    // Bend the straight leaf into an arc in the plane of the wall.
+    if bend != 0.0 {
+        let radius = length / bend
+        for i in 0..part.mesh.vertices.len() {
+            let v = part.mesh.vertices[i]
+            let (s, c) = std.f32.sin_cos(v.position.y / radius)
+            let r = radius - v.position.x
+            part.mesh.vertices[i].position = v3(radius - r * c, r * s, v.position.z)
+            part.mesh.vertices[i].normal = v3(v.normal.x * c + v.normal.y * s, v.normal.y * c - v.normal.x * s, v.normal.z)
+        }
+    }
+    m.append(part.mesh, Frame.turned(foot, math.Quat.from_rotation_z(turn)))
+}
+
+/// A round boss: a flattened ball, half sunk in the stone.
+fn Maker.boss(mut m: Maker, center: math.Vec3, size: math.Vec3, detail: Detail) {
+    let (rings, sides): (u64, u64) = if detail == .Far { (2, 5) } else if size.x > 0.07 { (5, 16) } else { (3, 8) }
+    let rows: Vec<Vec<math.Vec3>> = []
+    for j in 0..=rings {
+        let (up, out) = std.f32.sin_cos(j.to_f32() / rings.to_f32() * TURN * 0.25)
+        let row: Vec<math.Vec3> = []
+        for i in 0..=sides {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / sides.to_f32() * TURN)
+            row.push(center.add(v3(c * out * size.x, s * out * size.y, up * size.z)))
+        }
+        rows.push(row)
+    }
+    let crease = m.crease
+    m.crease = 1.2
+    m.loft(rows, false)
+    m.crease = crease
+}
+
+/// A scroll in low relief on a plane: a rounded band that winds inwards and ends in a button. It starts at angle
+/// `from` and turns anticlockwise when `turns` is positive.
+fn Maker.scroll(mut m: Maker, f: Frame, radius: f32, from: f32, turns: f32, relief: f32, detail: Detail) {
+    let part = Maker.new(m.material)
+    part.open = m.open
+    let near = detail == .Near
+    let steps = if near { (turns.abs() * if radius > 0.08 { 20.0 } else { 13.0 }).to_u64() } else { (turns.abs() * 6.0).to_u64() + 2 }
+    let across: [f32; 5] = [-1.0, -0.62, 0.0, 0.62, 1.0]
+    let rows: Vec<Vec<math.Vec3>> = []
+    for j in 0..=steps {
+        let t = j.to_f32() / steps.to_f32()
+        let r = radius * (0.84 - 0.66 * std.f32.pow(t, 0.8))
+        let half = radius * (0.155 - 0.075 * t)
+        let (s, c) = std.f32.sin_cos(from + t * turns * TURN)
+        rows.push([v3(c * (r - q * half), s * (r - q * half), relief * (1.0 - q * q)) for q in across])
+    }
+    // The band is listed from its outer edge inwards, which faces out only when it winds clockwise.
+    if turns > 0.0 { rows = [[row[4 - i] for i in 0..5u64] for row in rows] }
+    part.crease = 1.2
+    part.loft(rows, true)
+    part.boss(v3(0.0, 0.0, 0.0), v3(radius * 0.2, radius * 0.2, relief * 1.5), detail)
+    m.append(part.mesh, f)
+}
+
+/// A block whose front follows a curve: consoles, keystones, small brackets. `line` is `(out, up)` from top to
+/// bottom; the width goes from `top` to `bottom`. The front is worked into two rolls with a channel between them.
+struct ScrollBlock {
+    line: Vec<math.Vec2>
+    top: f32
+    bottom: f32
+    /// Depth of the channel in the front. 0 leaves it flat.
+    channel: f32 = 0.012
+    /// Height of the ribs that lie across the channel, one for every three steps.
+    bead: f32 = 0.0
+    steps: u64 = 40
+}
+
+fn Maker.scroll_block(mut m: Maker, move b: ScrollBlock, detail: Detail) {
+    let near = detail == .Near
+    let line = if near { evenly(b.line, b.steps) } else { b.line.clone() }
+    let high = line[0].y
+    let tall = std.f32.max(high - line[line.len() - 1].y, 0.001)
+    let columns: Vec<(f32, f32)> = if near && b.channel > 0.0 {
+        [
+            (-1.0, -0.5), (-0.95, -0.12), (-0.84, 0.0), (-0.70, 0.0), (-0.58, -0.15), (-0.52, -1.0), (-0.40, -0.9), (-0.22, -0.35), (0.0, -0.1),
+            (0.22, -0.35), (0.40, -0.9), (0.52, -1.0), (0.58, -0.15), (0.70, 0.0), (0.84, 0.0), (0.95, -0.12), (1.0, -0.5),
+        ]
+    } else {
+        [(-1.0, 0.0), (1.0, 0.0)]
+    }
+    let rows: Vec<Vec<math.Vec3>> = []
+    for k in 0..line.len() {
+        // Rows must run upwards.
+        let j = line.len() - 1 - k
+        let p = line[j]
+        let before = line[if j > 0 { j - 1 } else { 0 }]
+        let after = line[if j + 1 < line.len() { j + 1 } else { j }]
+        let along = after.sub(before).normalize_or_zero()
+        let out = v2(-along.y, along.x)
+        let half = std.f32.lerp(b.top, b.bottom, (high - p.y) / tall) * 0.5
+        let beat = std.f32.sin((k % 3).to_f32() / 3.0 * TURN * 0.5)
+        rows.push([
+            {
+                let bead = if c.0.abs() < 0.3 { b.bead * beat } else { 0.0 }
+                let q = p.add(out.scale(c.1 * b.channel + bead))
+                v3(c.0 * half, q.y, std.f32.max(q.x, 0.0))
+            }
+            for c in columns
+        ])
+    }
+    let crease = m.crease
+    m.crease = 0.9
+    m.loft(rows, b.channel > 0.0)
+    m.crease = crease
+    // The two sides, drawn flat and then leaned to follow the width.
+    let edge: Vec<math.Vec2> = []
+    for j in 0..rows.len() { edge.push(v2(rows[j][0].z, rows[j][0].y)) }
+    let closed: Vec<math.Vec2> = [v2(0.0, high), v2(0.0, high - tall)]
+    for e in edge { if closed[closed.len() - 1].distance_sq(e) > 1e-9 { closed.push(e) } }
+    if closed[closed.len() - 1].distance_sq(closed[0]) < 1e-9 { let _ = closed.pop() ?? v2(0.0, 0.0) }
+    for side in [-1.0f32, 1.0f32] {
+        let first = m.mesh.vertices.len()
+        m.polygon(closed, Frame { x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X.neg() }, side < 0.0)
+        for i in first..m.mesh.vertices.len() {
+            let p = m.mesh.vertices[i].position
+            let half = std.f32.lerp(b.top, b.bottom, std.f32.clamp((high - p.y) / tall, 0.0, 1.0)) * 0.5
+            m.mesh.vertices[i].position = v3(side * half, p.y, p.z)
+        }
+    }
+}
+
+/// The tall console under a long balcony, 340 wide and 1370 high. Its top centre on the wall is the origin, which
+/// goes at the underside of the slab. It stands out 500.
+pub fn balcony_console(detail: Detail) -> stage.Mesh {
+    let m = Maker.new(STONE)
+    let near = detail == .Near
+    // Cap: a small slab with a hollow under it.
+    let cap = section_mm([(0.0, 0.0), (448.0, 0.0), (452.0, -4.0), (452.0, -40.0), (440.0, -46.0), (424.0, -56.0), (412.0, -72.0), (406.0, -88.0), (396.0, -92.0), (396.0, -106.0), (0.0, -106.0)])
+    let plain_cap = section_mm([(0.0, 0.0), (452.0, 0.0), (452.0, -44.0), (396.0, -92.0), (0.0, -106.0)])
+    m.moulding(if near { cap } else { plain_cap }, 0.0, -0.215, 0.215, .Return, .Return)
+    // Body: a neck, the great volute, then a hollow leg down to a small foot.
+    let center = v2(0.300, -0.375)
+    let line: Vec<math.Vec2> = [v2(0.375, -0.10), v2(0.366, -0.135), v2(0.372, -0.17)]
+    for p in arc(center, 0.194, 1.02, -1.9, if near { 26 } else { 7 }) { line.push(p) }
+    for p in smooth_curve([v2(0.212, -0.60), v2(0.170, -0.69), v2(0.128, -0.80), v2(0.102, -0.92), v2(0.090, -1.03)], if near { 14 } else { 4 }) { line.push(p) }
+    m.scroll_block(ScrollBlock { line, top: 0.34, bottom: 0.27, channel: 0.022, bead: 0.018, steps: 57 }, detail)
+    let turns: f32 = if near { 1.9 } else { 1.0 }
+    for side in [-1.0f32, 1.0f32] {
+        // Both scrolls start under the neck and wind the same way round, seen from the same side.
+        let x = if side > 0.0 { math.Vec3.Z.neg() } else { math.Vec3.Z }
+        let from: f32 = if side > 0.0 { 2.1 } else { 1.04 }
+        let flat = Frame { origin: v3(side * 0.152, center.y, center.x), x, y: math.Vec3.Y, z: v3(side, 0.0, 0.0) }
+        if near { m.scroll(flat, 0.192, from, side * turns, 0.034, detail) }
+        // A band that carries the scroll on down the edge of the leg.
+        if near {
+            let leg = smooth_curve([v2(0.235, -0.545), v2(0.185, -0.64), v2(0.145, -0.74), v2(0.112, -0.86), v2(0.092, -0.98)], 14)
+            let rows: Vec<Vec<math.Vec3>> = []
+            for k in 0..leg.len() {
+                let p = leg[k]
+                let half: f32 = 0.026 - 0.010 * k.to_f32() / 14.0
+                let edge = side * (0.17 - 0.035 * (-p.y) / 1.03)
+                let row: Vec<math.Vec3> = [v3(edge + side * 0.014 * (1.0 - q * q), p.y - q * half * 0.6, p.x - 0.036 - q * half) for q in [-1.0f32, -0.5f32, 0.0f32, 0.5f32, 1.0f32]]
+                if side > 0.0 { row.reverse() }
+                rows.push(row)
+            }
+            m.loft(rows, false)
+        }
+    }
+    // A leaf climbs the leg and curls over under the volute.
+    m.acanthus(
+        [v2(0.088, -1.035), v2(0.108, -0.92), v2(0.142, -0.79), v2(0.200, -0.67), v2(0.275, -0.605), v2(0.335, -0.612), v2(0.352, -0.655), v2(0.330, -0.680)],
+        Acanthus { half: 0.146, lobes: 5, relief: 0.030, cup: 0.035 },
+        detail,
+    )
+    // A short leaf hangs over the brow of the volute.
+    m.acanthus(
+        [v2(0.372, -0.125), v2(0.408, -0.19), v2(0.470, -0.27), v2(0.502, -0.36), v2(0.512, -0.43), v2(0.528, -0.462)],
+        Acanthus { half: 0.105, lobes: 4, relief: 0.020, cup: 0.016 },
+        detail,
+    )
+    // Foot moulding, and a hanging bunch of leaves below it.
+    let foot = section_mm([(0.0, 0.0), (120.0, 0.0), (140.0, -10.0), (146.0, -24.0), (146.0, -46.0), (132.0, -56.0), (112.0, -66.0), (100.0, -84.0), (0.0, -86.0)])
+    let plain_foot = section_mm([(0.0, 0.0), (146.0, -10.0), (146.0, -46.0), (100.0, -84.0), (0.0, -86.0)])
+    m.moulding(if near { foot } else { plain_foot }, -1.03, -0.165, 0.165, .Return, .Return)
+    m.drop(-1.11, 0.115, 0.265, detail)
+    m.mesh
+}
+
+/// A hanging bunch: three leaves round a bud, on the wall under a console. `y` is its top.
+fn Maker.drop(mut m: Maker, y: f32, half: f32, height: f32, detail: Detail) {
+    let core: Vec<math.Vec2> = [v2(0.0, -height * 0.98), v2(half * 0.18, -height * 0.93), v2(half * 0.30, -height * 0.84), v2(half * 0.26, -height * 0.74), v2(half * 0.45, -height * 0.55), v2(half * 0.72, -height * 0.2), v2(half * 0.78, 0.0)]
+    m.lathe(Frame.at(v3(0.0, y, half * 0.12)), core, if detail == .Far { 4 } else if half > 0.08 { 14 } else { 8 })
+    for turn in [-1.05f32, 1.05f32, 0.0f32] {
+        if detail == .Far && turn != 0.0 { continue }
+        let part = Maker.new(m.material)
+        part.acanthus(
+            [v2(half * 0.80, 0.0), v2(half * 0.98, -height * 0.2), v2(half * 0.86, -height * 0.45), v2(half * 0.55, -height * 0.66), v2(half * 0.52, -height * 0.80), v2(half * 0.72, -height * 0.87)],
+            Acanthus { half: half * 0.62, lobes: 4, relief: half * 0.16, cup: half * 0.20 },
+            detail,
+        )
+        m.append(part.mesh, Frame.turned(v3(0.0, y, half * 0.05), math.Quat.from_rotation_y(turn)))
+    }
+}
+
+/// The small bracket repeated under a balcony or a cornice, 190 wide and 240 high. Its top centre on the wall is the origin.
+pub fn modillion(reach: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(STONE)
+    let near = detail == .Near
+    if near {
+        m.moulding(section_mm([(0.0, 0.0), (reach * 1000.0, 0.0), (reach * 1000.0, -18.0), (reach * 1000.0 - 14.0, -30.0), (reach * 1000.0 - 18.0, -36.0), (0.0, -36.0)]), 0.0, -0.105, 0.105, .Return, .Return)
+    }
+    let r = reach - 0.025
+    let line: Vec<math.Vec2> = [v2(r, if near { -0.034 } else { 0.0 })]
+    for p in arc(v2(r - 0.050, -0.090), 0.056, 0.9, -1.9, if near { 12 } else { 3 }) { line.push(p) }
+    for p in smooth_curve([v2(r - 0.10, -0.134), v2(r - 0.19, -0.118), v2(r - 0.27, -0.136), v2(0.09, -0.19), v2(0.045, -0.225), v2(0.0, -0.24)], if near { 10 } else { 3 }) { line.push(p) }
+    m.scroll_block(ScrollBlock { line, top: 0.182, bottom: 0.170, channel: 0.012, steps: 15 }, detail)
+    if near {
+        for side in [-1.0f32, 1.0f32] {
+            let x = if side > 0.0 { math.Vec3.Z.neg() } else { math.Vec3.Z }
+            let flat = Frame { origin: v3(side * 0.089, -0.090, r - 0.050), x, y: math.Vec3.Y, z: v3(side, 0.0, 0.0) }
+            m.scroll(flat, 0.054, if side > 0.0 { 1.9 } else { 1.24 }, side * 1.2, 0.008, detail)
+        }
+        // A leaf under the long hollow, its tip towards the street. Short brackets have no room for it.
+        if reach > 0.25 { m.acanthus(
+            [v2(0.035, -0.226), v2(0.10, -0.186), v2(r - 0.25, -0.128), v2(r - 0.17, -0.120), v2(r - 0.115, -0.146), v2(r - 0.105, -0.168)],
+            Acanthus { half: 0.076, lobes: 4, relief: 0.012, cup: 0.008 },
+            detail,
+        ) }
+    }
+    m.mesh
+}
+
+/// A keystone that hangs over the head of a window. Its bottom centre on the wall is the origin; it is wider at the top.
+pub fn keystone(top: f32, bottom: f32, height: f32, reach: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(STONE)
+    let near = detail == .Near
+    let r = reach * 1000.0
+    let h = height
+    if near {
+        m.moulding(
+            section_mm([(0.0, 0.0), (r + 16.0, 0.0), (r + 20.0, -5.0), (r + 20.0, -28.0), (r + 8.0, -38.0), (r - 6.0, -54.0), (0.0, -56.0)]),
+            h, -top * 0.5 - 0.02, top * 0.5 + 0.02, .Return, .Return,
+        )
+    }
+    let line: Vec<math.Vec2> = [v2(reach - 0.005, h - if near { 0.05 } else { 0.0 })]
+    let body = [
+        v2(reach * 0.98, h * 0.82), v2(reach * 1.0, h * 0.68), v2(reach * 0.86, h * 0.48), v2(reach * 0.62, h * 0.30), v2(reach * 0.50, h * 0.19),
+        v2(reach * 0.56, h * 0.11), v2(reach * 0.52, h * 0.03), v2(reach * 0.34, -0.012), v2(0.0, -0.014),
+    ]
+    for p in smooth_curve(body, if near { 26 } else { 5 }) { line.push(p) }
+    m.scroll_block(ScrollBlock { line, top, bottom, channel: 0.016, steps: 18 }, detail)
+    // A leaf falls from the cap over the front.
+    m.acanthus(
+        [v2(reach * 0.95, h * 0.90), v2(reach * 1.05, h * 0.76), v2(reach * 1.06, h * 0.62), v2(reach * 0.92, h * 0.46), v2(reach * 0.76, h * 0.34), v2(reach * 0.84, h * 0.26)],
+        Acanthus { half: bottom * 0.46, lobes: 5, relief: 0.020, cup: 0.012 },
+        detail,
+    )
+    if near {
+        for side in [-1.0f32, 1.0f32] {
+            let x = if side > 0.0 { math.Vec3.Z.neg() } else { math.Vec3.Z }
+            let wide = std.f32.lerp(bottom, top, 0.72) * 0.5
+            let flat = Frame { origin: v3(side * (wide - 0.006), h * 0.70, reach * 0.56), x, y: math.Vec3.Y, z: v3(side, 0.0, 0.0) }
+            m.scroll(flat, reach * 0.40, if side > 0.0 { 2.4 } else { 0.74 }, side * 1.4, 0.012, detail)
+        }
+    }
+    m.mesh
+}
+
+/// A slim bracket beside a window, under the ends of its cornice. Top centre on the wall is the origin.
+fn window_bracket(width: f32, height: f32, reach: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(STONE)
+    let near = detail == .Near
+    let radius = reach * 0.44
+    let center = v2(reach - radius, -radius - 0.012)
+    let line: Vec<math.Vec2> = [v2(reach - 0.01, 0.0)]
+    for p in arc(center, radius, 1.0, -1.7, if near { 12 } else { 3 }) { line.push(p) }
+    for p in smooth_curve([v2(reach * 0.48, -height * 0.42), v2(reach * 0.34, -height * 0.58), v2(reach * 0.30, -height * 0.74), v2(reach * 0.36, -height * 0.82), v2(reach * 0.30, -height * 0.90), v2(0.0, -height * 0.92)], if near { 14 } else { 3 }) { line.push(p) }
+    m.scroll_block(ScrollBlock { line, top: width, bottom: width * 0.86, channel: 0.010, steps: 20 }, detail)
+    if near {
+        for side in [-1.0f32, 1.0f32] {
+            let x = if side > 0.0 { math.Vec3.Z.neg() } else { math.Vec3.Z }
+            let flat = Frame { origin: v3(side * (width * 0.49), center.y, center.x), x, y: math.Vec3.Y, z: v3(side, 0.0, 0.0) }
+            m.scroll(flat, radius * 0.96, if side > 0.0 { 1.9 } else { 1.24 }, side * 1.4, 0.009, detail)
+        }
+        m.acanthus(
+            [v2(reach * 0.33, -height * 0.90), v2(reach * 0.42, -height * 0.74), v2(reach * 0.44, -height * 0.58), v2(reach * 0.62, -height * 0.44), v2(reach * 0.80, -height * 0.43), v2(reach * 0.80, -height * 0.48)],
+            Acanthus { half: width * 0.44, lobes: 4, relief: 0.012, cup: 0.008 },
+            detail,
+        )
+        m.drop(-height * 0.90, width * 0.36, height * 0.26, detail)
+    }
+    m.mesh
+}
+
+/// A swag of leaves and fruit between two points on the wall, hanging by `sag`.
+fn Maker.garland(mut m: Maker, from: math.Vec3, to: math.Vec3, sag: f32, thick: f32, detail: Detail) {
+    let count: u64 = if detail == .Near { 11 } else { 4 }
+    for i in 0..count {
+        let t = (i.to_f32() + 0.5) / count.to_f32()
+        let low = 4.0 * t * (1.0 - t)
+        let at = from.lerp(to, t).sub(v3(0.0, sag * low, 0.0))
+        let full = thick * (0.55 + 0.45 * low)
+        if detail == .Far {
+            m.boss(at, v3(from.distance(to) / count.to_f32() * 0.7, full, full * 0.8), detail)
+            continue
+        }
+        // Three fruits side by side across the swag, the middle one highest, and a leaf now and then.
+        let slope = -sag * 4.0 * (1.0 - 2.0 * t)
+        let along = v3(to.x - from.x, slope, 0.0).normalize_or_zero()
+        let across = v3(-along.y, along.x, 0.0)
+        for k in 0..3u64 {
+            let q = k.to_f32() - 1.0
+            let wobble = if (i + k) % 2 == 0 { 0.012 } else { -0.008 }
+            let size = full * if k == 1 { 0.52 } else { 0.42 }
+            m.boss(at.add(across.scale(q * full * 0.62)).add(along.scale(wobble)).add(v3(0.0, 0.0, full * if k == 1 { 0.30 } else { 0.05 })), v3(size, size, size * 1.05), detail)
+        }
+        if i % 3 == 1 {
+            for side in [-1.0f32, 1.0f32] {
+                let turn = std.f32.atan2(-across.x * side, across.y * side) + if t < 0.5 { -0.5 * side } else { 0.5 * side }
+                m.flat_leaf(at.add(across.scale(side * full * 0.5)), turn, full * 1.5, 0.0, Acanthus { half: full * 0.42, lobes: 3, relief: full * 0.22, cup: 0.0 }, detail)
+            }
+        }
+    }
+}
+
+/// An oval shield in a scrolled frame, with leaves at its sides. Centre on the wall.
+fn Maker.cartouche(mut m: Maker, center: math.Vec3, size: f32, detail: Detail) {
+    let near = detail == .Near
+    m.boss(center, v3(size * 0.30, size * 0.38, size * 0.20), detail)
+    if !near { return }
+    // The frame: a rounded band round the oval that swells at its shoulders.
+    let rows: Vec<Vec<math.Vec3>> = []
+    for j in 0..=36u64 {
+        let a = j.to_f32() / 36.0 * TURN
+        let (s, c) = std.f32.sin_cos(a)
+        let swell = 1.0 + 0.35 * std.f32.sin(a * 2.0).abs()
+        let row: Vec<math.Vec3> = []
+        for k in 0..7u64 {
+            let q = k.to_f32() / 3.0 - 1.0
+            let r = size * (0.42 + q * 0.085 * swell)
+            row.push(center.add(v3(c * r, s * r * 1.22, size * 0.16 * swell * std.f32.sqrt(std.f32.max(0.0, 1.0 - q * q)))))
+        }
+        rows.push(row)
+    }
+    let crease = m.crease
+    m.crease = 1.2
+    m.loft(rows, true)
+    m.crease = crease
+    for side in [-1.0f32, 1.0f32] {
+        for up in [-1.0f32, 1.0f32] {
+            let f = Frame.at(center.add(v3(side * size * 0.40, up * size * 0.44, size * 0.04)))
+            m.scroll(f, size * 0.17, if side > 0.0 { 3.6 } else { -0.45 }, -side * up * 1.3, size * 0.12, detail)
+        }
+    }
+    m.flat_leaf(center.add(v3(0.0, size * 0.40, size * 0.10)), 0.0, size * 0.34, 0.0, Acanthus { half: size * 0.20, lobes: 4, relief: size * 0.08, cup: 0.0 }, detail)
+}
+
+/// Head of a flat column: two rows of leaves, corner scrolls and a hollow-sided slab. Bottom centre on the wall is the
+/// origin; the column under it is `width` wide and stands out `depth`.
+pub fn pilaster_capital(width: f32, depth: f32, height: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(STONE)
+    let near = detail == .Near
+    let half = width * 0.5
+    // The bell behind the leaves, with a rounded ring at its foot.
+    m.block(v3(-half + 0.005, 0.0, 0.0), v3(half - 0.005, height * 0.88, depth), 0.004)
+    m.moulding(section_mm([(0.0, 26.0), (depth * 1000.0 + 8.0, 26.0), (depth * 1000.0 + 20.0, 18.0), (depth * 1000.0 + 20.0, 4.0), (depth * 1000.0 + 8.0, -4.0), (0.0, -4.0)]), 0.0, -half - 0.02, half + 0.02, .Return, .Return)
+    // The upper row stands behind the gaps of the lower one; its outer leaves are cut off by the edge.
+    for x in [-width * 0.40, -width * 0.16, width * 0.16, width * 0.40] { m.capital_leaf(x, depth - 0.004, 0.08 * height, 0.56 * height, width * 0.18, detail) }
+    for x in [-width * 0.335, 0.0f32, width * 0.335] { m.capital_leaf(x, depth + 0.012, 0.03 * height, 0.37 * height, width * 0.225, detail) }
+    // Corner scrolls turn outwards under the slab, two smaller ones meet in the middle.
+    let ring = height * 0.15
+    for side in [-1.0f32, 1.0f32] {
+        let f = Frame.turned(v3(side * (half - ring * 0.55), height * 0.765, depth + 0.050), math.Quat.from_rotation_y(side * 0.55))
+        // The scroll is the end of a thick strap, not a mere line: a drum stands behind it.
+        let drum = Frame { origin: f.origin, x: f.x, y: f.z, z: f.y.neg() }
+        m.lathe(drum, [v2(ring * 0.94, -0.12), v2(ring, -0.02), v2(ring * 0.97, 0.004), v2(ring * 0.84, 0.0), v2(0.0, 0.0)], if near { 20 } else { 6 })
+        if near { m.scroll(f, ring, if side > 0.0 { 2.6 } else { 0.54 }, -side * 1.7, 0.030, detail) }
+        if near {
+            m.scroll(Frame.at(v3(side * ring * 0.62, height * 0.77, depth + 0.004)), ring * 0.62, if side > 0.0 { 0.54 } else { 2.6 }, side * 1.3, 0.024, detail)
+            m.flat_leaf(v3(side * width * 0.13, height * 0.60, depth + 0.004), -side * 0.75, height * 0.24, side * 0.6, Acanthus { half: 0.032, lobes: 3, relief: 0.016, cup: 0.0 }, detail)
+        }
+    }
+    // The slab on top is hollow in plan and carries a flower.
+    let d = depth + 0.105
+    let steps: u64 = if near { 10 } else { 2 }
+    let low: Vec<Vec<math.Vec3>> = []
+    let slab: [(f32, f32); 7] = [(-0.10, 0.0), (0.0, 0.0), (0.0, -0.035), (-0.012, -0.046), (-0.030, -0.054), (-0.040, -0.075), (-0.14, -0.080)]
+    for j in 0..=steps {
+        let t = j.to_f32() / steps.to_f32() * 2.0 - 1.0
+        let dip = 0.045 * (1.0 - t * t)
+        low.push([v3(t * (half + 0.055 + p.0 * 0.6), height + p.1, std.f32.max(d - dip + p.0, 0.0)) for p in slab])
+    }
+    m.loft(low, false)
+    for side in [-1.0f32, 1.0f32] {
+        let x = side * (half + 0.045)
+        m.panel(v3(x, height, 0.0), v3(x, height, d), v3(x, height - 0.075, d - 0.04), v3(x, height - 0.075, 0.0), v3(side, 0.0, 0.0))
+    }
+    m.panel(v3(-half - 0.05, height, 0.0), v3(half + 0.05, height, 0.0), v3(half + 0.05, height, d - 0.05), v3(-half - 0.05, height, d - 0.05), math.Vec3.Y)
+    let flower = v3(0.0, height - 0.042, d - 0.050)
+    m.boss(flower, v3(0.026, 0.026, 0.045), detail)
+    if near {
+        for k in 0..5u64 {
+            let (s, c) = std.f32.sin_cos(k.to_f32() / 5.0 * TURN)
+            m.boss(flower.add(v3(s * 0.042, c * 0.042, -0.004)), v3(0.026, 0.026, 0.030), detail)
+        }
+    }
+    m.mesh
+}
+
+fn Maker.capital_leaf(mut m: Maker, x: f32, depth: f32, y: f32, h: f32, half: f32, detail: Detail) {
+    let part = Maker.new(m.material)
+    part.acanthus(
+        [v2(depth + 0.002, y), v2(depth + 0.014, y + h * 0.35), v2(depth + 0.028, y + h * 0.68), v2(depth + 0.060, y + h * 0.92), v2(depth + 0.100, y + h * 1.0), v2(depth + 0.128, y + h * 0.93), v2(depth + 0.126, y + h * 0.80)],
+        Acanthus { half, lobes: 3, relief: 0.024, cup: 0.016 },
+        detail,
+    )
+    m.append(part.mesh, Frame.at(v3(x, 0.0, 0.0)))
+}

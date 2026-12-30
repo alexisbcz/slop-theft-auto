@@ -1,0 +1,183 @@
+namespace building
+
+// The room side of a window: lining, architrave, apron, folding shutters, radiator, curtains. The window itself is
+// made elsewhere and stands at the back of the recess.
+
+/// Origin on the floor in the middle of the window, on the inner face of the wall; Z into the room.
+pub fn RoomWindow.inner_frame(w: RoomWindow) -> Frame {
+    let z = w.outward().neg()
+    let origin = if w.along_x { v3(w.center, 0.0, w.inside) } else { v3(w.inside, 0.0, w.center) }
+    Frame { origin, x: math.Vec3.Y.cross(z), y: math.Vec3.Y, z }
+}
+
+/// Everything fixed on the room side of a window, on [[RoomWindow.inner_frame]].
+priv fn window_case(p: Plan, w: RoomWindow, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let near = detail == .Near
+    let (half, hole, deep, head) = (w.width * 0.5, window_hole_half(p, w), w.recess(), w.sill + w.height)
+    let foot = -0.04
+    let boxed = has_shutters(p, w)
+    for side in [-1.0f32, 1.0] {
+        // In plan: a splayed lining, or the thin back of the shutter box.
+        let shape = if boxed {
+            [v2(hole - 0.014, -0.001), v2(hole + 0.003, -0.001), v2(hole + 0.003, deep), v2(hole - 0.014, deep)]
+        } else {
+            [v2(half + SPLAY, -0.001), v2(hole + 0.003, -0.001), v2(hole + 0.003, deep), v2(half, deep)]
+        }
+        m.next_piece()
+        m.plate([v2(q.x * side, q.y) for q in shape], Frame { origin: v3(0.0, foot, 0.0), x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }, head + LINING - foot)
+        if boxed || !near || deep < 0.12 { continue }
+        // Thin panels on the splayed face.
+        let (from, to) = (v3((half + SPLAY) * side, 0.0, 0.0), v3(half * side, 0.0, -deep))
+        let (a, b) = if side < 0.0 { (from, to) } else { (to, from) }
+        let x = b.sub(a).normalize_or_zero()
+        let f = Frame { origin: a, x, y: math.Vec3.Y, z: x.cross(math.Vec3.Y) }
+        let l = a.distance(b)
+        for (low, high) in [(std.f32.max(w.sill, 0.2) + 0.05, 0.96f32), (1.06f32, head - 0.06)] {
+            if high - low > 0.1 { panel_frame(mut m, f, 0.03, low, l - 0.06, high - low, 0.0, panel_rod()) }
+        }
+    }
+    m.next_piece()
+    m.block(v3(-hole - 0.003, head, -deep), v3(hole + 0.003, head + LINING + 0.003, 0.001), 0.0015)
+    if w.sill > 0.0 {
+        // Panelled apron, and the board on top of it.
+        m.next_piece()
+        m.block(v3(-hole, foot, -deep), v3(hole, w.sill - 0.02, -deep + 0.022), 0.0)
+        if near {
+            let f = Frame { origin: v3(0.0, 0.0, -deep + 0.022), ..Frame {} }
+            panel_frame(mut m, f, -half + 0.06, 0.12, w.width - 0.12, w.sill - 0.22, 0.0, panel_mould())
+            m.next_piece()
+            m.block(v3(-hole, foot, -deep + 0.02), v3(hole, 0.09, -deep + 0.036), 0.003)
+        }
+        let nose = arc(v2(0.0, 0.0), 0.014, -1.5707964, 1.5707964, 6)
+        let board: Vec<math.Vec2> = [v2(-0.055, 0.014), v2(-0.055, -0.014)]
+        for q in nose { board.push(q) }
+        m.next_piece()
+        m.sweep(Sweep { section: board, path: [v3(-hole + 0.002, w.sill - 0.014, -deep + 0.055), v3(hole - 0.002, w.sill - 0.014, -deep + 0.055)] })
+    }
+    surround(mut m, Frame {}, hole, head + LINING, 0.0, false)
+    m.mesh
+}
+
+const SHUTTER_THICK: f32 = 0.026
+const SHUTTER_SPLIT: f32 = 1.0
+
+/// One leaf of a folding shutter: origin at its hinged edge, X along the leaf, thickness around z = 0.
+pub fn shutter_leaf(width: f32, height: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let t = SHUTTER_THICK * 0.5
+    m.block(v3(0.001, 0.0, -t), v3(width - 0.001, height, t), 0.002)
+    if detail == .Near {
+        let faces = [Frame.at(v3(0.0, 0.0, t)), Frame { origin: v3(width, 0.0, -t), x: math.Vec3.X.neg(), y: math.Vec3.Y, z: math.Vec3.Z.neg() }]
+        for f in faces {
+            panel_frame(mut m, f, 0.036, 0.05, width - 0.072, height - 0.1, 0.0, panel_rod())
+            m.next_piece()
+            m.block_on(f, v3(0.062, 0.076, -0.001), v3(width - 0.062, height - 0.076, 0.004), 0.004)
+        }
+        m.paint(BRASS)
+        for y in [0.12f32, height - 0.12] { m.lathe(Frame.at(v3(0.0, y, t)), line_mm([0.0, -32.0, 5.0, -30.0, 5.0, 30.0, 0.0, 32.0]), 8) }
+    }
+    m.mesh
+}
+
+/// Six leaves in two rows: the row (0 low, 1 high), the place, and the turn round Y. `shut` goes from 0, folded into
+/// the sides of the recess, to 1, closed.
+pub fn shutter_places(p: Plan, w: RoomWindow, shut: f32) -> Vec<(u64, math.Vec3, math.Quat)> {
+    let out: Vec<(u64, math.Vec3, math.Quat)> = []
+    if !has_shutters(p, w) { return out }
+    let f = w.inner_frame()
+    let base = turn_to(f.z)
+    let width = w.width / 6.0
+    let deep = w.recess()
+    let open = 1.0 - std.f32.clamp(shut, 0.0, 1.0)
+    let splay = std.f32.atan2(SPLAY, deep)
+    for side in [-1.0f32, 1.0] {
+        // Angles from the middle of the window towards the room.
+        let folded = std.f32.HALF_PI + splay
+        let angles = [folded * open, folded * open + std.f32.PI * open, folded * open]
+        let at = v2(w.width * 0.5, -deep + 0.016)
+        for k in 0..3u64 {
+            let a = angles[k]
+            let shift = k.to_f32() * (SHUTTER_THICK + 0.002) * open + SHUTTER_THICK * 0.5
+            let (x, z) = (at.x + shift * open, at.y)
+            // Drawn for the right-hand side: the middle of the window is towards -X.
+            let direction = v3(-std.f32.cos(a) * side, 0.0, std.f32.sin(a))
+            let turn = math.Quat.from_rotation_y(std.f32.atan2(-direction.z, direction.x))
+            for row in 0..2u64 { out.push((row, f.point(v3(x * side, if row == 0 { w.sill + 0.012 } else { SHUTTER_SPLIT + 0.002 }, z)), base.mul(turn))) }
+            at = at.add(v2(-std.f32.cos(a), std.f32.sin(a)).scale(width))
+        }
+    }
+    out
+}
+
+/// Sizes of a cast-iron radiator. The parts stand on the floor, their back 40 mm off the wall at z = 0.
+@derive(Copy)
+pub struct Radiator {
+    pub sections: u64 = 14
+    pub height: f32 = 0.95
+    pub depth: f32 = 0.21
+    pub pitch: f32 = 0.063
+}
+
+/// One section around x = 0: an outer loop, a middle column and the hubs that join it to the next.
+pub fn Radiator.section(r: Radiator, foot: bool, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let near = detail == .Near
+    let sides: u64 = if near { 12 } else { 5 }
+    let (low, high) = (0.10f32, r.height)
+    let (z0, z1) = (0.04f32, 0.04 + r.depth)
+    // Flat tubes, wider across the radiator than along the wall's normal.
+    let oval = [v2(q.x * 0.86, q.y) for q in circle(math.Vec2.ZERO, 0.026, sides)]
+    let c: f32 = 0.055
+    let e: f32 = 0.022
+    let loop_path: Vec<math.Vec3> = []
+    let steps: u64 = if near { 6 } else { 2 }
+    let corners = [(v2(z1 - e - c, low + e + c), -1.5707964f32), (v2(z1 - e - c, high - e - c), 0.0), (v2(z0 + e + c, high - e - c), 1.5707964), (v2(z0 + e + c, low + e + c), 3.1415927)]
+    for (middle, start) in corners {
+        for q in arc(middle, c, start, start + 1.5707964, steps) { loop_path.push(v3(0.0, q.y, q.x)) }
+    }
+    m.crease = 1.0
+    m.sweep(Sweep { section: oval.clone(), path: loop_path, path_closed: true, up: math.Vec3.X })
+    let mid = (z0 + z1) * 0.5
+    let slim = [v2(q.x * 0.8, q.y) for q in circle(math.Vec2.ZERO, 0.024, sides)]
+    m.sweep(Sweep { section: slim, path: [v3(0.0, low + 0.02, mid), v3(0.0, high - 0.02, mid)], up: math.Vec3.X, caps: false })
+    for y in [low + 0.045, high - 0.045] {
+        // The hub, turned about the long axis of the radiator.
+        let f = Frame { origin: v3(0.0, y, mid), x: math.Vec3.Z, y: math.Vec3.X, z: math.Vec3.Y }
+        let h = r.pitch * 500.0
+        m.lathe(f, line_mm([0.0, -h, 24.0, -h, 30.0, 6.0 - h, 33.0, 0.0, 30.0, h - 6.0, 24.0, h, 0.0, h]), if near { 14 } else { 6 })
+    }
+    if foot {
+        for z in [z0 + e, z1 - e] { m.lathe(Frame.at(v3(0.0, 0.0, z)), line_mm([20.0, 0.0, 20.0, 8.0, 13.0, 22.0, 11.0, 50.0, 15.0, 90.0, 18.0, 112.0]), if near { 12 } else { 5 }) }
+    }
+    m.mesh
+}
+
+/// Pipes, valve and end caps of a radiator that is centred on x = 0.
+pub fn Radiator.fittings(r: Radiator) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let half = r.sections.to_f32() * r.pitch * 0.5
+    let mid = 0.04 + r.depth * 0.5
+    for (y, side) in [(0.145f32, 1.0f32), (r.height - 0.045, 1.0f32)] {
+        // Out of the end, back to the wall, and down through the floor.
+        let x = half + if y < 0.5 { 0.09 } else { 0.15 }
+        let path: Vec<math.Vec3> = [v3(half * side, y, mid), v3((x - 0.05) * side, y, mid)]
+        for q in arc(v2(x - 0.05, mid - 0.05), 0.05, 1.5707964, 0.0, 6) { path.push(v3(q.x * side, y, q.y)) }
+        path.push(v3(x * side, y, 0.07))
+        for q in arc(v2(0.07, y - 0.04), 0.04, 1.5707964, 3.1415927, 6) { path.push(v3(x * side, q.y, q.x)) }
+        path.push(v3(x * side, -0.02, 0.03))
+        m.tube(path, 0.0135, 10, v3(0.3, 0.2, 0.93).normalize_or_zero())
+        m.next_piece()
+        m.lathe(Frame.at(v3(x * side, 0.0, 0.03)), line_mm([30.0, 0.0, 30.0, 3.0, 24.0, 8.0, 14.0, 10.0]), 16)
+    }
+    m.paint(BRASS)
+    let valve = Frame.at(v3(half + 0.045, r.height - 0.045, mid))
+    m.lathe(valve, line_mm([0.0, -22.0, 17.0, -20.0, 20.0, -10.0, 20.0, 12.0, 14.0, 22.0, 9.0, 26.0, 9.0, 42.0, 0.0, 42.0]), 12)
+    m.paint(WHITE_MARBLE)
+    m.lathe(valve, line_mm([0.0, 40.0, 22.0, 41.0, 28.0, 46.0, 28.0, 52.0, 22.0, 57.0, 0.0, 58.0]), 16)
+    m.paint(PAINT)
+    for (x, y) in [(-half, 0.145f32), (-half, r.height - 0.045)] {
+        m.lathe(Frame { origin: v3(x, y, mid), x: math.Vec3.Y, y: math.Vec3.X.neg(), z: math.Vec3.Z }, line_mm([24.0, -2.0, 24.0, 6.0, 14.0, 10.0, 14.0, 20.0, 0.0, 20.0]), 12)
+    }
+    m.mesh
+}

@@ -1,0 +1,356 @@
+namespace building
+
+// Doors that the staircase and the entrance hall share: leaves on hinges, their frames, and what hangs on them.
+
+/// One leaf. It is drawn around its hinge: Y runs up the hinge, the leaf lies along X, and +Z faces whoever stands outside.
+pub struct StairLeaf {
+    pub kit: StairKit
+    /// Where the hinge stands in the door's own axes.
+    pub hinge: math.Vec3
+    /// Turn around Y, in radians, for each radian the leaf stands open.
+    pub opens: f32
+}
+
+/// A door with its frame. The origin is on the floor in the middle of the opening, on the face of the wall it is seen from.
+/// X runs to the right, Y up, and Z out of the wall.
+pub struct StairDoorset {
+    pub frame: StairKit
+    pub leaves: Vec<StairLeaf>
+}
+
+/// Places the frame and its leaves. `open` is the angle of the leaves in radians, 0 when shut.
+pub fn StairDoorset.place(d: StairDoorset, mut model: stage.Model, mut out: Vec<stage.Placement>, at: math.Vec3, turn: math.Quat, open: f32) {
+    d.frame.put(d.frame.load(mut model), mut out, at, turn)
+    for l in d.leaves {
+        l.kit.put(l.kit.load(mut model), mut out, turn.mul_vec3(l.hinge).add(at), turn.mul(math.Quat.from_rotation_y(l.opens * open)))
+    }
+}
+
+/// The door of a flat, as seen from the landing.
+@derive(Copy)
+pub struct FlatDoor {
+    pub width: f32 = 1.4
+    pub height: f32 = 2.5
+    /// Two leaves. Narrow doors of small flats have one.
+    pub double: bool = true
+    /// Thickness of the wall.
+    pub wall: f32 = 0.3
+    /// A small cornice over the frame.
+    pub cornice: bool = true
+    pub leaf: stage.Color = stage.Color { r: 0.085, g: 0.13, b: 0.085 }
+    pub trim: stage.Color = stage.Color { r: 0.085, g: 0.13, b: 0.085 }
+}
+
+/// Leaves stand this far behind the face of the wall.
+const STAIR_DOOR_DEEP: f32 = 0.09
+
+pub fn flat_door(d: FlatDoor) -> StairDoorset {
+    let frame = stair_casing(d.width, d.height, d.wall, 0.12, d.cornice, d.trim)
+    // Bell on the frame, and a name plate.
+    let brass = Maker.new(BRASS)
+    let bell = v3(d.width * 0.5 + 0.06, 1.35, 0.026)
+    brass.lathe(stair_out(bell), stair_section([(33.0, 0.0), (33.0, 5.0), (30.0, 9.0), (20.0, 11.0), (13.0, 9.0), (13.0, 5.0)]), 24)
+    brass.block(v3(bell.x - 0.045, 1.5, 0.018), v3(bell.x + 0.045, 1.54, 0.034), 0.002)
+    frame.add(move brass.mesh, .Solid, stair_white())
+    let button = Maker.new(PAINT)
+    button.lathe(stair_out(bell), stair_section([(12.0, 4.0), (12.0, 9.0), (9.0, 13.0), (0.0, 15.0)]), 16)
+    frame.add(move button.mesh, .Solid, stair_white())
+
+    let leaves: Vec<StairLeaf> = []
+    let count: u64 = if d.double { 2 } else { 1 }
+    let wide = d.width / count.to_f32() - 0.003
+    for i in 0..count {
+        let right = i == 1
+        let k = StairKit.new()
+        let shape = StairLeafShape {
+            width: wide,
+            height: d.height - 0.006,
+            panels: [
+                StairOpening { low: 0.2, high: 0.86 },
+                StairOpening { low: 0.96, high: 1.12 },
+                StairOpening { low: 1.22, high: d.height - 0.13 },
+            ],
+        }
+        k.stair_leaf(shape, right, PAINT, d.leaf)
+        let way: f32 = if right { -1.0 } else { 1.0 }
+        let metal = Maker.new(BRASS)
+        // The knob is only for pulling. It sits in the middle of the leaf that opens first.
+        if i == 0 {
+            metal.lathe(stair_out(v3(way * wide * 0.5, 1.04, 0.012)), stair_section([
+                (38.0, -8.0), (38.0, -3.0), (34.0, 0.0), (22.0, 3.0), (12.0, 7.0), (10.0, 18.0), (13.0, 25.0), (24.0, 31.0), (33.0, 40.0), (35.5, 51.0), (32.0, 62.0), (22.0, 70.0), (10.0, 74.0), (0.0, 75.0),
+            ]), 32)
+            // Keyhole cover on the lock side.
+            metal.lathe(stair_out(v3(way * (wide - 0.055), 1.04, 0.0)), stair_section([(16.0, 0.0), (16.0, 2.0), (12.0, 4.5), (5.0, 5.5), (0.0, 5.0)]), 20)
+        }
+        k.add(move metal.mesh, .Solid, stair_white())
+        if d.double && i == 0 {
+            // A half-round strip covers the joint.
+            let strip = Maker.new(PAINT)
+            strip.sweep(Sweep { section: stair_section([(-17.0, -2.0), (17.0, -2.0), (17.0, 5.0), (11.0, 8.0), (6.0, 14.0), (0.0, 16.0), (-6.0, 14.0), (-11.0, 8.0), (-17.0, 5.0)]), path: [v3(wide + 0.001, 0.008, 0.0), v3(wide + 0.001, d.height - 0.01, 0.0)], up: math.Vec3.Z })
+            k.add(move strip.mesh, .Solid, d.leaf)
+        }
+        leaves.push(StairLeaf { kit: move k, hinge: v3(-way * (d.width * 0.5 - 0.001), 0.008, -STAIR_DOOR_DEEP), opens: way })
+    }
+    StairDoorset { frame: move frame, leaves: move leaves }
+}
+
+/// Tall doors with glass, between the street passage, the hall and the stair.
+@derive(Copy)
+pub struct GlassDoor {
+    pub width: f32 = 1.7
+    pub height: f32 = 2.7
+    pub double: bool = true
+    pub wall: f32 = 0.3
+    /// Top of the solid panel at the bottom.
+    pub solid: f32 = 0.75
+    /// Panes above each other in the tall glass.
+    pub panes: u64 = 3
+    /// A gathered net behind the glass, for the caretaker's lodge.
+    pub net: bool = false
+    pub wood: stage.Color = stage.Color { r: 1.0, g: 0.9, b: 0.82 }
+}
+
+pub fn glass_door(d: GlassDoor) -> StairDoorset {
+    let frame = stair_casing(d.width, d.height, d.wall, 0.11, false, d.wood)
+    for p in mut frame.parts { p.repaint(WALNUT) }
+    let leaves: Vec<StairLeaf> = []
+    let count: u64 = if d.double { 2 } else { 1 }
+    let wide = d.width / count.to_f32() - 0.004
+    for i in 0..count {
+        let right = i == 1
+        let way: f32 = if right { -1.0 } else { 1.0 }
+        let k = StairKit.new()
+        let top = d.height - 0.12
+        let panels: Vec<StairOpening> = [StairOpening { low: 0.2, high: d.solid }]
+        // One low pane row that a hand never touches would look odd: the panes share the height equally.
+        let from = d.solid + 0.1
+        for j in 0..d.panes {
+            let (a, b) = (j.to_f32() / d.panes.to_f32(), (j + 1).to_f32() / d.panes.to_f32())
+            let last = j + 1 == d.panes
+            panels.push(StairOpening { low: stair_mix(from, top, a) + if j == 0 { 0.0 } else { 0.016 }, high: stair_mix(from, top, b) - if last { 0.0 } else { 0.016 }, glass: true, arch: if last { 0.09 } else { 0.0 } })
+        }
+        k.stair_leaf(StairLeafShape { width: wide, height: d.height - 0.008, panels: move panels }, right, WALNUT, d.wood)
+        let metal = Maker.new(BRASS)
+        let edge = way * (wide - 0.055)
+        for side in [1.0f32, -1.0f32] {
+            // A push plate and an upright handle on both sides.
+            let face = if side > 0.0 { 0.0f32 } else { -STAIR_LEAF_THICK }
+            let f = Frame { origin: v3(edge, 0.0, face), x: v3(side, 0.0, 0.0), y: math.Vec3.Y, z: v3(0.0, 0.0, side) }
+            metal.block_on(f, v3(-0.04, 0.98, 0.0), v3(0.04, 1.28, 0.003), 0.0012)
+            metal.sweep(Sweep { section: circle(math.Vec2.ZERO, 0.011, 12), path: [f.point(p) for p in [v3(0.0, 1.02, 0.0), v3(0.0, 1.02, 0.03), v3(0.0, 1.03, 0.045), v3(0.0, 1.05, 0.05), v3(0.0, 1.21, 0.05), v3(0.0, 1.23, 0.045), v3(0.0, 1.24, 0.03), v3(0.0, 1.24, 0.0)]], up: f.x })
+            // Kicking plate.
+            metal.block_on(f, v3(if side * way > 0.0 { -wide + 0.075 } else { -0.035 }, 0.03, 0.0), v3(if side * way > 0.0 { 0.035 } else { wide - 0.075 }, 0.17, 0.002), 0.0008)
+        }
+        k.add(move metal.mesh, .Solid, stair_white())
+        if d.net {
+            // Soft folds that hang from a rod.
+            let cloth = Maker.new(CLOTH)
+            let g = StairGrid.new(2)
+            let n: u64 = 90
+            for j in 0..=n {
+                let t = j.to_f32() / n.to_f32()
+                let x = way * stair_mix(0.1, wide - 0.1, t)
+                let z = -STAIR_LEAF_THICK - 0.012 + 0.006 * std.f32.sin(t * 88.0 + std.f32.sin(t * 13.0))
+                g.put(v3(x, from - 0.02, z), v2(x, 0.0), 1.0)
+                g.put(v3(x, top + 0.01, z), v2(x, top - from), 1.0)
+            }
+            if right { g.stair_flip() }
+            cloth.stair_grid(g)
+            k.add(move cloth.mesh, .Solid, stage.Color { r: 1.0, g: 0.98, b: 0.92 })
+        }
+        leaves.push(StairLeaf { kit: move k, hinge: v3(-way * (d.width * 0.5 - 0.001), 0.006, -0.1), opens: way })
+    }
+    StairDoorset { frame: move frame, leaves: move leaves }
+}
+
+const STAIR_LEAF_THICK: f32 = 0.046
+
+/// A hole in a leaf, from side stile to side stile.
+@derive(Copy)
+pub struct StairOpening {
+    low: f32
+    high: f32
+    glass: bool = false
+    /// Rise of a curved top.
+    arch: f32 = 0.0
+}
+
+pub struct StairLeafShape {
+    width: f32
+    height: f32
+    stile: f32 = 0.105
+    thick: f32 = 0.046
+    panels: Vec<StairOpening>
+}
+
+/// Builds a framed leaf: stiles with upright grain, rails with level grain, raised panels or glass, and mouldings around
+/// each opening on both faces. Its front lies at z = 0 and it grows from the hinge along +X, or along -X for a right leaf.
+pub fn StairKit.stair_leaf(mut k: StairKit, move s: StairLeafShape, right: bool, material: u32, tint: stage.Color) {
+    let m = Maker.new(material)
+    let mould = Maker.new(material)
+    let glass = Maker.new(GLASS)
+    let (x0, x1) = if right { (-s.width, 0.0f32) } else { (0.0f32, s.width) }
+    let (a, b) = (x0 + s.stile, x1 - s.stile)
+    let upright = Frame { origin: math.Vec3.ZERO, x: math.Vec3.Y, y: math.Vec3.NEG_X, z: math.Vec3.Z }
+    for (from, to) in [(x0, a), (b, x1)] {
+        m.next_piece()
+        m.block_on(upright, v3(0.0, -to, -s.thick), v3(s.height, -from, 0.0), 0.002)
+    }
+    let low: f32 = 0.0
+    for i in 0..=s.panels.len() {
+        let high = if i < s.panels.len() { s.panels[i].low } else { s.height }
+        m.next_piece()
+        m.block(v3(a - 0.001, low, -s.thick), v3(b + 0.001, high, 0.0), 0.0)
+        if i < s.panels.len() { low = s.panels[i].high }
+    }
+    for p in s.panels {
+        let top: Vec<math.Vec2> = [v2(a, p.high), v2(b, p.high)]
+        if p.arch > 0.0 {
+            // The rail above comes down in the corners.
+            top.clear()
+            for i in 0..=14u64 {
+                let t = i.to_f32() / 14.0
+                let u = t * 2.0 - 1.0
+                top.push(v2(stair_mix(a, b, t), p.high - p.arch * (1.0 - std.f32.sqrt(1.0 - u * u * 0.96)) / 0.8))
+            }
+            for side in [false, true] {
+                let corner: Vec<math.Vec2> = [v2(if side { b } else { a }, p.high)]
+                for i in 0..=7u64 { corner.push(top[if side { 7 + i } else { i }]) }
+                m.next_piece()
+                m.plate(stair_clean(corner), Frame.at(v3(0.0, 0.0, -s.thick)), s.thick)
+            }
+        }
+        let deep: f32 = 0.014
+        for back in [false, true] {
+            let f = if back { Frame { origin: v3(0.0, 0.0, -s.thick + deep), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z } } else { Frame.at(v3(0.0, 0.0, -deep)) }
+            let bottom: Vec<math.Vec2> = [v2(a, p.low), v2(b, p.low)]
+            let above = top.clone()
+            if back {
+                bottom = [v2(-q.x, q.y) for q in bottom]
+                bottom.reverse()
+                above = [v2(-q.x, q.y) for q in above]
+                above.reverse()
+            }
+            mould.stair_panel(f, bottom, above, if p.glass { stair_glass_bead() } else { stair_leaf_moulding() })
+            if p.glass {
+                let outline: Vec<math.Vec2> = bottom.clone()
+                for i in 0..above.len() { outline.push(above[above.len() - 1 - i]) }
+                glass.polygon(outline, Frame { origin: f.origin.sub(f.z.scale(0.007)), ..f }, true)
+            }
+        }
+        if !p.glass {
+            m.next_piece()
+            m.block_on(upright, v3(p.low, -b, -s.thick + deep), v3(p.high, -a, -deep), 0.0)
+            // The field in the middle of the panel stands forward again.
+            let inset: f32 = if p.high - p.low < 0.3 { 0.045 } else { 0.07 }
+            m.block_on(upright, v3(p.low + inset, -b + inset, -s.thick + deep - 0.008), v3(p.high - inset, -a - inset, -deep + 0.008), 0.0075)
+        }
+    }
+    k.add(move m.mesh, .Solid, tint)
+    k.add(move mould.mesh, .Solid, tint)
+    k.add(move glass.mesh, .Glass, stair_white())
+}
+
+/// Moulding around the panel of a leaf. y = 0 is the panel, and the frame's face lies 14 mm higher.
+priv fn stair_leaf_moulding() -> Vec<math.Vec2> {
+    stair_section([(12.0, 0.0), (12.0, 17.0), (9.0, 21.0), (3.0, 23.0), (-3.0, 21.0), (-7.0, 15.0), (-10.0, 12.0), (-14.0, 11.0), (-20.0, 7.0), (-26.0, 5.0), (-29.0, 3.0), (-29.0, 0.0)])
+}
+
+/// The thin bead that holds glass.
+priv fn stair_glass_bead() -> Vec<math.Vec2> {
+    stair_section([(3.0, -4.0), (3.0, 14.5), (0.0, 15.5), (-5.0, 13.0), (-9.0, 7.0), (-12.0, 4.0), (-12.0, -4.0)])
+}
+
+/// The frame of an opening without a door, as between hall and stair. Axes as in [[StairDoorset]].
+pub fn stair_opening(d: StairDoorway, wall: f32, tint: stage.Color) -> StairKit { stair_casing(d.width, d.height, wall, 0.12, false, tint) }
+
+/// Lining and moulded frame of an opening. `wide` is the width of the moulding.
+priv fn stair_casing(width: f32, height: f32, wall: f32, wide: f32, cornice: bool, tint: stage.Color) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(PAINT)
+    let half = width * 0.5
+    // The lining, seen from inside the opening.
+    m.wall([v2(-half, 0.0), v2(-half, height), v2(half, height), v2(half, 0.0)], Frame {}, -wall, 0.0)
+    // The leaves shut against this.
+    let stop = -STAIR_DOOR_DEEP - STAIR_LEAF_THICK - 0.028
+    for x in [-half, half - 0.018] { m.block(v3(x, 0.0, stop), v3(x + 0.018, height, stop + 0.016), 0.002) }
+    m.block(v3(-half, height - 0.018, stop), v3(half, height, stop + 0.016), 0.002)
+    let s = wide / 0.12
+    let section = [v2(p.x * s, p.y) for p in stair_section([
+        (0.0, 0.0), (0.0, 13.0), (-3.0, 17.0), (-9.0, 19.0), (-16.0, 18.0), (-20.0, 14.0), (-24.0, 17.0), (-66.0, 19.0), (-70.0, 24.0), (-78.0, 30.0), (-88.0, 33.0), (-96.0, 36.0), (-108.0, 38.0), (-116.0, 36.0), (-120.0, 31.0), (-120.0, 0.0),
+    ])]
+    // Both faces of the wall get the same moulding.
+    for back in [false, true] {
+        let f = if back { Frame { origin: v3(0.0, 0.0, -wall), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z } } else { Frame {} }
+        m.next_piece()
+        m.sweep(Sweep { section: section.clone(), path: [f.point(p) for p in [v3(-half, 0.0, 0.0), v3(-half, height, 0.0), v3(half, height, 0.0), v3(half, 0.0, 0.0)]], up: f.z })
+        // Plinth blocks, which take the skirting.
+        for x in [-half - wide - 0.004, half] { m.block_on(f, v3(x, 0.0, 0.0), v3(x + wide + 0.004, 0.18, 0.044), 0.004) }
+        if cornice && !back {
+            let (out, y) = (half + wide, height + wide)
+            m.block(v3(-out + 0.006, y - 0.002, 0.0), v3(out - 0.006, y + 0.1, 0.02), 0.002)
+            m.sweep(Sweep {
+                section: stair_section([(0.0, 0.0), (6.0, 0.0), (10.0, 8.0), (20.0, 14.0), (34.0, 18.0), (52.0, 20.0), (54.0, 24.0), (54.0, 34.0), (60.0, 38.0), (68.0, 48.0), (70.0, 56.0), (0.0, 62.0)]),
+                path: [v3(-out, y + 0.095, 0.0), v3(-out, y + 0.095, 0.02), v3(out, y + 0.095, 0.02), v3(out, y + 0.095, 0.0)],
+            })
+        }
+    }
+    k.add(move m.mesh, .Solid, tint)
+    let sill = Maker.new(OAK)
+    sill.block(v3(-half, -0.02, -wall), v3(half, 0.006, 0.0), 0.003)
+    k.add(move sill.mesh, .Solid, stage.Color { r: 0.6, g: 0.5, b: 0.42 })
+    k
+}
+
+/// A frame for things that stick out of a wall: its y points along +Z.
+pub fn stair_out(at: math.Vec3) -> Frame { Frame { origin: at, x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y } }
+
+/// Turns a grid inside out.
+pub fn StairGrid.stair_flip(mut g: StairGrid) {
+    let n = g.columns
+    for r in 0..g.points.len() / n {
+        for c in 0..n / 2 {
+            let (i, j) = (r * n + c, r * n + n - 1 - c)
+            let p = g.points[i]
+            g.points[i] = g.points[j]
+            g.points[j] = p
+        }
+    }
+}
+
+/// Coir mat with a green border. The origin is on the floor under its middle; `size` runs along X and Z.
+pub fn door_mat(size: math.Vec2, thick: f32) -> StairKit {
+    let k = StairKit.new()
+    let base = Carpet {}.base
+    let edge = size.y * 0.115
+    let (x, z) = (size.x * 0.5, size.y * 0.5)
+    let coir = Maker.new(CARPET)
+    coir.block(v3(edge - x, 0.0, edge - z), v3(x - edge, thick, z - edge), 0.0)
+    let border = Maker.new(CARPET)
+    border.block(v3(-x, 0.0, -z), v3(x, thick, edge - z), 0.005)
+    border.block(v3(-x, 0.0, z - edge), v3(x, thick, z), 0.005)
+    border.block(v3(-x, 0.0, edge - z), v3(edge - x, thick, z - edge), 0.0)
+    border.block(v3(x - edge, 0.0, edge - z), v3(x, thick, z - edge), 0.0)
+    k.add(move coir.mesh, .Solid, stage.Color { r: 0.2 / base.r, g: 0.12 / base.g, b: 0.055 / base.b })
+    k.add(move border.mesh, .Solid, stage.Color { r: 0.02 / base.r, g: 0.06 / base.g, b: 0.03 / base.b })
+    k
+}
+
+/// A globe on a brass bracket. The origin is on the wall behind the plate, and the arm comes out along +Z. The lamp itself
+/// belongs at [[GLOBE_LIGHT]].
+pub fn wall_globe(on: bool) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(BRASS)
+    m.lathe(stair_out(math.Vec3.ZERO), stair_section([(52.0, 0.0), (52.0, 5.0), (47.0, 9.0), (36.0, 12.0), (24.0, 18.0), (14.0, 28.0), (0.0, 30.0)]), 28)
+    let path: Vec<math.Vec3> = [v3(0.0, p.y, p.x) for p in bezier(v2(0.02, 0.0), v2(0.12, -0.11), v2(GLOBE_LIGHT.z, -0.07), v2(GLOBE_LIGHT.z, 0.028), 18)]
+    m.tube(move path, 0.007, 10, math.Vec3.X)
+    m.lathe(Frame.at(v3(0.0, 0.0, GLOBE_LIGHT.z)), stair_section([(0.0, 10.0), (8.0, 14.0), (10.0, 22.0), (6.0, 28.0), (16.0, 36.0), (34.0, 42.0), (46.0, 50.0), (48.0, 60.0), (45.0, 61.0), (30.0, 52.0)]), 28)
+    k.add(move m.mesh, .Solid, stair_white())
+    let globe = Maker.new(GLOW)
+    globe.lathe(Frame.at(GLOBE_LIGHT), arc(math.Vec2.ZERO, 0.085, -1.1, STAIR_PI * 0.5, 18), 32)
+    k.add(move globe.mesh, .Solid, if on { stage.Color { r: 0.02, g: 0.021, b: 0.024 } } else { stage.Color { r: 0.0, g: 0.0, b: 0.0 } })
+    k
+}
+
+/// Middle of the globe, from the origin of its bracket.
+pub const GLOBE_LIGHT: math.Vec3 = math.Vec3 { x: 0.0, y: 0.13, z: 0.16 }

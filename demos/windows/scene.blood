@@ -1,0 +1,221 @@
+namespace windows
+
+/// Houses with everything in their holes, made once. By night other curtains hang there: lamplight shows through.
+pub struct Scene {
+    pub model: stage.Model
+    /// The same by day and by night.
+    pub copies: Vec<stage.Placement>
+    pub day: Vec<stage.Placement>
+    pub night: Vec<stage.Placement>
+    pub lamps: Vec<stage.Lamp>
+}
+
+/// Remembers every part that was made already, so that alike windows share one mesh.
+struct Shelf {
+    model: stage.Model
+    known: Map<str, u64>
+    stocks: Vec<building.JoineryStock>
+}
+
+fn Shelf.get(mut s: Shelf, name: str, make: () -> building.Joinery) -> u64 {
+    if s.known.lookup(name) is .Some(i) { return i }
+    s.stocks.push(make().stock(mut s.model))
+    s.known.insert(name.clone(), s.stocks.len() - 1)
+    s.stocks.len() - 1
+}
+
+fn add(mut out: Vec<stage.Placement>, more: [stage.Placement]) { for c in more { out.push(c) } }
+
+/// What the people of one house have at their windows.
+@derive(Copy)
+struct House { seed: u32, paint: stage.Color, shutter_paint: stage.Color, folding: bool }
+
+fn Scene.window(mut s: Scene, mut shelf: Shelf, o: building.StoneOpening, h: House, flat: u32) {
+    let size = "${(o.width * 1000.0).to_u64()}x${(o.height * 1000.0).to_u64()}x${(o.storey.sill * 100.0).to_u64()}"
+    let w = building.window_for(o.storey, o.width, o.height)
+    let one = h.seed * 977 + o.storey_index.to_u32() * 31 + o.bay.to_u32()
+    let i = shelf.get("window $size") { building.window_joinery(w, .Near) }
+    // One leaf out of ten stands ajar.
+    let ajar: f32 = if one % 10 == 3 { 0.45 } else { 0.0 }
+    let dress = if ajar > 0.0 { building.WindowDress.None } else { building.flat_dress(flat) }
+    add(mut s.copies, shelf.stocks[i].copies(o.frame, [ajar, ajar * 0.6], h.paint, one))
+
+    let lit = one % 3 == 0
+    for night in [false, true] {
+        let shining = night && lit
+        let d = shelf.get("dress $size $flat $shining") { building.window_dress(w, dress, shining, flat, .Near) }
+        let copies = shelf.stocks[d].copies(o.frame, [], building.NO_TINT, one)
+        if night { add(mut s.night, copies) } else { add(mut s.day, copies) }
+    }
+
+    let room = building.room_for(o.storey, one)
+    let kind = one % 12
+    let k = shelf.get("room $size $kind") { building.window_room(building.WindowRoom { seed: kind, ..building.room_for(o.storey, kind) }, .Near) }
+    add(mut s.day, shelf.stocks[k].copies(o.frame, [], building.shade_colour(false), one))
+    add(mut s.night, shelf.stocks[k].copies(o.frame, [], building.shade_colour(lit), one))
+    if lit { s.lamps.push(room.lamp(o.frame, 2.2)) }
+
+    if !h.folding || o.width > 1.5 { return }
+    let shutters = building.FoldingShutters { width: o.width, height: o.height, set_back: w.set_back }
+    let f = shelf.get("shutters $size") { building.shutter_joinery(shutters, .Near) }
+    let open: f32 = 1.5707964
+    for night in [false, true] {
+        let angles = if ajar > 0.0 { (open, open) } else { building.shutter_angles(one, night && !lit) }
+        let copies = shelf.stocks[f].folded(shutters, o.frame, angles, h.shutter_paint, one)
+        if night { add(mut s.night, copies) } else { add(mut s.day, copies) }
+    }
+}
+
+/// Puts one finished thing on a frame, by day and by night.
+fn Scene.put(mut s: Scene, mut shelf: Shelf, name: str, at: building.Frame, angles: [f32], paint: stage.Color, seed: u32, make: () -> building.Joinery) {
+    let i = shelf.get(name) { make() }
+    add(mut s.copies, shelf.stocks[i].copies(at, angles, paint, seed))
+}
+
+fn beside(o: building.Frame, x: f32, y: f32, z: f32) -> building.Frame { building.Frame { origin: o.point(building.v3(x, y, z)), ..o } }
+
+/// Shops, the carriage door and the small things beside them.
+fn Scene.street_floor(mut s: Scene, mut shelf: Shelf, f: building.Facade) {
+    let signs: [str; 7] = ["LIVRES", "PAIN", "TABAC", "", "VINS", "CAFE", "FLEURS"]
+    let paints = [building.door_green(), building.door_brown(), building.door_red(), building.door_green(), building.door_blue(), building.door_brown(), building.door_green()]
+    for o in building.opening_frames(f) {
+        if o.storey_index > 0 { continue }
+        let b = o.bay
+        let seed = b.to_u32() + 1
+        if o.door {
+            s.put(mut shelf, "gate", o.frame, [], building.door_green(), 1) { building.carriage_door(o.width, o.height, .Near) }
+            for x in [-1.0f32, 1.0] { s.put(mut shelf, "post", beside(o.frame, x * (o.width * 0.5 - 0.09), 0.0, -0.09), [], building.NO_TINT, 1) { building.guard_post(.Near) } }
+            s.put(mut shelf, "plate", beside(o.frame, o.width * 0.5 + 0.25, 2.45, 0.0), [], building.NO_TINT, 1) { building.number_plate("27") }
+            continue
+        }
+        let open: f32 = if b == 1 { 0.9 } else { 0.0 }
+        let sign = signs[b].clone()
+        let shop = building.Shopfront { sign, number: "27", door: if b % 3 == 0 { .Left } else if b == 5 { .None } else { .Right }, seed }
+        s.put(mut shelf, "shop $b", o.frame, [open], paints[b], seed) { building.shopfront(shop, .Near) }
+        s.put(mut shelf, "goods $b", o.frame, [], building.NO_TINT, seed) { building.shop_goods(shop, .Near) }
+        let room = building.WindowRoom { kind: .Shop, sill: -building.DOOR_STEP, height: 3.3, seed: seed + 40, ..building.WindowRoom {} }
+        let k = shelf.get("shop room $b") { building.window_room(room, .Near) }
+        add(mut s.day, shelf.stocks[k].copies(o.frame, [], building.shade_colour(false), seed))
+        add(mut s.night, shelf.stocks[k].copies(o.frame, [], building.shade_colour(b == 5), seed))
+        if b == 5 { s.lamps.push(room.lamp(o.frame, 3.0)) }
+        if b == 4 || b == 6 { s.put(mut shelf, "awning", o.frame, [], if b == 4 { building.window_paint(0.16, 0.022, 0.018) } else { building.window_paint(0.022, 0.065, 0.045) }, seed) { building.awning(2.5, 1.5, 3.24, 0.16, .Near) } }
+    }
+    s.put(mut shelf, "pipe", building.Frame.at(building.v3(0.12, 0.0, 0.0)), [], building.NO_TINT, 1) { building.downpipe_foot(2.6, .Near) }
+}
+
+/// A plain house: louvred shutters above the first floor, a house door; behind it the courtyard with small windows.
+fn Scene.plain(mut s: Scene, mut shelf: Shelf) {
+    let f = building.plain_house()
+    let at = building.Frame.at(building.v3(-24.0, 0.0, 0.0))
+    add(mut s.copies, building.stonework(f, .Near).place(mut shelf.model, at))
+    let house = House { seed: 9, paint: building.pale_green(), shutter_paint: building.shutter_blue_grey(), folding: false }
+    for o in building.opening_frames(f) {
+        let here = building.StoneOpening { frame: building.window_on(at, o.frame), ..o }
+        if o.storey_index == 0 {
+            if o.door {
+                s.put(mut shelf, "house door", here.frame, [0.0, 0.0], building.varnished_oak(), 2) { building.house_door(o.width, o.height, .Near).varnished() }
+                s.put(mut shelf, "plate 62", beside(here.frame, 1.05, 2.3, 0.0), [], building.NO_TINT, 1) { building.number_plate("62") }
+                s.put(mut shelf, "grille", beside(here.frame, 1.03, 0.25, 0.04), [], building.NO_TINT, 1) { building.cellar_grille(0.40, 0.20, .Near) }
+            } else {
+                let name = if o.bay == 2 { "CAFE DU PONT" } else { "TISSUS" }
+                let shop = building.Shopfront { sign: name, width: 2.5, height: 3.5, case_width: 0.24, door: .Middle, bars: 0, seed: 70 + o.bay.to_u32() }
+                let b = o.bay
+                s.put(mut shelf, "plain shop $b", here.frame, [], building.door_blue(), 3) { building.shopfront(shop, .Near) }
+                s.put(mut shelf, "plain goods $b", here.frame, [], building.NO_TINT, 3) { building.shop_goods(shop, .Near) }
+                s.put(mut shelf, "plain shop room", here.frame, [], building.shade_colour(false), 3) { building.window_room(building.WindowRoom { kind: .Shop, sill: -building.DOOR_STEP, height: 3.4, seed: 47 }, .Near) }
+            }
+            continue
+        }
+        s.window(mut shelf, here, house, 40 + o.storey_index.to_u32())
+        if o.storey_index >= 1 && o.storey_index != 2 {
+            let one = o.storey_index * 7 + o.bay
+            let angle: f32 = if one % 6 == 1 { 0.0 } else if one % 6 == 4 { 1.9 } else { 3.05 }
+            let i = o.storey_index
+            s.put(mut shelf, "louvres $i", here.frame, [angle, if angle > 0.0 { 3.05 } else { 0.0 }], house.shutter_paint, one.to_u32()) { building.louvred_shutters(o.width, o.height, .Near) }
+        }
+    }
+    let yard = building.courtyard_side(f)
+    let back = building.Frame { origin: building.v3(-24.0 + f.width(), 0.0, -12.0), x: math.Vec3.NEG_X, z: math.Vec3.NEG_Z }
+    add(mut s.copies, building.stonework(yard, .Near).place(mut shelf.model, back))
+    for o in building.opening_frames(yard) {
+        let here = building.window_on(back, o.frame)
+        let i = o.storey_index
+        let one = (i * 11 + o.bay).to_u32()
+        if o.door {
+            s.put(mut shelf, "service", here, [], building.window_paint(0.10, 0.115, 0.11), 1) { building.service_door(o.width, o.height, .Near) }
+            continue
+        }
+        // One column of windows lights the stairs.
+        if o.bay == 2 {
+            s.put(mut shelf, "stair $i", here, [], building.old_white(), one) { building.window_joinery(building.stairwell_window(o.width, o.height), .Near) }
+        } else {
+            let frosted = o.bay == 1
+            s.put(mut shelf, "kitchen $i $frosted", here, [], building.old_white(), one) {
+                let w = building.kitchen_window(o.width, o.height)
+                building.window_joinery(building.Window { glass: if frosted { .Frosted } else { .Clear }, ..w }, .Near)
+            }
+        }
+        let k = shelf.get("yard room $i") { building.window_room(building.WindowRoom { wall: 0.45, seed: one, ..building.room_for(o.storey, one) }, .Near) }
+        if o.bay == 2 { continue }
+        add(mut s.copies, shelf.stocks[k].copies(here, [], building.shade_colour(false), one))
+    }
+}
+
+/// Windows the houses do not use, and doors and shops with the few triangles they get from afar beside the full ones.
+fn Scene.samples(mut s: Scene, mut shelf: Shelf) {
+    let wall = building.Maker.new(building.PLASTER)
+    let at = building.Frame.at(building.v3(-60.0, 0.0, 0.0))
+    let sizes: [(f32, f32, f32); 7] = [(0.0, 1.25, 2.3), (2.2, 1.25, 2.3), (4.4, 1.7, 2.3), (6.8, 1.9, 2.8), (9.2, 1.0, 1.7), (11.0, 0.7, 1.2), (12.8, 0.9, 1.2)]
+    let holes: Vec<Vec<math.Vec2>> = []
+    for z in sizes { holes.push(building.rectangle(building.v2(z.0 - z.1 * 0.5, 0.8), building.v2(z.0 + z.1 * 0.5, 0.8 + z.2))) }
+    wall.plate_with_holes(building.rectangle(building.v2(-1.5, 0.0), building.v2(14.2, 4.2)), holes, building.Frame.at(building.v3(-60.0, 0.0, -0.4)), 0.4)
+    s.copies.push(stage.Placement { part: shelf.model.add(wall.mesh, .Solid), position: math.Vec3.ZERO })
+    let kinds: [building.Joinery; 7] = [
+        building.window_joinery(building.Window {}, .Near),
+        building.window_joinery(building.Window {}, .Far),
+        building.window_joinery(building.Window { width: 1.7, lights: 3, top_light: 0.55 }, .Near),
+        building.window_joinery(building.Window { width: 1.9, height: 2.8, lights: 4, panel: 0.52 }, .Near),
+        building.window_joinery(building.dormer_window(1.0, 1.7), .Near),
+        building.window_joinery(building.kitchen_window(0.7, 1.2), .Near),
+        building.oval_window(0.9, 1.2, 0.12, .Near),
+    ]
+    let i: u64 = 0
+    for k in move kinds {
+        let stock = (move k).stock(mut shelf.model)
+        add(mut s.copies, stock.copies(beside(at, sizes[i].0, 0.8, 0.0), [], building.old_white(), i.to_u32()))
+        i += 1
+    }
+    let x: f32 = 0.0
+    for detail in [building.Detail.Near, .Far] {
+        let row: [building.Joinery; 3] = [
+            building.carriage_door(2.6, 3.4, detail),
+            building.shopfront(building.Shopfront { sign: "VINS" }, detail),
+            building.house_door(1.4, 2.9, detail),
+        ]
+        for j in move row {
+            let stock = (move j).stock(mut shelf.model)
+            add(mut s.copies, stock.copies(building.Frame.at(building.v3(-60.0 + x, 0.0, 20.0)), if x == 0.0 { [0.5f32, 0.0, 0.9] } else { [0.0f32, 0.0, 0.0] }, building.door_green(), 1))
+            x += 2.8
+        }
+    }
+}
+
+pub fn Scene.new() -> Scene {
+    let shelf = Shelf { model: stage.Model.new(), known: Map.new<str, u64>(), stocks: [] }
+    let s = Scene { model: stage.Model.new(), copies: [], day: [], night: [], lamps: [] }
+    let rich = building.rich_house()
+    add(mut s.copies, building.stonework(rich, .Near).place(mut shelf.model, building.Frame {}))
+    let house = House { seed: 5, paint: building.old_white(), shutter_paint: building.shutter_cream(), folding: true }
+    for o in building.opening_frames(rich) {
+        if o.storey_index == 0 { continue }
+        s.window(mut shelf, o, house, o.storey_index.to_u32() * 2 + if o.bay < 4 { 0 } else { 1 })
+    }
+    s.street_floor(mut shelf, rich)
+    s.plain(mut shelf)
+    s.samples(mut shelf)
+    let ground = building.Maker.new(building.FLOOR_STONE)
+    ground.quad(building.v3(-80.0, 0.0, 60.0), building.v3(90.0, 0.0, 60.0), building.v3(90.0, 0.0, -95.0), building.v3(-80.0, 0.0, -95.0))
+    s.copies.push(stage.Placement { part: shelf.model.add(ground.mesh, .Solid), position: math.Vec3.ZERO })
+    s.model = std.mem.replace(mut shelf.model, stage.Model.new())
+    s
+}

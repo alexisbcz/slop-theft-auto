@@ -1,0 +1,208 @@
+namespace building
+
+priv fn stair_kinds() -> [Stair; 9] {
+    [
+        Stair {}, Stair.oval(0), Stair.oval(1), Stair.oval(3), Stair.oval(6), Stair.square(), Stair.service(), Stair.modest(),
+        Stair { climb: 3.15, risers: 19, skip: 3 },
+    ]
+}
+
+test "a stair climbs exactly from floor to floor" {
+    for s in stair_kinds() {
+        assert s.step_height(0) == 0.0
+        assert s.step_height(s.risers) == s.climb
+        assert (s.riser() * s.risers.to_f32() - s.climb).abs() < 1e-5
+        for k in 1..=s.risers { assert (s.step_height(k) - s.step_height(k - 1) - s.riser()).abs() < 1e-5 }
+        assert (s.slope(s.walk_length() + 1.0) - s.climb).abs() < 1e-6
+    }
+}
+
+test "goings are equal on the walking line, and never short" {
+    for s in stair_kinds() {
+        let strides = walk_line(s)
+        assert strides.len() == s.risers + 1
+        for i in 1..strides.len() { assert (strides[i].walked - strides[i - 1].walked - s.going()).abs() < 1e-4 }
+        for k in 1..s.risers {
+            // Measured along the curve the goings are equal; the straight chord of a turn is a little less.
+            let chord = s.line(s.riser_place(k)).walk.distance(s.line(s.riser_place(k + 1)).walk)
+            assert chord <= s.going() + 1e-4 && chord > s.going() * 0.97
+        }
+    }
+}
+
+test "step lines never cross and widths at the string change slowly" {
+    for s in stair_kinds() {
+        let before: f32 = -1.0
+        for k in 1..s.risers {
+            let (a, b) = (s.line(s.riser_place(k)), s.line(s.riser_place(k + 1)))
+            assert b.string.sub(a.string).dot(a.uphill) > 0.0
+            assert b.wall.sub(a.string).dot(a.uphill) > -1e-4
+            assert a.wall.sub(b.string).dot(b.uphill) < 1e-4
+            let wide = s.balance(s.riser_place(k + 1)) - s.balance(s.riser_place(k))
+            assert wide > 0.08
+            if before > 0.0 { assert (wide - before).abs() < 0.024 }
+            before = wide
+        }
+    }
+}
+
+test "the lines agree with the reference generator" {
+    let s = Stair {}
+    let l = s.line(s.riser_place(8))
+    assert l.string.distance(v3(1.1736, 0.0, -3.3313)) < 0.0003
+    assert l.walk.distance(v3(0.801, 0.0, -3.6011)) < 0.0003
+    assert l.wall.distance(v3(0.0, 0.0, -4.1809)) < 0.0005
+    let c = Stair.service().line(Stair.service().riser_place(14))
+    assert c.wall.distance(v3(2.75, 0.0, -1.9713)) < 0.0005
+}
+
+test "treads cover the whole flight without gaps" {
+    for s in stair_kinds() {
+        let sum: f32 = 0.0
+        for k in 1..s.risers {
+            let outline = s.tread_outline(s.riser_place(k), s.riser_place(k + 1), s.string_thick * 0.5)
+            sum += signed_area([v2(p.x, p.z) for p in outline]).abs()
+        }
+        // The left lane is shorter by the steps that are left out.
+        let missing = if s.skip > 0 { signed_area([v2(p.x, p.z) for p in s.tread_outline(0.0, s.riser_place(1), s.string_thick * 0.5)]).abs() } else { 0.0 }
+        let well: Vec<math.Vec2> = []
+        for i in 0..=400u64 {
+            let p = s.spot(s.string_thick * 0.5, s.string_length() * i.to_f32() / 400.0).offset(s.string_thick * 0.5)
+            well.push(v2(p.x, p.z))
+        }
+        let whole = s.cage_width * (s.cage_depth - s.landing) - signed_area(well).abs()
+        assert (sum + missing - whole).abs() < 0.004 * whole
+    }
+}
+
+test "the string line runs both ways" {
+    for s in stair_kinds() {
+        for i in 0..=50u64 {
+            let d = s.walk_length() * i.to_f32() / 50.0
+            assert (s.unbalance(s.balance(d)) - d).abs() < 0.002
+        }
+    }
+}
+
+test "the handrail never jumps or kinks, across landings too" {
+    for pair in [(Stair.oval(1), Stair.oval(2)), (Stair.oval(2), Stair.oval(3)), (Stair.square(), Stair.square()), (Stair.modest(), Stair.modest())] {
+        let line = pair.0.rail_line(0.02)
+        for p in pair.1.rail_line(0.02) {
+            let q = p.add(v3(0.0, pair.0.climb, 0.0))
+            if line[line.len() - 1].distance(q) > 1e-4 { line.push(q) }
+        }
+        for i in 1..line.len() - 1 {
+            let (a, b) = (line[i].sub(line[i - 1]), line[i + 1].sub(line[i]))
+            assert a.length() < 0.04
+            assert a.normalize_or_zero().dot(b.normalize_or_zero()) > 0.97
+        }
+    }
+}
+
+test "feet stand on the treads that are drawn" {
+    for s in stair_kinds() {
+        for t in walk_surface(s).treads {
+            assert (foot_height(s, t.middle) ?? -1.0) == t.height
+            // Just behind the front edge and just before it, at the wall and at the string.
+            for share in [0.1f32, 0.5f32, 0.9f32] {
+                let edge = t.edge.0.lerp(t.edge.1, share)
+                let way = s.line(s.riser_place(t.step)).uphill.scale(0.004)
+                assert (foot_height(s, edge.add(way)) ?? -1.0) == t.height
+                assert (foot_height(s, edge.sub(way)) ?? -1.0) == s.step_height(t.step - 1)
+            }
+        }
+        assert foot_height(s, v3(s.cage_width * 0.5, 1.0, s.well_back() + 0.3)).is_none()
+        assert (foot_height(s, v3(0.5, s.climb, -0.4)) ?? -1.0) == s.climb
+        assert (foot_height(s, v3(0.5, 0.0, -0.4)) ?? -1.0) == 0.0
+    }
+}
+
+test "one storey stays inside its budget" {
+    let colors = StairColors {}
+    let s = Stair.oval(2)
+    let k = stair_steps(s, colors)
+    k.join(stair_string(s, colors))
+    k.join(stair_soffit(s, colors))
+    k.join(stair_landing(s, .Some(Stair.oval(3)), colors))
+    k.join(stair_trim(s, colors))
+    k.join(stair_handrail(s, .Near, StairMetal {}))
+    k.join(stair_iron(s, .Near, StairMetal {}))
+    k.join(stair_carpet(s, Carpet {}, .Some(Stair.oval(3)), .Near))
+    k.join(stair_walls(s, .Some(Stair.oval(3)), true, 0.0, colors))
+    k.join(stair_window(s, Stair.oval(3), colors))
+    assert k.triangles() < 200000
+    // Lead strips are steep little roofs, whose shared normals point straight out.
+    for p in k.parts { assert agreeing(p.mesh) > 0.8 }
+}
+
+test "a lift stops level with every landing and its weight moves the other way" {
+    let storeys = [Stair { foot: .Post, lift: true, ..Stair.oval(0) }, Stair { lift: true, ..Stair.oval(1) }]
+    let l = Lift.of(storeys)
+    assert l.stops.len() == 3
+    assert (l.stops[2] - LIFT_SILL - storeys[0].climb - storeys[1].climb).abs() < 1e-5
+    let (low, high) = (lift_pose(l, 0.0, 0.0), lift_pose(l, 99.0, 2.0))
+    assert low.cabin.y == l.stops[0] && high.cabin.y == l.stops[2]
+    assert (low.cabin.y + low.weight.y - high.cabin.y - high.weight.y).abs() < 1e-5
+    assert low.open == 0.0 && high.open == 1.0
+    // One long ride never jumps, never goes faster than 0.4 m/s and ends where it should.
+    let all = lift_seconds(l.stops[0], l.stops[2])
+    let before = l.stops[0]
+    let n = (all * 60.0).to_u64() + 2
+    for i in 0..n {
+        let y = lift_travel(l.stops[0], l.stops[2], i.to_f32() / 60.0)
+        assert y >= before - 1e-5 && y - before < 0.4 / 60.0 + 2e-5
+        before = y
+    }
+    assert (before - l.stops[2]).abs() < 1e-5
+}
+
+test "the lift stands clear of the string and of its own weight" {
+    let s = Stair { foot: .Post, lift: true, ..Stair.oval(0) }
+    let l = Lift.of([s.clone()])
+    let at = s.lift_spot()
+    let far = l.depth + LIFT_WEIGHT_BACK + 0.05
+    for i in 0..=200u64 {
+        let p = s.spot(0.0, s.length(0.0) * i.to_f32() / 200.0).offset(-s.string_thick * 0.5).sub(at)
+        let past = v2(std.f32.max(p.x.abs() - l.width * 0.5, 0.0), std.f32.max(-p.z - far, p.z))
+        assert past.x > 0.04 || past.y > 0.04
+    }
+}
+
+test "folding gate bars stay in order while it opens" {
+    let l = Lift.of([Stair.oval(0)])
+    for i in 0..=10u64 {
+        let bars = [c for c in lift_pose(l, 0.0, i.to_f32() / 10.0).gate() if c.part == 0]
+        assert bars.len() == 8
+        for j in 1..bars.len() { assert bars[j].position.x - bars[j - 1].position.x > 0.0135 }
+    }
+}
+
+test "hall, passage, doors and lift face out and stay small" {
+    let l = Lift.of([Stair.oval(0), Stair.oval(1)])
+    let (colors, paint) = (LiftColors {}, stage.Color { r: 1.0, g: 1.0, b: 1.0 })
+    let kits = [
+        (stair_hall(Hall {}, HallColors {}), 60000u64), (stair_passage(Passage {}, PassageColors {}), 60000u64), (letter_boxes(4, 3), 20000u64),
+        (flat_door(FlatDoor {}).frame, 5000u64), (stair_opening(StairDoorway { x: 0.0 }, 0.3, paint), 5000u64), (door_mat(v2(0.7, 0.4), 0.02), 500u64),
+        (wall_globe(true), 5000u64), (hall_lantern(true), 8000u64), (lift_cage(l, colors), 90000u64), (lift_cabin(l, colors, true), 30000u64), (landing_gate(colors).kit, 15000u64),
+    ]
+    for (kit, most) in kits {
+        assert kit.triangles() > 0 && kit.triangles() < most
+        for p in kit.parts { assert agreeing(p.mesh) > 0.8 }
+    }
+}
+
+test "the hall floor has no gaps and no overlaps" {
+    let k = hall_floor(v2(3.4, 5.4))
+    let sum: f32 = 0.0
+    for i in 1..k.parts.len() {
+        let m = k.parts[i].mesh
+        let t: u64 = 0
+        while t < m.indices.len() {
+            let (a, b, c) = (m.vertices[m.indices[t].to_u64()].position, m.vertices[m.indices[t + 1].to_u64()].position, m.vertices[m.indices[t + 2].to_u64()].position)
+            sum += b.sub(a).cross(c.sub(a)).length() * 0.5
+            t += 3
+        }
+    }
+    // Joints take about one per cent.
+    assert sum < 3.4 * 5.4 && sum > 3.4 * 5.4 * 0.97
+}

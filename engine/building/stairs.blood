@@ -1,0 +1,388 @@
+namespace building
+
+// The main staircase: the plan and the heights. Everything else (steps, string, iron, carpet, walking) is drawn from
+// the lines worked out here, so all of it stays in step.
+//
+// Axes: the origin is the front left inside corner of the stair hall, on the lower floor. X runs right, Y up, and the
+// flight climbs towards -Z on the left, crosses the back and returns on the right. The landing is at the front.
+//
+//      back  z = -cage_depth
+//      +-----------------+
+//      | \  \  |  /  / |       d   distance along the walking line, 0 at the first riser line of the plan
+//      |--  .-----.  --|       sig distance along the face of the string, tread side
+//      |--  | well |  --|      "offset" is measured from the middle of the string, positive towards the wall
+//      |up  '-----' down|
+//      |     landing    |
+//      +-----------------+ z = 0, the wall with the doors of the flats
+
+/// How the steps are carried on the well side.
+@derive(Copy, Eq)
+pub enum StairString {
+    /// A moulded band that hides the ends of the steps.
+    Closed
+    /// A board sawn to the steps, whose nosings turn the corner and show.
+    Cut
+}
+
+/// The iron under the handrail.
+@derive(Copy, Eq)
+pub enum StairIron { Bars, Cast, Scrolls }
+
+/// How the rail begins at the bottom of this storey.
+@derive(Copy, Eq)
+pub enum StairFoot {
+    /// It comes up from the storey below.
+    Through
+    /// It starts with a cast post on a round first step.
+    Post
+    /// It curls down onto a round first step.
+    Volute
+}
+
+/// How the rail ends at the top of this storey.
+@derive(Copy, Eq)
+pub enum StairHead {
+    /// It goes on to the next storey.
+    Through
+    /// It closes the last landing and dies into the left wall.
+    Wall
+}
+
+pub struct Stair {
+    /// Floor to floor, met exactly.
+    pub climb: f32 = 3.6
+    /// Risers. There is one tread fewer, because the last riser ends at the landing.
+    pub risers: u64 = 22
+    /// Steps left out at the bottom of a low storey, so that all storeys stay stacked. The landing grows instead.
+    pub skip: u64 = 0
+    /// Clear inside size of the stair hall.
+    pub cage_width: f32 = 3.4
+    pub cage_depth: f32 = 4.65
+    /// Clear width of the flight.
+    pub width: f32 = 1.05
+    pub string_thick: f32 = 0.08
+    /// Corner radius of the middle of the string at the back of the well.
+    pub corner: f32 = 0.61
+    /// The same where the string turns along the landing.
+    pub front_corner: f32 = 0.12
+    /// From the door wall to the last riser.
+    pub landing: f32 = 1.55
+    /// The walking line, from the middle of the handrail.
+    pub walk: f32 = 0.5
+    /// Straight steps at each end before the balancing starts.
+    pub straight: u64 = 1
+    /// Thickness of a tread.
+    pub tread: f32 = 0.054
+    pub string: StairString = .Closed
+    pub iron: StairIron = .Scrolls
+    pub foot: StairFoot = .Through
+    pub head: StairHead = .Through
+    /// Leaves the middle of the landing edge open, for the door of a lift in the well. Give the ground floor a `.Post` foot:
+    /// the drum of a volute would stand inside the cage.
+    pub lift: bool = false
+    /// Only the short rail between the lift and the wall, on the last landing. The rail and the iron set this themselves.
+    pub tail: bool = false
+    /// Stone steps instead of oak.
+    pub stone: bool = false
+}
+
+/// Nosing in front of the riser.
+pub const STAIR_NOSE: f32 = 0.035
+/// Plumb distances from the line through the nosings.
+pub const STAIR_RAIL: f32 = 0.95
+pub const STAIR_STRING_TOP: f32 = 0.055
+pub const STAIR_STRING_LOW: f32 = -0.293
+pub const STAIR_SOFFIT: f32 = -0.253
+/// Lower edge of the board of a cut string, which needs solid wood below the notches.
+pub const STAIR_BOARD_LOW: f32 = -0.4
+/// Length over which the steep line is rounded into the upper landing.
+const STAIR_EASE: f32 = 0.5
+/// Radius of the round end of the first step.
+pub const STAIR_BULL: f32 = 0.3
+
+/// Large oval well, for the richest houses. `level` counts from 0 on the ground floor.
+pub fn Stair.oval(level: u64) -> Stair {
+    let (climb, risers, skip) = match level {
+        0 => (3.65f32, 22u64, 0u64)
+        1 => (2.9f32, 18u64, 4u64)
+        2 => (3.6f32, 22u64, 0u64)
+        3 => (3.3f32, 20u64, 2u64)
+        4 => (3.1f32, 19u64, 3u64)
+        5 => (3.0f32, 18u64, 4u64)
+        _ => (2.8f32, 18u64, 4u64)
+    }
+    Stair { climb, risers, skip, foot: if level == 0 { .Volute } else { .Through } }
+}
+
+/// Square well with rounded corners and a cut string, for a good ordinary house.
+pub fn Stair.square() -> Stair {
+    Stair {
+        climb: 3.3,
+        risers: 19,
+        cage_depth: 3.55,
+        width: 1.0,
+        corner: 0.15,
+        front_corner: 0.18,
+        landing: 1.25,
+        string: .Cut,
+        iron: .Bars,
+    }
+}
+
+/// The bare stair behind the kitchens.
+pub fn Stair.service() -> Stair {
+    Stair {
+        climb: 3.3,
+        risers: 18,
+        cage_width: 2.75,
+        cage_depth: 2.6,
+        width: 0.85,
+        string_thick: 0.05,
+        corner: 0.1,
+        landing: 0.85,
+        walk: 0.45,
+        straight: 0,
+        tread: 0.041,
+        iron: .Bars,
+    }
+}
+
+/// The main stair of a modest house: a narrow well with a half-round end.
+pub fn Stair.modest() -> Stair {
+    Stair {
+        climb: 3.1,
+        risers: 18,
+        cage_width: 2.3,
+        cage_depth: 3.45,
+        width: 0.9,
+        string_thick: 0.05,
+        corner: 0.225,
+        landing: 0.95,
+        walk: 0.45,
+        iron: .Cast,
+    }
+}
+
+pub fn Stair.riser(s: Stair) -> f32 { s.climb / s.risers.to_f32() }
+
+/// Steps on the whole plan, the ones left out included.
+priv fn Stair.steps_on_plan(s: Stair) -> f32 { (s.risers + s.skip - 1).to_f32() }
+
+/// Equal depth of every step on the walking line.
+pub fn Stair.going(s: Stair) -> f32 { s.walk_length() / s.steps_on_plan() }
+
+/// Middle of the string beside the left flight. The right flight mirrors it.
+pub fn Stair.left(s: Stair) -> f32 { s.width + s.string_thick * 0.5 }
+
+pub fn Stair.right(s: Stair) -> f32 { s.cage_width - s.left() }
+
+/// Middle of the string along the back of the well.
+pub fn Stair.well_back(s: Stair) -> f32 { s.left() - s.cage_depth }
+
+/// Straight part of each leg.
+pub fn Stair.leg(s: Stair) -> f32 { -s.landing - s.well_back() - s.corner }
+
+/// Straight part along the back of the well.
+pub fn Stair.back(s: Stair) -> f32 { std.f32.max(s.right() - s.left() - 2.0 * s.corner, 0.0) }
+
+/// Length of the line at an offset, from the first riser line to the last.
+pub fn Stair.length(s: Stair, offset: f32) -> f32 { 2.0 * s.leg() + s.back() + STAIR_PI * (s.corner + offset) }
+
+const STAIR_PI: f32 = 3.1415927
+
+pub fn Stair.walk_length(s: Stair) -> f32 { s.length(s.walk) }
+
+/// Length of the tread side of the string.
+pub fn Stair.string_length(s: Stair) -> f32 { s.length(s.string_thick * 0.5) }
+
+/// Whether two stairs share walls, well and handrail, so that one can stand on the other.
+pub fn Stair.stacks(a: Stair, b: Stair) -> bool {
+    a.cage_width == b.cage_width && a.cage_depth == b.cage_depth && a.width == b.width && a.corner == b.corner && a.landing == b.landing
+}
+
+/// A place on the middle of the string.
+@derive(Copy)
+pub struct StairSpot {
+    pub at: math.Vec3
+    /// Level, away from the well.
+    pub wall: math.Vec3
+    /// Level, the way that climbs.
+    pub along: math.Vec3
+}
+
+pub fn StairSpot.offset(p: StairSpot, by: f32) -> math.Vec3 { p.at.add(p.wall.scale(by)) }
+
+/// The middle of the string at a developed distance along the line `offset` from it. Before 0 and past the end it turns
+/// along the edge of the landing, measured on the middle of the string.
+pub fn Stair.spot(s: Stair, offset: f32, distance: f32) -> StairSpot {
+    let total = s.length(offset)
+    if distance < 0.0 { return s.front_spot(-distance, 1.0) }
+    if distance > total { return s.front_spot(distance - total, -1.0) }
+    let quarter = STAIR_PI * 0.5 * (s.corner + offset)
+    let front = -s.landing
+    let (xl, xr, zb, r) = (s.left(), s.right(), s.well_back(), s.corner)
+    let d = distance
+    if d <= s.leg() { return StairSpot { at: v3(xl, 0.0, front - d), wall: v3(-1.0, 0.0, 0.0), along: v3(0.0, 0.0, -1.0) } }
+    d -= s.leg()
+    if d <= quarter {
+        let (sn, cs) = std.f32.sin_cos(d / (r + offset))
+        return StairSpot { at: v3(xl + r - r * cs, 0.0, zb + r - r * sn), wall: v3(-cs, 0.0, -sn), along: v3(sn, 0.0, -cs) }
+    }
+    d -= quarter
+    if d <= s.back() { return StairSpot { at: v3(xl + r + d, 0.0, zb), wall: v3(0.0, 0.0, -1.0), along: v3(1.0, 0.0, 0.0) } }
+    d -= s.back()
+    if d <= quarter {
+        let (sn, cs) = std.f32.sin_cos(d / (r + offset))
+        return StairSpot { at: v3(xr - r + r * sn, 0.0, zb + r - r * cs), wall: v3(sn, 0.0, -cs), along: v3(cs, 0.0, sn) }
+    }
+    StairSpot { at: v3(xr, 0.0, zb + r + d - quarter), wall: v3(1.0, 0.0, 0.0), along: v3(0.0, 0.0, 1.0) }
+}
+
+/// Round the corner onto the landing edge. `side` is 1 at the left leg and -1, mirrored, at the right.
+priv fn Stair.front_spot(s: Stair, distance: f32, side: f32) -> StairSpot {
+    let r = s.front_corner
+    let quarter = STAIR_PI * 0.5 * r
+    let front = -s.landing
+    let (x, z, wx, wz): (f32, f32, f32, f32) = if distance < quarter {
+        let (sn, cs) = std.f32.sin_cos(distance / r)
+        (s.left() + r - r * cs, front + r * sn, -cs, sn)
+    } else {
+        (s.left() + r + distance - quarter, front + r, 0.0f32, 1.0f32)
+    }
+    // Climbing runs towards the left leg and away from the right one.
+    let along = v3(-wz, 0.0, wx)
+    if side > 0.0 { return StairSpot { at: v3(x, 0.0, z), wall: v3(wx, 0.0, wz), along } }
+    StairSpot { at: v3(s.cage_width - x, 0.0, z), wall: v3(-wx, 0.0, wz), along: v3(along.x, 0.0, -along.z) }
+}
+
+/// From a riser line to the middle of the landing edge, along the string. One storey ends where the next begins.
+pub fn Stair.front_half(s: Stair) -> f32 { STAIR_PI * 0.5 * s.front_corner + (s.right() - s.left()) * 0.5 - s.front_corner }
+
+/// How far along the string a place on the walking line is. The steps lose a constant amount of width at the string, one
+/// after the other, until the middle of the turn: that is what makes the slow fan.
+pub fn Stair.balance(s: Stair, d: f32) -> f32 {
+    let (whole, face) = (s.walk_length(), s.string_length())
+    let middle = whole * 0.5
+    if d > middle { return face - s.balance_half(whole - d) }
+    s.balance_half(d)
+}
+
+priv fn Stair.balance_half(s: Stair, d: f32) -> f32 {
+    let from = s.straight.to_f32() * s.going()
+    if d <= from { return d }
+    let share = (d - from) / (s.walk_length() * 0.5 - from)
+    d - (s.walk_length() - s.string_length()) * 0.5 * share * share
+}
+
+/// The place on the walking line that belongs to a place on the string: the other way round of [[Stair.balance]].
+pub fn Stair.unbalance(s: Stair, sig: f32) -> f32 {
+    let (whole, face) = (s.walk_length(), s.string_length())
+    if sig > face * 0.5 { return whole - s.unbalance_half(face - sig) }
+    s.unbalance_half(sig)
+}
+
+priv fn Stair.unbalance_half(s: Stair, sig: f32) -> f32 {
+    let from = s.straight.to_f32() * s.going()
+    if sig <= from { return sig }
+    let half = s.walk_length() * 0.5 - from
+    let lose = (s.walk_length() - s.string_length()) * 0.5
+    let root = std.f32.sqrt(std.f32.max(half * half - 4.0 * lose * (sig - from), 0.0))
+    from + half * (half - root) / (2.0 * lose)
+}
+
+/// A line across the flight, as the face of a riser runs. All points are at height zero.
+@derive(Copy)
+pub struct StairLine {
+    /// On the string, tread side.
+    pub string: math.Vec3
+    pub walk: math.Vec3
+    pub wall: math.Vec3
+    /// Level, from the string to the wall.
+    pub across: math.Vec3
+    /// Level and square to the line, the way that climbs.
+    pub uphill: math.Vec3
+}
+
+/// The line through a place on the walking line. Riser `k` (from 1) stands at `riser_place(k)`.
+pub fn Stair.line(s: Stair, d: f32) -> StairLine {
+    let face = s.string_thick * 0.5
+    let string = s.leg_spot(face, s.balance(d))
+    let walk = s.leg_spot(s.walk, d)
+    let across = walk.sub(string).normalize_or_zero()
+    // The nearest wall ahead.
+    let reach: f32 = 1e9
+    if across.x < -1e-6 { reach = std.f32.min(reach, -string.x / across.x) }
+    if across.x > 1e-6 { reach = std.f32.min(reach, (s.cage_width - string.x) / across.x) }
+    if across.z < -1e-6 { reach = std.f32.min(reach, (-s.cage_depth - string.z) / across.z) }
+    StairLine { string, walk, wall: string.add(across.scale(reach)), across, uphill: v3(-across.z, 0.0, across.x) }
+}
+
+/// Like `spot`, but the legs run straight on into the landing, as the steps do.
+priv fn Stair.leg_spot(s: Stair, offset: f32, distance: f32) -> math.Vec3 {
+    let past = distance - s.length(offset)
+    if distance < 0.0 { return v3(s.left() - offset, 0.0, -s.landing - distance) }
+    if past > 0.0 { return v3(s.right() + offset, 0.0, -s.landing + past) }
+    s.spot(offset, distance).offset(offset)
+}
+
+/// Place of riser `k` on the walking line, from 1 to `risers`.
+pub fn Stair.riser_place(s: Stair, k: u64) -> f32 { (k + s.skip - 1).to_f32() * s.going() }
+
+/// Top of tread `k`. Tread 0 is the floor and the last one is the next floor, exactly.
+pub fn Stair.step_height(s: Stair, k: u64) -> f32 { if k >= s.risers { s.climb } else { k.to_f32() * s.riser() } }
+
+/// Height of the smooth line through the nosings, which string, soffit, skirting and handrail all follow. It runs level
+/// on both landings and bends into the slope without a kink.
+pub fn Stair.slope(s: Stair, d: f32) -> f32 {
+    let (g, h) = (s.going(), s.riser())
+    let first = s.riser_place(1)
+    let last = s.walk_length()
+    let steep = h / g
+    if d < first {
+        let run = std.f32.min(2.0 * g, first + s.front_half())
+        return stair_ease(0.0, h, 0.0, steep, run, d - first + run)
+    }
+    let half = STAIR_EASE * 0.5
+    if d > last + half { return s.climb }
+    let straight = h * ((d - first) / g + 1.0)
+    if d > last - half {
+        let past = d - last + half
+        return straight - steep * past * past / (2.0 * STAIR_EASE)
+    }
+    straight
+}
+
+/// A curve from height `a` to `b` over a length, with the given slopes at its ends, held level before it.
+priv fn stair_ease(a: f32, b: f32, slope_a: f32, slope_b: f32, run: f32, x: f32) -> f32 {
+    let t = std.f32.clamp(x / run, 0.0, 1.0)
+    let (t2, t3) = (t * t, t * t * t)
+    a * (2.0 * t3 - 3.0 * t2 + 1.0) + b * (3.0 * t2 - 2.0 * t3) + slope_a * run * (t3 - 2.0 * t2 + t) + slope_b * run * (t3 - t2)
+}
+
+/// Where the wall line passes a corner of the stair hall, on the walking line: once on the way up and once at the top.
+pub fn Stair.wall_corners(s: Stair) -> (f32, f32) {
+    let low: f32 = 0.0
+    let high = s.walk_length() * 0.5
+    for _ in 0..40u64 {
+        let middle = (low + high) * 0.5
+        if s.line(middle).wall.z > -s.cage_depth + 1e-5 { low = middle } else { high = middle }
+    }
+    (high, s.walk_length() - high)
+}
+
+/// Outline of the tread between two riser lines, seen from above: along the string, then back along the wall. `offset` is
+/// where its inner end lies.
+pub fn Stair.tread_outline(s: Stair, from: f32, to: f32, offset: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let (a, b) = (s.balance(from), s.balance(to))
+    for i in 0..=8u64 {
+        let sig = a + (b - a) * i.to_f32() / 8.0
+        out.push(if sig < 0.0 || sig > s.string_length() { s.leg_spot(offset, sig) } else { s.spot(s.string_thick * 0.5, sig).offset(offset) })
+    }
+    out.push(s.line(to).wall)
+    let (up, down) = s.wall_corners()
+    if from < down && to > down { out.push(v3(s.cage_width, 0.0, -s.cage_depth)) }
+    if from < up && to > up { out.push(v3(0.0, 0.0, -s.cage_depth)) }
+    out.push(s.line(from).wall)
+    out
+}

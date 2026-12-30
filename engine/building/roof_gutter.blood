@@ -1,0 +1,267 @@
+namespace building
+
+// Water: the gutter on the cornice, the hanging gutter of the courtyard, downpipes, and the glazed canopy over the
+// courtyard door.
+
+/// Metal on top of the stone cornice, the gutter on it, and the flashing up to the foot of the slope.
+fn RoofWork.cornice_gutter(mut w: RoofWork, s: RoofSide, gaps: [RoofGap], detail: Detail) {
+    let near = detail == .Near
+    let m = Maker.new(ZINC)
+    let reach = s.cornice
+    let all = (-1.0f32, s.width + 1.0)
+    // The cornice is covered: a drip over its edge, then a sheet that rises to the gutter.
+    s.run(mut m, [v2(-reach - 0.006, -0.03), v2(-reach - 0.012, -0.012), v2(-reach - 0.008, 0.007), v2(-reach + 0.195, 0.06), v2(-0.2, 0.066)], all.0, all.1, 1.95, 0.0)
+    m.next_piece()
+    let trough = roof_points([(-330.0, 190.0), (-325.0, 85.0), (-290.0, 68.0), (-60.0, 80.0), (-20.0, 110.0)])
+    s.run(mut m, trough, all.0, all.1, 2.0, 0.002)
+    let front = if near {
+        roof_points([(-323.0, 66.0), (-345.0, 66.0), (-345.0, 74.0), (-352.0, 80.0), (-346.0, 88.0), (-344.0, 170.0), (-352.0, 178.0), (-354.0, 190.0), (-348.0, 199.0), (-339.0, 200.0), (-331.0, 194.0), (-328.0, 186.0)])
+    } else {
+        roof_points([(-323.0, 66.0), (-345.0, 70.0), (-350.0, 196.0), (-328.0, 190.0)])
+    }
+    s.run(mut m, front, all.0, all.1, 2.0, 0.002)
+    // Behind the gutter a sheet goes up to the first slates, except in front of dormers.
+    let from = -1.0f32
+    let foot = s.profile.points[0]
+    let into = s.profile.setback(foot.y + 0.06)
+    let ends: Vec<(f32, f32)> = []
+    for g in gaps {
+        if !g.through || g.low > 0.0 { continue }
+        ends.push((from, g.left))
+        from = g.right
+    }
+    ends.push((from, s.width + 1.0))
+    for e in ends {
+        m.next_piece()
+        s.run(mut m, [v2(-0.02, 0.11), v2(foot.x - 0.02, foot.y - 0.03), v2(foot.x - 0.008, foot.y), v2(into - 0.006, foot.y + 0.06)], e.0, e.1, 2.0, 0.0)
+    }
+    for side in [0u64, 1] {
+        // Closed ends beside a party wall.
+        let party = if side == 0 { s.left == .Upright } else { s.right == .Upright }
+        if !party { continue }
+        let x = if side == 0 { 0.012 } else { s.width - 0.012 }
+        let end = roof_points([(-342.0, 72.0), (-342.0, 185.0), (-20.0, 185.0), (-20.0, 100.0), (-60.0, 72.0)])
+        m.next_piece()
+        for facing in [-1.0f32, 1.0f32] { m.roof_upright([v2(-q.x, q.y) for q in end], x + facing * 0.004, facing) }
+    }
+    w.once(m.mesh, ROOF_ZINC, s.seed)
+    if !near { return }
+    let low = s.from(-0.33)
+    let high = s.to(-0.33)
+    let count = ((high - low) / 0.45).to_u64()
+    for i in 0..count {
+        let x = low + 0.2 + i.to_f32() * 0.45 + roof_sway(s.seed + 5, i.to_u32()) * 0.012
+        w.put("gutter strap", Frame { origin: s.point(x, 0.0, 0.0), ..s.frame }, ROOF_ZINC, i.to_u32()) { gutter_strap() }
+    }
+}
+
+/// A flat iron that holds the gutter front, bent over its edge and fixed behind.
+priv fn gutter_strap() -> stage.Mesh {
+    let m = Maker.new(ZINC)
+    let path = [(-300.0f32, 62.0f32), (-349.0, 62.0), (-357.0, 80.0), (-350.0, 92.0), (-349.0, 168.0), (-359.0, 180.0), (-358.0, 198.0), (-342.0, 207.0), (-325.0, 200.0), (72.0, 208.0)]
+    // The strap is 30 mm wide and 5 mm thick; its width runs along the street.
+    m.sweep(Sweep {
+        section: rectangle(v2(-0.0025, -0.015), v2(0.0025, 0.015)),
+        path: [v3(0.0, mm(p.1), mm(-p.0)) for p in path],
+        up: math.Vec3.X,
+    })
+    m.mesh
+}
+
+/// The half-round gutter that hangs from the eaves on the courtyard side, on a plain rendered band.
+fn RoofWork.hanging_gutter(mut w: RoofWork, s: RoofSide, detail: Detail) {
+    let near = detail == .Near
+    let band = Maker.new(RENDER)
+    s.run(mut band, [v2(0.0, -0.32), v2(-0.03, -0.3), v2(-0.05, -0.24), v2(-0.1, -0.2), v2(-0.18, -0.17), v2(-0.2, -0.16), v2(-0.2, 0.0), v2(0.02, 0.02)], -1.0, s.width + 1.0, 30.0, 0.0)
+    w.once(band.mesh, ROOF_WHITE, s.seed)
+    let m = Maker.new(ZINC)
+    let r = 0.08f32
+    let c = v2(-0.29, 0.045)
+    let steps: u64 = if near { 10 } else { 4 }
+    let outside: Vec<math.Vec2> = []
+    let inside: Vec<math.Vec2> = []
+    for i in 0..=steps {
+        let a = i.to_f32() / steps.to_f32() * 3.1415927
+        outside.push(c.add(v2(std.f32.cos(a), -std.f32.sin(a)).scale(r)))
+        inside.push(c.add(v2(-std.f32.cos(a), -std.f32.sin(a)).scale(r - 0.004)))
+    }
+    if near {
+        for q in arc(c.add(v2(-r - 0.004, 0.006)), 0.01, 0.0, -5.0, 6) { outside.push(q) }
+    }
+    s.run(mut m, outside, -1.0, s.width + 1.0, 2.0, 0.003)
+    s.run(mut m, inside, -1.0, s.width + 1.0, 2.0, 0.003)
+    let foot = s.profile.points[0]
+    let into = s.profile.setback(foot.y + 0.06)
+    s.run(mut m, [v2(-0.235, 0.02), v2(-0.24, 0.045), v2(-0.05, 0.075), v2(foot.x - 0.01, foot.y - 0.02), v2(into - 0.006, foot.y + 0.06)], -1.0, s.width + 1.0, 2.0, 0.0)
+    w.once(m.mesh, ROOF_ZINC, s.seed + 3)
+    if !near { return }
+    let low = s.from(-0.29)
+    let count = ((s.to(-0.29) - low) / 0.5).to_u64()
+    for i in 0..count {
+        let x = low + 0.25 + i.to_f32() * 0.5
+        w.put("gutter hook", Frame { origin: s.point(x, 0.0, 0.0), ..s.frame }, ROOF_ZINC, i.to_u32()) {
+            let hook = Maker.new(ZINC)
+            let path: Vec<math.Vec3> = [v3(0.0, 0.05, 0.15), v3(0.0, 0.05, 0.2)]
+            for q in arc(v2(0.29, 0.045), 0.086, 3.1415927, 6.2831855, 10) { path.push(v3(0.0, q.y, q.x)) }
+            hook.sweep(Sweep { section: rectangle(v2(-0.003, -0.012), v2(0.003, 0.012)), path, up: math.Vec3.X })
+            hook.mesh
+        }
+    }
+}
+
+/// A pipe that takes the rain down a wall.
+pub struct Downpipe {
+    /// Middle of the pipe from top to bottom. The first point is the outlet of the gutter.
+    pub path: Vec<math.Vec3>
+    pub radius: f32 = 0.054
+    /// Height of the cast-iron foot, which stands up to handcarts better than zinc.
+    pub iron: f32 = 2.0
+}
+
+/// A pipe straight down a wall whose face looks along z, from an outlet at `top` to the ground at `ground`. It starts
+/// `reach` in front of the wall and bends back to it below the cornice.
+pub fn downpipe_on_wall(x: f32, wall: f32, reach: f32, top: f32, ground: f32) -> Downpipe {
+    let z = wall + 0.085
+    let path: Vec<math.Vec3> = [v3(x, top, wall + reach)]
+    if reach > 0.1 {
+        path.push(v3(x, top - 0.12, wall + reach))
+        path.push(v3(x, top - 0.12 - (reach - 0.085) * 0.8, z))
+    }
+    path.push(v3(x, ground + 0.16, z))
+    path.push(v3(x, ground + 0.05, z + 0.12))
+    Downpipe { path }
+}
+
+pub fn downpipe(p: Downpipe, detail: Detail) -> stage.Mesh {
+    let near = detail == .Near
+    let sides: u64 = if near { 14 } else { 5 }
+    let m = Maker.new(ZINC)
+    let n = p.path.len()
+    let ground = p.path[n - 1].y
+    let joint = std.f32.min(ground + p.iron, p.path[n - 3].y - 0.2)
+    let upper: Vec<math.Vec3> = [p.path[i] for i in 0..n - 2]
+    let split = v3(p.path[n - 2].x, joint, p.path[n - 2].z)
+    upper.push(split)
+    m.tube(roof_eased(upper, if near { 0.09 } else { 0.0 }), p.radius, sides, v3(1.0, 0.0, 0.0))
+    m.paint(IRON)
+    m.tube(roof_eased([split.add(v3(0.0, 0.02, 0.0)), p.path[n - 2], p.path[n - 1]], if near { 0.08 } else { 0.0 }), p.radius + 0.008, sides, v3(1.0, 0.0, 0.0))
+    if !near { return move m.mesh }
+    let at = Frame.at(split)
+    m.lathe(at, [v2(p.radius, -0.09), v2(p.radius + 0.022, -0.085), v2(p.radius + 0.022, -0.02), v2(p.radius + 0.028, 0.0), v2(p.radius + 0.022, 0.03), v2(p.radius, 0.032)], sides)
+    m.paint(ZINC)
+    // A collar at each joint, one metre apart, and a strap that holds it to the wall.
+    let stretch = p.path[n - 3]
+    let y = joint + 1.0
+    while y < stretch.y - 0.1 {
+        let c = v3(split.x, y, split.z)
+        m.next_piece()
+        m.lathe(Frame.at(c), [v2(p.radius, -0.03), v2(p.radius + 0.006, -0.028), v2(p.radius + 0.007, 0.018), v2(p.radius, 0.022)], sides)
+        m.lathe(Frame.at(c.sub(v3(0.0, 0.08, 0.0))), [v2(p.radius, -0.012), v2(p.radius + 0.004, -0.012), v2(p.radius + 0.004, 0.012), v2(p.radius, 0.012)], sides)
+        m.block(c.add(v3(-0.012, -0.092, -0.1)), c.add(v3(0.012, -0.068, -p.radius)), 0.0)
+        y += 1.0
+    }
+    m.mesh
+}
+
+/// The same path with its corners rounded.
+fn roof_eased(path: [math.Vec3], radius: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = [path[0]]
+    for i in 1..path.len() - 1 {
+        let (a, b, c) = (path[i - 1], path[i], path[i + 1])
+        let r = std.f32.min(radius, std.f32.min(a.distance(b), b.distance(c)) * 0.45)
+        if r < 0.005 {
+            out.push(b)
+            continue
+        }
+        let from = b.add(a.sub(b).normalize_or_zero().scale(r))
+        let to = b.add(c.sub(b).normalize_or_zero().scale(r))
+        for k in 0..=4u64 {
+            let t = k.to_f32() / 4.0
+            out.push(from.lerp(b, t).lerp(b.lerp(to, t), t))
+        }
+    }
+    out.push(path[path.len() - 1])
+    out
+}
+
+/// A glass roof on iron bars over a courtyard door.
+@derive(Copy)
+pub struct Canopy {
+    pub width: f32 = 2.6
+    pub depth: f32 = 1.4
+    /// How much it falls towards the yard.
+    pub fall: f32 = 0.375
+    /// Distance between glazing bars.
+    pub bar: f32 = 0.4
+}
+
+/// `iron` is solid; `glass` belongs on the glass layer.
+pub struct CanopyMeshes { pub iron: stage.Mesh, pub glass: stage.Mesh }
+
+/// Drawn around the middle of the lower front edge's height on the wall: x along the wall, z out, y = 0 the underside.
+pub fn canopy(c: Canopy, detail: Detail) -> CanopyMeshes {
+    let near = detail == .Near
+    let m = Maker.new(IRON)
+    let g = Maker.new(GLASS)
+    let half = c.width * 0.5
+    let high = c.fall + 0.06
+    let low = 0.06f32
+    let count = std.num.max((c.width / c.bar + 0.5).to_u64(), 2)
+    let lean = v3(0.0, low - high, c.depth).normalize_or_zero()
+    let up = math.Vec3.X.cross(lean).neg()
+    // An angle iron on the wall and one in front, then the bars.
+    m.block(v3(-half, high - 0.05, 0.0), v3(half, high + 0.01, 0.012), 0.002)
+    m.block(v3(-half, high - 0.012, 0.0), v3(half, high, 0.05), 0.002)
+    m.block(v3(-half, low - 0.06, c.depth - 0.03), v3(half, low, c.depth - 0.018), 0.002)
+    for i in 0..=count {
+        let x = -half + c.width * i.to_f32() / count.to_f32()
+        let edge = i == 0 || i == count
+        let deep: f32 = if edge { 0.055 } else { 0.035 }
+        let section = if near {
+            [v2(-0.003, -deep), v2(0.003, -deep), v2(0.003, -0.004), v2(0.015, -0.004), v2(0.015, 0.0), v2(0.003, 0.0), v2(0.002, 0.014), v2(-0.002, 0.014), v2(-0.003, 0.0), v2(-0.015, 0.0), v2(-0.015, -0.004), v2(-0.003, -0.004)].to_vec()
+        } else {
+            [v2(-0.008, -deep), v2(0.008, -deep), v2(0.008, 0.01), v2(-0.008, 0.01)].to_vec()
+        }
+        m.sweep(Sweep { section, path: [v3(x, high, 0.0), v3(x, low, c.depth)] })
+        if i == count { continue }
+        let xb = -half + c.width * (i + 1).to_f32() / count.to_f32()
+        // Two panes to a bay, the upper one lapped over the lower.
+        for k in 0..2u64 {
+            let (a, b) = (k.to_f32() * 0.5, k.to_f32() * 0.5 + 0.5)
+            let lift = up.scale(if k == 0 { 0.012 } else { 0.006 })
+            let from = v3(0.0, std.f32.lerp(high, low, a), c.depth * a).add(lift)
+            let to = v3(0.0, std.f32.lerp(high, low, b), c.depth * b + if k == 0 { 0.03 } else { 0.05 }).add(lift)
+            g.next_piece()
+            g.quad(v3(x + 0.004, to.y, to.z), v3(xb - 0.004, to.y, to.z), v3(xb - 0.004, from.y, from.z), v3(x + 0.004, from.y, from.z))
+        }
+    }
+    if near {
+        // A small gutter, scalloped iron below it, and scrolled brackets against the wall.
+        m.sweep(Sweep { section: [v2(-0.05, 0.05), v2(-0.05, 0.0), v2(-0.03, -0.03), v2(0.0, -0.04), v2(0.03, -0.03), v2(0.05, 0.0), v2(0.05, 0.05), v2(0.046, 0.05), v2(0.044, 0.0), v2(0.026, -0.026), v2(0.0, -0.035), v2(-0.026, -0.026), v2(-0.044, 0.0), v2(-0.046, 0.05)], path: [v3(-half, 0.0, c.depth + 0.045), v3(half, 0.0, c.depth + 0.045)] })
+        let teeth = (c.width / 0.1).to_u64()
+        for i in 0..teeth {
+            let x = -half + c.width * (i.to_f32() + 0.5) / teeth.to_f32()
+            m.roof_slab([v2(x - 0.045, 0.0), v2(x - 0.045, -0.05), v2(x - 0.02, -0.075), v2(x, -0.11), v2(x + 0.02, -0.075), v2(x + 0.045, -0.05), v2(x + 0.045, 0.0)], [], Frame.at(v3(0.0, 0.0, c.depth - 0.012)), 0.004, 0.0)
+        }
+    }
+    for x in [-half + 0.012, half - 0.012] {
+        let reach = c.depth * 0.82
+        let drop = 0.75f32
+        let foot = v3(x, high - drop, 0.02)
+        let tip = v3(x, std.f32.lerp(high, low, 0.82) - 0.05, reach)
+        m.tube([v3(x, high, 0.015), foot.sub(v3(0.0, 0.12, 0.0))], 0.014, 6, v3(1.0, 0.0, 0.0))
+        let brace = bezier(v2(foot.z, foot.y), v2(0.1, foot.y + 0.45), v2(reach * 0.4, tip.y - 0.06), v2(tip.z, tip.y), if near { 14 } else { 4 })
+        m.tube([v3(x, q.y, q.x) for q in brace], 0.012, 6, v3(1.0, 0.0, 0.0))
+        if !near { continue }
+        // A spiral fills the corner behind the brace.
+        let curl: Vec<math.Vec3> = []
+        for i in 0..=36u64 {
+            let t = i.to_f32() / 36.0
+            let (sn, cs) = std.f32.sin_cos(3.4 - t * 12.0)
+            let r = std.f32.lerp(0.17, 0.02, t)
+            curl.push(v3(x, high - 0.29 + sn * r, 0.21 + cs * r))
+        }
+        m.tube(curl, 0.008, 6, v3(1.0, 0.0, 0.0))
+    }
+    CanopyMeshes { iron: move m.mesh, glass: move g.mesh }
+}

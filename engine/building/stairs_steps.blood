@@ -1,0 +1,557 @@
+namespace building
+
+/// Colours of the joinery and plaster of a staircase.
+pub struct StairColors {
+    pub riser: stage.Color = stage.Color { r: 0.93, g: 0.92, b: 0.9 }
+    pub string: stage.Color = stage.Color { r: 0.98, g: 0.95, b: 0.88 }
+    pub plaster: stage.Color = stage.Color { r: 0.98, g: 0.96, b: 0.91 }
+    /// Skirting and dado rail.
+    pub trim: stage.Color = stage.Color { r: 0.1, g: 0.035, b: 0.022 }
+    pub tread: stage.Color = stage.Color { r: 0.95, g: 0.8, b: 0.66 }
+    pub border: stage.Color = stage.Color { r: 0.55, g: 0.4, b: 0.3 }
+    pub wall: stage.Color = stage.Color { r: 0.93, g: 0.89, b: 0.79 }
+    /// Mouldings of the tall panels.
+    pub panel: stage.Color = stage.Color { r: 1.02, g: 0.98, b: 0.89 }
+    pub dado: stage.Color = stage.Color { r: 0.72, g: 0.66, b: 0.53 }
+    /// Brightness and colour of the milky glass. It shines by itself: make it dark at night.
+    pub glass: stage.Color = stage.Color { r: 0.035, g: 0.051, b: 0.09 }
+}
+
+/// Where the string, the rail and the iron begin and end, on the string line.
+pub fn Stair.string_from(s: Stair) -> f32 {
+    match s.foot {
+        .Through => -s.front_half()
+        // Riser distance and string distance agree on the straight steps.
+        .Post | .Volute => STAIR_BULL
+    }
+}
+
+pub fn Stair.string_to(s: Stair) -> f32 {
+    match s.head {
+        .Through => s.string_length() + s.front_half()
+        .Wall => s.string_length() + STAIR_PI * 0.5 * s.front_corner + s.right() - s.front_corner
+    }
+}
+
+/// Middle of the round end of the first step, where the post stands or the rail curls.
+pub fn Stair.bull_center(s: Stair) -> math.Vec3 {
+    let aside: f32 = if s.foot == .Volute { 0.1 } else { 0.0 }
+    v3(s.left() + aside, 0.0, -s.landing - STAIR_BULL)
+}
+
+pub fn Stair.has_bull(s: Stair) -> bool { s.foot != .Through }
+
+/// Places along the walking line, close enough for smooth curves, with the corners of the walls among them.
+priv fn Stair.stations(s: Stair, from: f32, to: f32, step: f32) -> Vec<f32> {
+    let (up, down) = s.wall_corners()
+    let marks = [from, up, down, to]
+    let out: Vec<f32> = [from]
+    for i in 0..3u64 {
+        let a = std.f32.clamp(marks[i], from, to)
+        let b = std.f32.clamp(marks[i + 1], from, to)
+        if b - a < 1e-5 { continue }
+        let n = std.f32.ceil((b - a) / step).to_u64()
+        for j in 1..=n { out.push(a + (b - a) * j.to_f32() / n.to_f32()) }
+    }
+    out
+}
+
+/// Rings along the string at a plumb distance above the line of the nosings.
+pub fn Stair.string_rings(s: Stair, from: f32, to: f32, above: f32, step: f32) -> Vec<StairRing> {
+    let n = std.num.max(std.f32.ceil((to - from) / step).to_u64(), 1)
+    let out: Vec<StairRing> = []
+    let along: f32 = 0.0
+    for i in 0..=n {
+        let sig = from + (to - from) * i.to_f32() / n.to_f32()
+        let spot = s.spot(s.string_thick * 0.5, sig)
+        let at = spot.at.add(v3(0.0, s.slope(s.unbalance(sig)) + above, 0.0))
+        if i > 0 { along += at.distance(out[i - 1].at) }
+        out.push(StairRing { at, side: spot.wall.neg(), along })
+    }
+    out
+}
+
+/// Rings along the three walls, one list per wall so that the corners stay sharp. Section x grows into the room.
+pub fn Stair.wall_rings(s: Stair, from: f32, to: f32, above: f32, step: f32) -> [Vec<StairRing>; 3] {
+    let (up, down) = s.wall_corners()
+    let along: f32 = from
+    let make = [(from, up, v3(1.0, 0.0, 0.0)), (up, down, v3(0.0, 0.0, 1.0)), (down, to, v3(-1.0, 0.0, 0.0))]
+    let out: [Vec<StairRing>; 3] = [[], [], []]
+    for w in 0..3u64 {
+        let (a, b, normal) = make[w]
+        a = std.f32.clamp(a, from, to)
+        b = std.f32.clamp(b, from, to)
+        if b - a < 1e-5 { continue }
+        let n = std.f32.ceil((b - a) / step).to_u64()
+        for i in 0..=n {
+            let d = a + (b - a) * i.to_f32() / n.to_f32()
+            let at = s.line(d).wall
+            let side = normal
+            if (d - up).abs() < 1e-5 {
+                at = v3(0.0, 0.0, -s.cage_depth)
+                side = v3(1.0, 0.0, 1.0)
+            }
+            if (d - down).abs() < 1e-5 {
+                at = v3(s.cage_width, 0.0, -s.cage_depth)
+                side = v3(-1.0, 0.0, 1.0)
+            }
+            at.y = s.slope(d) + above
+            if i > 0 { along += at.distance(out[w][i - 1].at) }
+            out[w].push(StairRing { at, side, along })
+        }
+    }
+    out
+}
+
+/// Draws a moulding along the walls, following the slope.
+pub fn Maker.stair_wall_moulding(mut m: Maker, s: Stair, section: [math.Vec2], from: f32, to: f32, above: f32) {
+    for rings in s.wall_rings(from, to, above, 0.08) { m.stair_loft(rings, section, false) }
+}
+
+/// Where a riser line, drawn on through the string, meets the line at an offset from it.
+priv fn Stair.line_end(s: Stair, d: f32, offset: f32) -> math.Vec3 {
+    let l = s.line(d)
+    let low: f32 = -0.6
+    let high: f32 = 0.0
+    for _ in 0..30u64 {
+        let middle = (low + high) * 0.5
+        if s.offset_of(l.string.add(l.across.scale(middle))) < offset { low = middle } else { high = middle }
+    }
+    l.string.add(l.across.scale(high))
+}
+
+/// How far a place is from the middle of the string, towards the wall. The legs count as endless.
+pub fn Stair.offset_of(s: Stair, p: math.Vec3) -> f32 {
+    let (xl, xr, r) = (s.left(), s.right(), s.corner)
+    let bend = s.well_back() + r
+    if p.z >= bend { return if p.x < s.cage_width * 0.5 { xl - p.x } else { p.x - xr } }
+    if p.x < xl + r { return std.f32.hypot(p.x - xl - r, p.z - bend) - r }
+    if p.x > xr - r { return std.f32.hypot(p.x - xr + r, p.z - bend) - r }
+    s.well_back() - p.z
+}
+
+/// The steps from the first tread to the edge of the upper landing: treads, their nosings and the risers.
+pub fn stair_steps(s: Stair, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let treads = Maker.new(if s.stone { STONE } else { OAK })
+    let risers = Maker.new(if s.stone { STONE } else { PAINT })
+    let stone = Maker.new(STONE)
+    for i in 1..=s.risers {
+        if i == 1 && s.has_bull() {
+            stone.stair_bull_step(s)
+            continue
+        }
+        treads.stair_tread(s, i)
+        risers.stair_riser(s, i)
+    }
+    k.add(move treads.mesh, .Solid, if s.stone { stair_white() } else { colors.tread })
+    k.add(move risers.mesh, .Solid, if s.stone { stair_white() } else { colors.riser })
+    k.add(move stone.mesh, .Solid, stair_white())
+    k
+}
+
+/// Nosings stand out less at the free end of a cut step, which leaves room for the iron.
+const STAIR_SHORT: f32 = 0.6
+
+/// Inner end of the steps: inside a closed string, or flush with the outside of a cut one.
+priv fn Stair.step_end(s: Stair) -> f32 { if s.string == .Cut { -s.string_thick * 0.5 } else { s.string_thick * 0.5 - 0.02 } }
+
+priv fn Maker.stair_riser(mut m: Maker, s: Stair, k: u64) {
+    m.next_piece()
+    let l = s.line(s.riser_place(k))
+    let inner = s.line_end(s.riser_place(k), s.step_end())
+    let low = v3(0.0, s.step_height(k - 1), 0.0)
+    let high = v3(0.0, s.step_height(k) - s.tread + 0.004, 0.0)
+    m.quad(l.wall.add(low), inner.add(low), inner.add(high), l.wall.add(high))
+}
+
+priv fn Maker.stair_tread(mut m: Maker, s: Stair, k: u64) {
+    m.next_piece()
+    let top = v3(0.0, s.step_height(k), 0.0)
+    let d = s.riser_place(k)
+    let last = k == s.risers
+    let l = s.line(d)
+    let inner = s.line_end(d, s.step_end())
+    let section = stair_nosing(s.tread)
+    let front = section[0].x
+    let downhill = l.uphill.neg()
+    let from = inner.add(top)
+    // Texture runs along the nosing. Its origin is the inner end of the riser face.
+    let frame = Frame { origin: from, x: l.across, y: downhill, z: math.Vec3.Y }
+
+    let outline: Vec<math.Vec2> = []
+    // The last tread is the edge of the landing, one board deep.
+    let next = if last { d + 0.16 } else { s.riser_place(k + 1) + 0.012 }
+    if s.string == .Cut && !last {
+        // Along the outer end the nosing goes on to the next riser and a little past it.
+        let (a, b) = (s.sig_of(s.line_end(d, s.step_end())), s.sig_of(s.line_end(s.riser_place(k + 1), s.step_end())))
+        let path: Vec<StairRing> = []
+        let far = b + 0.03
+        let along: f32 = 0.0
+        for i in 0..=8u64 {
+            let sig = far + (a - far) * i.to_f32() / 8.0
+            let spot = s.spot(s.string_thick * 0.5, sig)
+            let at = spot.offset(s.step_end()).add(top)
+            if i > 0 { along += at.distance(path[i - 1].at) }
+            path.push(StairRing { at, side: spot.wall.scale(STAIR_SHORT), along })
+        }
+        // The mitre between the end and the front.
+        let corner = from
+        let mitre = stair_mitre(path[8].side.neg().scale(STAIR_SHORT), downhill)
+        path[8] = StairRing { at: corner, side: mitre.neg(), along }
+        let out: Vec<math.Vec2> = [v2(-p.x, p.y) for p in section]
+        m.stair_loft(path, out, false)
+        m.stair_cap(path[0], out, true)
+        let start = StairRing { at: corner, side: mitre.neg(), along }
+        let stop = StairRing { at: l.wall.add(top), side: l.uphill, along: along + corner.distance(l.wall.add(top)) }
+        m.stair_loft([start, stop], out, false)
+        for r in path { outline.push(stair_flat(frame, r.at.sub(r.side.scale(front)))) }
+        outline.push(stair_flat(frame, l.wall.add(top).add(downhill.scale(front))))
+    } else {
+        let out: Vec<math.Vec2> = [v2(-p.x, p.y) for p in section]
+        let length = inner.distance(l.wall)
+        m.stair_loft([StairRing { at: from, side: l.uphill, along: 0.0 }, StairRing { at: l.wall.add(top), side: l.uphill, along: length }], out, false)
+        outline.push(stair_flat(frame, from.add(downhill.scale(front))))
+        outline.push(stair_flat(frame, l.wall.add(top).add(downhill.scale(front))))
+    }
+    // Back along the wall and home along the string.
+    let round: Vec<math.Vec3> = if last {
+        [s.line(d).wall, s.line(next).wall, s.line(next).string.add(s.line(next).across.scale(-0.02)), inner]
+    } else {
+        s.tread_outline(d, next, s.step_end())
+    }
+    if last {
+        for p in round { outline.push(stair_flat(frame, p.add(top))) }
+    } else {
+        let n = round.len()
+        // `round` starts at the inner end of this riser: walk it backwards from the wall.
+        // A free end has drawn its own inner side already: the nine points on the string are left out.
+        for i in 0..if s.string == .Cut { n - 9 } else { n - 1 } { outline.push(stair_flat(frame, round[n - 1 - i].add(top))) }
+        if s.string == .Closed { outline.push(stair_flat(frame, from)) }
+    }
+    m.polygon(stair_clean(outline), frame, true)
+}
+
+/// The step from a corner of two faces to the corner of their mouldings. Each argument points out of its face and is as long
+/// as the moulding is deep, counted in depths of the section.
+priv fn stair_mitre(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    let (na, nb) = (a.normalize_or_zero(), b.normalize_or_zero())
+    let c = na.dot(nb)
+    let whole = std.f32.max(1.0 - c * c, 0.1)
+    let (da, db) = (a.length(), b.length())
+    na.scale((da - c * db) / whole).add(nb.scale((db - c * da) / whole))
+}
+
+/// A point as seen on the plane of a frame.
+priv fn stair_flat(f: Frame, p: math.Vec3) -> math.Vec2 { v2(p.sub(f.origin).dot(f.x), p.sub(f.origin).dot(f.y)) }
+
+/// Leaves out points that repeat or lie on a straight line, which upset the filling of an outline.
+priv fn stair_clean(points: [math.Vec2]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for p in points {
+        if !out.is_empty() && out[out.len() - 1].distance(p) < 0.0005 { continue }
+        out.push(p)
+    }
+    if out.len() > 2 && out[0].distance(out[out.len() - 1]) < 0.0005 { let _ = out.pop() ?? out[0] }
+    out
+}
+
+/// Developed distance on the string of a place near it.
+pub fn Stair.sig_of(s: Stair, p: math.Vec3) -> f32 {
+    let face = s.string_thick * 0.5
+    let (xl, xr, r) = (s.left(), s.right(), s.corner)
+    let bend = s.well_back() + r
+    let quarter = STAIR_PI * 0.5 * (r + face)
+    if p.z >= bend { return if p.x < s.cage_width * 0.5 { -s.landing - p.z } else { s.string_length() + p.z + s.landing } }
+    if p.x < xl + r { return s.leg() + std.f32.atan2(bend - p.z, xl + r - p.x) * (r + face) }
+    if p.x > xr - r { return s.leg() + quarter + s.back() + std.f32.atan2(p.x - xr + r, bend - p.z) * (r + face) }
+    s.leg() + quarter + p.x - xl - r
+}
+
+/// The first step: stone, longer than the others, with a half-round end that carries the post.
+priv fn Maker.stair_bull_step(mut m: Maker, s: Stair) {
+    let c = s.bull_center()
+    let r = STAIR_BULL
+    let h = s.step_height(1)
+    let path: Vec<StairRing> = []
+    let wall = v3(0.0, h, -s.landing)
+    // From the round end, forwards and along the front to the wall.
+    let along: f32 = 0.0
+    for i in 0..=28u64 {
+        let (sn, cs) = std.f32.sin_cos(STAIR_PI * (1.08 - 1.08 * i.to_f32() / 28.0))
+        let out = v3(sn, 0.0, cs)
+        path.push(StairRing { at: c.add(v3(0.0, h, 0.0)).add(out.scale(r)), side: out.neg(), along })
+        along += r * STAIR_PI * 1.08 / 28.0
+    }
+    path.push(StairRing { at: wall, side: v3(0.0, 0.0, -1.0), along: along + c.x })
+    let section: Vec<math.Vec2> = [v2(-p.x, p.y) for p in stair_nosing(0.062)]
+    section.push(v2(-0.004, -h))
+    m.stair_loft(path, section, false)
+    let front = section[0].x
+    let outline: Vec<math.Vec2> = [v2(q.at.x + q.side.x * front, -(q.at.z + q.side.z * front)) for q in path]
+    outline.push(v2(0.0, -s.line(s.riser_place(2)).wall.z + 0.01))
+    outline.push(v2(s.width - 0.02, -s.line(s.riser_place(2)).string.z + 0.01))
+    outline.push(v2(s.width - 0.02, -(c.z - r * 0.98)))
+    m.polygon(stair_clean(outline), Frame { origin: v3(0.0, h, 0.0), x: math.Vec3.X, y: v3(0.0, 0.0, -1.0), z: math.Vec3.Y }, true)
+}
+
+/// The string: a moulded band along the well, or a board sawn to the steps.
+pub fn stair_string(s: Stair, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(PLASTER)
+    let (from, to) = (s.string_from(), s.string_to())
+    match s.string {
+        .Closed => {
+            let points: [(f32, f32); 25] = [
+                (10.1, 0.0), (75.5, 0.0), (77.5, 7.8), (83.3, 15.6), (86.8, 21.5), (86.8, 34.1), (82.3, 37.1), (79.4, 45.9),
+                (78.4, 55.6), (78.4, 268.1), (79.8, 273.9), (79.0, 279.8), (84.3, 285.6), (87.2, 291.5), (87.2, 300.3),
+                (82.3, 304.2), (79.4, 310.0), (9.2, 310.0), (7.2, 305.2), (1.4, 301.3), (0.0, 294.4), (0.0, 17.6), (3.3, 17.6),
+                (9.2, 9.8), (10.1, 5.9),
+            ]
+            let tall = (STAIR_STRING_TOP - STAIR_STRING_LOW) / 0.31
+            let wide = s.string_thick / 0.08
+            // Listed from the top down the well side, which is clockwise: turn it round.
+            let section: Vec<math.Vec2> = []
+            for i in 0..25u64 {
+                let p = points[24 - i]
+                section.push(v2((mm(p.0) - 0.04) * wide, -mm(p.1) * tall))
+            }
+            let rings = s.string_rings(from, to, STAIR_STRING_TOP, 0.045)
+            m.stair_loft(rings, section, true)
+            if s.foot != .Through { m.stair_string_foot(s) }
+        }
+        .Cut => m.stair_cut_board(s, from, to)
+    }
+    k.add(move m.mesh, .Solid, colors.string)
+    k
+}
+
+/// The end of a closed string: a drum on the first step, under the post or the curl of the rail.
+priv fn Maker.stair_string_foot(mut m: Maker, s: Stair) {
+    m.next_piece()
+    let c = s.bull_center()
+    let r = if s.foot == .Volute { 0.2 } else if s.lift { 0.092 } else { 0.115 }
+    let top = s.foot_height()
+    let outline = [v2(r, -0.02), v2(r + 0.012, 0.0), v2(r + 0.012, 0.03), v2(r + 0.004, 0.036), v2(r, 0.05)]
+    let list: Vec<math.Vec2> = outline.to_vec()
+    let h = s.step_height(1)
+    for p in [v2(r, -0.05), v2(r + 0.008, -0.045), v2(r + 0.01, -0.03), v2(r + 0.006, -0.012), v2(r - 0.002, 0.0), v2(0.0, 0.0)] { list.push(v2(p.x, top - h + p.y)) }
+    m.lathe(Frame.at(v3(c.x, h, c.z)), list, 40)
+}
+
+/// Top of the string where it starts on the first step.
+pub fn Stair.foot_height(s: Stair) -> f32 { s.slope(STAIR_BULL) + STAIR_STRING_TOP + 0.01 }
+
+priv fn Maker.stair_cut_board(mut m: Maker, s: Stair, from: f32, to: f32) {
+    let half = s.string_thick * 0.5
+    // The well side, one stretch per tread, each a little below its tread. Level stretches run along the landings.
+    for k in 0..=s.risers {
+        if k == 0 && s.has_bull() { continue }
+        let a = if k == 0 { from } else { s.sig_of(s.line_end(s.riser_place(k), -half)) }
+        let b = if k == s.risers { to } else { s.sig_of(s.line_end(s.riser_place(k + 1), -half)) }
+        if k == 1 && s.has_bull() { a = from }
+        let top = s.step_height(k) - if k == 0 || k == s.risers { 0.03 } else { s.tread - 0.004 }
+        let n = std.num.max(std.f32.ceil((b - a) / 0.05).to_u64(), 1)
+        let g = StairGrid.new(2)
+        for i in 0..=n {
+            let sig = a + (b - a) * i.to_f32() / n.to_f32()
+            let spot = s.spot(half, sig)
+            let low = s.slope(s.unbalance(sig)) + STAIR_BOARD_LOW
+            let p = spot.offset(-half)
+            g.put(p.add(v3(0.0, low, 0.0)), v2(sig, low), 1.0)
+            g.put(p.add(v3(0.0, top, 0.0)), v2(sig, top), 1.0)
+        }
+        m.stair_grid(g)
+    }
+    // Two beads and the lower edge follow the slope and hide the raw end of the soffit.
+    let rings = s.string_rings(from, to, STAIR_BOARD_LOW, 0.045)
+    m.stair_loft(rings, stair_section([(-40.0, 200.0), (-40.0, 0.0), (44.0, 0.0), (50.0, 6.0), (52.0, 14.0), (48.0, 22.0), (42.0, 26.0), (42.0, 34.0), (40.0, 38.0)]), false)
+    m.stair_loft(rings, stair_section([(40.0, 128.0), (46.0, 131.0), (48.0, 137.0), (46.0, 143.0), (40.0, 146.0)]), false)
+}
+
+/// The plaster under the flight: one smooth twisted sheet, with the underside of the landing.
+pub fn stair_soffit(s: Stair, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(PLASTER)
+    let run = std.f32.min(2.0 * s.going(), s.landing - 0.1)
+    let last = s.walk_length()
+    let bottom = if s.has_bull() { s.riser_place(1) + 0.05 } else { -run }
+    let g = StairGrid.new(9)
+    for d in s.stations(bottom, last + run, 0.07) {
+        let l = s.line(d)
+        let y = s.slope(d) + STAIR_SOFFIT
+        let wall = l.wall
+        let (up, down) = s.wall_corners()
+        if (d - up).abs() < 1e-5 { wall = v3(0.0, 0.0, -s.cage_depth) }
+        if (d - down).abs() < 1e-5 { wall = v3(s.cage_width, 0.0, -s.cage_depth) }
+        let inner = l.string.sub(l.across.scale(0.03))
+        for j in 0..9u64 {
+            let p = wall.lerp(inner, j.to_f32() / 8.0)
+            g.put(v3(p.x, y, p.z), v2(p.x, p.z), 1.0)
+        }
+    }
+    m.stair_grid(g)
+    // The landing above is flat, and so is the slab that carries it.
+    let y = s.climb + STAIR_SOFFIT
+    let edge = -s.landing + run
+    m.quad(v3(0.0, y, edge), v3(s.cage_width, y, edge), v3(s.cage_width, y, 0.0), v3(0.0, y, 0.0))
+    let middle: Vec<math.Vec2> = [v2(s.cage_width - s.width, edge)]
+    for p in s.landing_edge(0.02) { middle.push(v2(p.x, p.z)) }
+    middle.push(v2(s.width, edge))
+    m.polygon(stair_clean(middle), Frame { origin: v3(0.0, y, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, true)
+    k.add(move m.mesh, .Solid, colors.plaster)
+
+    let c = Maker.new(PLASTER)
+    let cove = stair_cove()
+    c.stair_wall_moulding(s, cove, bottom, last + s.landing, STAIR_SOFFIT)
+    k.add(move c.mesh, .Solid, colors.plaster)
+    k
+}
+
+/// Cornice where a wall meets the plaster above it. y is 0 at the plaster.
+pub fn stair_cove() -> Vec<math.Vec2> {
+    let cove: Vec<math.Vec2> = stair_section([(0.0, -118.0), (12.0, -118.0), (16.0, -112.0), (16.0, -100.0), (22.0, -98.0)])
+    for p in arc(v2(0.1, -0.098), 0.078, STAIR_PI, STAIR_PI * 0.5, 7) { cove.push(p) }
+    for p in stair_section([(100.0, -14.0), (112.0, -14.0), (116.0, -8.0), (116.0, 0.0)]) { cove.push(p) }
+    cove
+}
+
+/// Skirting board. It starts at `foot`, below the lowest tread it passes.
+pub fn stair_skirting(foot: f32) -> Vec<math.Vec2> {
+    [v2(0.02, foot), v2(0.02, 0.078), v2(0.026, 0.082), v2(0.026, 0.09), v2(0.019, 0.096), v2(0.013, 0.106), v2(0.011, 0.112), v2(0.0, 0.112)]
+}
+
+/// The moulding that ends the dado, 74 high.
+pub fn stair_dado_rail() -> Vec<math.Vec2> {
+    stair_section([(0.0, -46.0), (10.0, -46.0), (12.0, -36.0), (18.0, -30.0), (20.0, -20.0), (20.0, -12.0), (32.0, -4.0), (38.0, 6.0), (38.0, 14.0), (34.0, 22.0), (24.0, 26.0), (0.0, 28.0)])
+}
+
+/// The edge of the landing along the string, from the right flight to the left one, at an offset from the middle of it.
+pub fn Stair.landing_edge(s: Stair, offset: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let quarter = STAIR_PI * 0.5 * s.front_corner
+    for i in 0..=8u64 { out.push(s.spot(0.0, s.length(0.0) + quarter * i.to_f32() / 8.0).offset(offset)) }
+    if s.head == .Wall {
+        out.push(v3(0.0, 0.0, -s.landing + s.front_corner + offset))
+        return out
+    }
+    for i in 0..=8u64 { out.push(s.spot(0.0, -quarter * (8 - i).to_f32() / 8.0).offset(offset)) }
+    out
+}
+
+/// The floor of the upper landing. `next` is the storey that starts on it; when that one leaves out steps, its floor runs
+/// on to the first riser.
+pub fn stair_landing(s: Stair, next: Option<Stair>, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let y = s.climb
+    let edge = -s.landing + s.front_corner + s.string_thick * 0.5
+    let border: f32 = 0.11
+    let field = Maker.new(OAK)
+    let frame = Maker.new(OAK)
+    // Boards run across, each row starting somewhere else.
+    let (x0, x1, z0, z1) = (border, s.cage_width - border, edge + border, -border)
+    let rows = std.f32.round((z1 - z0) / 0.092).to_u64()
+    let deep = (z1 - z0) / rows.to_f32()
+    for r in 0..rows {
+        let x = x0
+        let z = z0 + r.to_f32() * deep
+        let i: u64 = 0
+        while x < x1 - 0.01 {
+            let long = if i == 0 { 0.3 + stair_luck(r, 7) * 0.9 } else { 0.9 + stair_luck(r, i) * 0.5 }
+            let end = if x + long > x1 - 0.25 { x1 } else { x + long }
+            field.next_piece()
+            // Turned so that the grain runs along the board.
+            field.block_on(Frame { x: math.Vec3.NEG_Z, y: math.Vec3.Y, z: math.Vec3.X }, v3(-z - deep + 0.0004, y - 0.024, x + 0.0004), v3(-z - 0.0004, y, end - 0.0004), 0.0012)
+            x = end
+            i += 1
+        }
+    }
+    for (low, high) in [
+        (v3(0.0, y - 0.024, -border), v3(s.cage_width, y, 0.0)),
+        (v3(0.0, y - 0.024, edge + border), v3(border, y, -border)),
+        (v3(s.cage_width - border, y - 0.024, edge + border), v3(s.cage_width, y, -border)),
+    ] {
+        frame.next_piece()
+        frame.block(low, high, 0.0012)
+    }
+    // The board along the well takes the shape of the string.
+    let shape: Vec<math.Vec2> = [v2(0.0, -edge - border), v2(s.cage_width, -edge - border), v2(s.cage_width, s.landing - 0.16)]
+    shape.push(v2(s.cage_width - s.width + 0.02, s.landing - 0.16))
+    let hang = if s.string == .Cut { -s.string_thick * 0.5 } else { s.string_thick * 0.5 - 0.02 }
+    for p in s.landing_edge(hang) { if -p.z < s.landing - 0.16 || p.x < s.cage_width * 0.5 { shape.push(v2(p.x, -p.z)) } }
+    if s.head != .Wall { shape.push(v2(0.0, s.landing)) }
+    frame.next_piece()
+    frame.polygon(stair_clean(shape), Frame { origin: v3(0.0, y, 0.0), x: math.Vec3.X, y: math.Vec3.NEG_Z, z: math.Vec3.Y }, true)
+    if s.string == .Cut {
+        // The floor ends in a nosing over the well.
+        let path: Vec<StairRing> = []
+        let along: f32 = 0.0
+        let edge_line = s.landing_edge(-s.string_thick * 0.5)
+        for i in 0..edge_line.len() {
+            let (before, after) = (edge_line[if i == 0 { 0 } else { i - 1 }], edge_line[std.num.min(i + 1, edge_line.len() - 1)])
+            if i > 0 { along += edge_line[i].distance(before) }
+            let side = after.sub(before).cross(math.Vec3.Y).normalize_or_zero()
+            path.push(StairRing { at: edge_line[i].add(v3(0.0, y, 0.0)), side: side.scale(-STAIR_SHORT), along })
+        }
+        let section: Vec<math.Vec2> = [v2(0.0, 0.0)]
+        for p in stair_nosing(s.tread) { section.push(v2(-p.x, p.y)) }
+        frame.next_piece()
+        frame.stair_loft(path, section, false)
+    }
+    // Boards that turn with the string where steps are left out.
+    if next is .Some(n) {
+        let until = n.riser_place(1)
+        let count = std.f32.round(until / 0.1).to_u64()
+        for i in 0..count {
+            field.next_piece()
+            let outline = n.tread_outline(until * i.to_f32() / count.to_f32(), until * (i + 1).to_f32() / count.to_f32(), n.string_thick * 0.5 - 0.02)
+            field.polygon(stair_clean([v2(p.x, -p.z) for p in outline]), Frame { origin: v3(0.0, y, 0.0), x: math.Vec3.X, y: math.Vec3.NEG_Z, z: math.Vec3.Y }, true)
+        }
+    }
+    k.add(move field.mesh, .Solid, colors.tread)
+    k.add(move frame.mesh, .Solid, colors.border)
+    k
+}
+
+/// The wall under the start of a ground floor flight, from the string down to the floor, until there is room to walk under
+/// it. A cross wall closes it there.
+pub fn stair_spandrel(s: Stair, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(PLASTER)
+    let trim = Maker.new(PAINT)
+    let low = if s.string == .Cut { STAIR_BOARD_LOW } else { STAIR_STRING_LOW }
+    let end = s.riser_place(1)
+    while s.slope(end) + low < 2.05 && end < s.walk_length() * 0.5 { end += 0.02 }
+    let (from, to) = (s.string_from() + 0.1, s.balance(end))
+    let foot: Vec<StairRing> = []
+    let g = StairGrid.new(2)
+    for r in s.string_rings(from, to, low + 0.03, 0.06) {
+        let p = r.at.add(r.side.scale(s.string_thick * 0.5 - 0.012))
+        g.put(v3(p.x, 0.0, p.z), v2(r.along, 0.0), 1.0)
+        g.put(v3(p.x, std.f32.max(p.y, 0.0), p.z), v2(r.along, p.y), 1.0)
+        foot.push(StairRing { at: v3(p.x, 0.0, p.z), side: r.side, along: r.along })
+    }
+    m.stair_grid(g)
+    trim.stair_loft(foot, stair_skirting(0.0), false)
+    let l = s.line(end)
+    let y = s.slope(end) + STAIR_SOFFIT + 0.02
+    let inner = foot[foot.len() - 1].at
+    m.quad(inner, l.wall, l.wall.add(v3(0.0, y, 0.0)), inner.add(v3(0.0, y, 0.0)))
+    trim.stair_loft([StairRing { at: inner, side: l.uphill, along: 0.0 }, StairRing { at: l.wall, side: l.uphill, along: l.wall.distance(inner) }], stair_skirting(0.0), false)
+    k.add(move m.mesh, .Solid, colors.plaster)
+    k.add(move trim.mesh, .Solid, colors.trim)
+    k
+}
+
+/// Skirting and dado rail along the walls. They follow the slope.
+pub fn stair_trim(s: Stair, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(PAINT)
+    let (from, to) = (-s.landing, s.walk_length() + s.landing)
+    let foot = -s.riser() - 0.04
+    m.stair_wall_moulding(s, stair_skirting(foot), from, to, 0.0)
+    m.next_piece()
+    m.stair_wall_moulding(s, stair_dado_rail(), from, to, 0.95)
+    k.add(move m.mesh, .Solid, colors.trim)
+    k
+}

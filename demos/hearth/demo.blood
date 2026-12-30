@@ -1,0 +1,83 @@
+namespace hearth
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo { Demo { ticks: 0, scene: Scene.new() } }
+
+pub fn Demo.tick(mut d: Demo, _input: stage.Input) { d.ticks += 1 }
+
+/// One slow camera move: from one place to another while looking at one spot.
+@derive(Copy)
+pub struct Shot {
+    from: math.Vec3
+    to: math.Vec3
+    at: math.Vec3
+    fov: f32 = 40.0
+}
+
+/// Ticks for each shot.
+pub const SHOT: u64 = 120
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+pub fn shots() -> Vec<Shot> {
+    [
+        Shot { from: v(-0.9, 1.55, 3.9), to: v(-0.5, 1.55, 3.7), at: v(0.0, 1.35, 0.0), fov: 52.0 },
+        Shot { from: v(-0.75, 1.25, 2.2), to: v(-0.65, 1.25, 2.1), at: v(0.0, 0.55, 0.1), fov: 40.0 },
+        Shot { from: v(-0.95, 1.05, 1.0), to: v(-0.90, 1.05, 1.0), at: v(-0.60, 0.80, 0.3), fov: 38.0 },
+        Shot { from: v(0.45, 2.3, 1.5), to: v(0.4, 2.3, 1.45), at: v(0.0, 2.72, 0.0), fov: 38.0 },
+        Shot { from: v(-0.2, 2.45, 0.65), to: v(-0.22, 2.45, 0.6), at: v(-0.45, 2.62, 0.0), fov: 38.0 },
+        Shot { from: v(-0.9, 1.35, 0.9), to: v(-0.85, 1.35, 0.9), at: v(-0.45, 1.2, 0.0), fov: 38.0 },
+        Shot { from: v(0.5, 1.25, 2.8), to: v(0.4, 1.25, 2.9), at: v(0.0, 0.55, 4.9), fov: 40.0 },
+        Shot { from: v(0.35, 1.05, 4.0), to: v(0.30, 1.05, 4.0), at: v(0.02, 0.85, 4.7), fov: 38.0 },
+        Shot { from: v(0.9, 1.55, 1.9), to: v(1.0, 1.5, 1.9), at: v(0.0, 1.75, 5.0), fov: 45.0 },
+        Shot { from: v(0.9, 1.2, 3.1), to: v(1.0, 1.2, 3.1), at: v(2.8, 0.55, 2.5), fov: 40.0 },
+        Shot { from: v(1.9, 1.0, 2.1), to: v(1.95, 1.0, 2.1), at: v(2.65, 0.80, 2.0), fov: 38.0 },
+        Shot { from: v(0.6, 1.55, 3.4), to: v(0.5, 1.55, 3.3), at: v(-2.9, 1.5, 2.5), fov: 50.0 },
+        Shot { from: v(-1.7, 2.0, 2.9), to: v(-1.75, 2.0, 2.85), at: v(-2.9, 2.45, 2.5), fov: 42.0 },
+        Shot { from: v(-0.9, 1.7, 1.2), to: v(-0.8, 1.7, 1.2), at: v(0.0, 2.45, 2.5), fov: 40.0 },
+        Shot { from: v(-0.35, 1.75, 0.95), to: v(-0.40, 1.75, 0.95), at: v(-0.86, 1.82, 0.05), fov: 32.0 },
+        Shot { from: v(0.35, 1.45, 1.05), to: v(0.30, 1.45, 1.05), at: v(0.0, 1.27, 0.15), fov: 34.0 },
+        Shot { from: v(13.0, 1.75, 3.6), to: v(13.1, 1.75, 3.6), at: v(13.1, 2.45, 1.6), fov: 38.0 },
+        Shot { from: v(12.8, 2.0, 2.7), to: v(12.85, 2.0, 2.7), at: v(13.1, 2.42, 1.6), fov: 32.0 },
+        Shot { from: v(15.0, 1.9, 2.9), to: v(14.9, 1.9, 2.9), at: v(15.2, 2.5, 1.6), fov: 34.0 },
+        Shot { from: v(14.0, 1.35, 1.35), to: v(14.05, 1.35, 1.35), at: v(14.0, 1.14, 0.2), fov: 45.0 },
+        // The mirror from everywhere: a walk past it, close along the wall, and nose to the glass.
+        Shot { from: v(-2.6, 1.6, 1.9), to: v(2.6, 1.6, 1.9), at: v(0.0, 1.85, 0.0), fov: 46.0 },
+        Shot { from: v(-2.3, 1.7, 0.42), to: v(-1.9, 1.7, 0.42), at: v(0.0, 1.6, 0.05), fov: 40.0 },
+        Shot { from: v(0.30, 1.55, 0.42), to: v(0.36, 1.55, 0.42), at: v(0.02, 1.25, 0.0), fov: 50.0 },
+        Shot { from: v(0.0, 1.6, 2.2), to: v(0.0, 1.6, 2.4), at: v(0.0, 1.6, 0.0), fov: 50.0 },
+    ]
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = shots()
+    let now = all[(d.ticks / SHOT) % all.len()]
+    let t = (d.ticks % SHOT).to_f32() / SHOT.to_f32()
+    f.camera = stage.Camera { eye: now.from.lerp(now.to, t), target: now.at, fov: now.fov }
+    f.mood = stage.Mood {
+        sun: SUN,
+        sun_strength: 1.12,
+        sky_strength: 0.45,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 14.0,
+        far_shadow_area: 60.0,
+        exposure: 1.0,
+        adapt: 1.0,
+        ..stage.Mood.studio()
+    }
+    let glass: Vec<stage.Placement> = []
+    for h in d.scene.mirrors {
+        f.reflect(building.mirror_plane(h.position, h.rotation), h.mirror.weight(h.position, h.rotation, f.camera.eye, f.camera.target.sub(f.camera.eye)))
+        glass.push(h.glass)
+    }
+    // Lamps of the other room are walled off, so they stay out of the picture.
+    let hall = f.camera.eye.x > 7.0
+    f.light(d.scene.lighting, [if hall { 0.0 } else { 0.15 }, if hall { 0.15 } else { 0.0 }])
+    f.place(d.scene.model, d.scene.copies)
+    f.place(d.scene.model, glass)
+}

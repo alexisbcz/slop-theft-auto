@@ -1,0 +1,30 @@
+namespace stairs
+
+test "every copy names a part that exists" {
+    let s = Scene.new()
+    for c in s.copies { assert c.part.index.to_u64() < s.model.parts.len() }
+}
+
+test "a visitor climbs two storeys without help and stays there" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    for _ in 0..2400u64 { d.tick(stage.Input {}) }
+    let top = building.Stair.oval(0).climb + building.Stair.oval(1).climb
+    assert (d.walker.at.y - top).abs() < 0.001
+}
+
+test "the boxes people walk on agree with the stair" {
+    let s = building.Stair.oval(0)
+    let g = people.Ground { blocks: ground_blocks(s, building.v3(0.0, 0.0, 0.0)) }
+    let same: u64 = 0
+    let all: u64 = 0
+    for t in building.walk_surface(s).treads {
+        for i in 0..5u64 {
+            // Across the middle of the tread, between rail and wall.
+            let aside = v(-t.along.z, 0.0, t.along.x).scale(0.12 * i.to_f32() - 0.24)
+            let p = t.middle.add(aside)
+            all += 1
+            if g.height(p.x, p.z, p.y + 0.1) == t.height { same += 1 }
+        }
+    }
+    assert same == all
+}

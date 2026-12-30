@@ -1,0 +1,72 @@
+namespace building
+
+priv fn all_rugs() -> Vec<stage.Mesh> {
+    let out: Vec<stage.Mesh> = []
+    for design in [RugDesign.French, RugDesign.Persian] {
+        for detail in [Detail.Near, Detail.Far] {
+            for seed in 1..6u32 { out.push(woven_rug(design.size().x, design.size().y, design, seed, detail)) }
+        }
+    }
+    out
+}
+
+priv fn bounds(m: stage.Mesh) -> (math.Vec3, math.Vec3) {
+    let (low, high) = (m.vertices[0].position, m.vertices[0].position)
+    for v in m.vertices {
+        low = low.min(v.position)
+        high = high.max(v.position)
+    }
+    (low, high)
+}
+
+/// How many triangles turn away from the normals of their corners.
+priv fn turned_away(m: stage.Mesh) -> u64 {
+    let wrong: u64 = 0
+    for t in 0..m.triangles() {
+        let (a, b, c) = (m.vertices[m.indices[t * 3].to_u64()], m.vertices[m.indices[t * 3 + 1].to_u64()], m.vertices[m.indices[t * 3 + 2].to_u64()])
+        let face = b.position.sub(a.position).cross(c.position.sub(a.position))
+        if face.dot(a.normal.add(b.normal).add(c.normal)) < 0.0 { wrong += 1 }
+    }
+    wrong
+}
+
+test "rugs stay within their budget and their size" {
+    for design in [RugDesign.French, RugDesign.Persian] {
+        let near = woven_rug(design.size().x, design.size().y, design, 3, .Near)
+        let far = woven_rug(design.size().x, design.size().y, design, 3, .Far)
+        assert near.triangles() <= 25_000
+        assert far.triangles() * 8 <= near.triangles()
+        let (low, high) = bounds(near)
+        assert (high.x - low.x - design.size().x).abs() < 0.12
+        let fringe: f32 = if design == .Persian { 0.08 } else { 0.001 }
+        assert high.z - low.z <= design.size().y + fringe * 2.0
+    }
+}
+
+test "nothing goes through the floor, and only a corner leaves it" {
+    for m in all_rugs() {
+        let (low, high) = bounds(m)
+        assert low.y >= -0.0001
+        assert high.y < 0.040
+    }
+}
+
+test "cloth faces outwards" {
+    for m in all_rugs() { assert turned_away(m) == 0 }
+    assert turned_away(laid_runner(0.7, 3.0, RUNNER_PLAIN, 1, .Near)) == 0
+}
+
+test "a rug never reads past the edge of its picture" {
+    for m in all_rugs() { for v in m.vertices { assert v.uv.x > 0.0 && v.uv.x < 1.0 && v.uv.y > 0.0 && v.uv.y < 1.0 } }
+}
+
+test "a runner comes back to the same place after one repeat" {
+    let (a, b) = (runner_uv(0.3, 0.2), runner_uv(0.3, 0.2 + RUNNER_REPEAT))
+    assert a.x == b.x && (b.y - a.y - 1.0).abs() < 0.0001
+}
+
+test "a doormat lies flat and stays light" {
+    let m = coir_doormat(1.3, 0.85, 1, .Near)
+    let (low, high) = bounds(m)
+    assert low.y >= 0.0 && high.y < 0.03 && m.triangles() < 8_000
+}

@@ -1,0 +1,228 @@
+namespace building
+
+// A cheap room for windows whose flat is not modelled: a box with a floor, a cornice, a door and the outlines of
+// furniture against the back wall. Daylight dies away towards the back; at night one lamp lights it.
+
+@derive(Copy, Eq)
+pub enum WindowRoomKind { Library, Salon, Bedroom, Dining, Empty, Shop }
+
+@derive(Copy)
+pub struct WindowRoom {
+    pub width: f32 = 2.7
+    pub depth: f32 = 3.4
+    pub height: f32 = 2.8
+    /// Bottom of the opening above the floor.
+    pub sill: f32 = 0.35
+    /// The box starts behind the wall.
+    pub wall: f32 = STREET_WALL
+    pub kind: WindowRoomKind = .Salon
+    pub seed: u32 = 1
+}
+
+/// The room behind a window of a storey.
+pub fn room_for(s: Storey, seed: u32) -> WindowRoom {
+    let kinds: [WindowRoomKind; 8] = [.Library, .Salon, .Bedroom, .Dining, .Salon, .Library, .Bedroom, .Empty]
+    WindowRoom { height: s.clear(), sill: s.sill, kind: if s.level == .Ground { .Shop } else { kinds[(window_chance(seed, 50) * 8.0).to_u64() % 8] }, seed }
+}
+
+/// Walls of one flat are alike; the next flat has another paper.
+fn wall_colour(seed: u32) -> stage.Color {
+    match (window_chance(seed, 51) * 6.0).to_u64() {
+        0 => stage.Color { r: 0.80, g: 0.74, b: 0.60 }
+        1 => stage.Color { r: 0.42, g: 0.50, b: 0.42 }
+        2 => stage.Color { r: 0.62, g: 0.30, b: 0.22 }
+        3 => stage.Color { r: 0.46, g: 0.52, b: 0.62 }
+        4 => stage.Color { r: 0.82, g: 0.80, b: 0.76 }
+        _ => stage.Color { r: 0.72, g: 0.56, b: 0.34 }
+    }
+}
+
+/// How much daylight reaches a point, from its distance to the window wall.
+fn day_reach(back: f32) -> f32 { std.f32.clamp(0.34 * std.f32.exp(-back / 1.3), 0.03, 0.34) }
+
+/// The room as fixed pieces on the frame of the opening.
+pub fn window_room(r: WindowRoom, detail: Detail) -> Joinery {
+    let shell = Maker.new(PLASTER)
+    let white = Maker.new(PLASTER)
+    let floor = Maker.new(OAK)
+    let things = Maker.new(WALNUT)
+    let cloth = Maker.new(CLOTH)
+    let gold = Maker.new(GILDING)
+    let shine = Maker.new(GLOW)
+    let (x0, x1) = (-r.width * 0.5, r.width * 0.5)
+    let (y0, y1) = (-r.sill, r.height - r.sill)
+    let (z0, z1) = (-r.wall, -r.wall - r.depth)
+    // Cut in strips, so that the light can fall off along them.
+    let strips: u64 = if detail == .Near { 4 } else { 2 }
+    for i in 0..strips {
+        let a = std.f32.lerp(z0, z1, i.to_f32() / strips.to_f32())
+        let b = std.f32.lerp(z0, z1, (i + 1).to_f32() / strips.to_f32())
+        shell.quad(v3(x0, y0, a), v3(x0, y0, b), v3(x0, y1, b), v3(x0, y1, a))
+        shell.quad(v3(x1, y0, b), v3(x1, y0, a), v3(x1, y1, a), v3(x1, y1, b))
+        white.quad(v3(x0, y1, b), v3(x1, y1, b), v3(x1, y1, a), v3(x0, y1, a))
+        floor.quad(v3(x0, y0, a), v3(x1, y0, a), v3(x1, y0, b), v3(x0, y0, b))
+    }
+    shell.facing(v2(x0, y0), v2(x1, y1), z1)
+    if detail == .Near {
+        for (h, t, low) in [(0.13f32, 0.02f32, y0), (0.16, 0.09, y1 - 0.16)] {
+            white.block(v3(x0, low, z1), v3(x1, low + h, z1 + t), 0.01)
+            white.block(v3(x0, low, z1), v3(x0 + t, low + h, z0), 0.01)
+            white.block(v3(x1 - t, low, z1), v3(x1, low + h, z0), 0.01)
+        }
+    }
+    // Everything else stands against the back wall, with x growing to the right as seen from the window.
+    let at = v3(0.0, y0, z1)
+    let books = Maker.new(PAINT)
+    let books_red = Maker.new(PAINT)
+    let flip: f32 = if window_chance(r.seed, 52) < 0.5 { -1.0 } else { 1.0 }
+    let near = detail == .Near
+    match r.kind {
+        .Library => {
+            things.bookcase(mut books, mut books_red, at.add(v3(-r.width * 0.5 + 0.1, 0.0, 0.0)), r.width - 0.2, std.f32.min(r.height - 0.35, 2.5), r.seed, near)
+            cloth.armchair(at.add(v3(flip * 0.6, 0.0, 1.5)))
+            shine.lamp_shade(mut gold, at.add(v3(-flip * 0.75, 1.35, 1.3)), 1.35)
+        }
+        .Salon => {
+            // A chimney piece with a mirror, and pictures beside it.
+            white.block(at.add(v3(-0.65, 0.0, 0.0)), at.add(v3(0.65, 1.02, 0.22)), 0.01)
+            things.block(at.add(v3(-0.42, 0.0, 0.18)), at.add(v3(0.42, 0.75, 0.225)), 0.0)
+            white.block(at.add(v3(-0.72, 1.02, 0.0)), at.add(v3(0.72, 1.07, 0.27)), 0.005)
+            gold.picture(mut things, at.add(v3(0.0, 1.10, 0.0)), 1.05, std.f32.min(1.35, r.height - 1.35))
+            for s in [-1.0f32, 1.0] { gold.picture(mut things, at.add(v3(s * 1.02, 1.45, 0.0)), 0.36, 0.48) }
+            cloth.armchair(at.add(v3(flip * 0.75, 0.0, 1.2)))
+            shine.lamp_shade(mut gold, at.add(v3(-flip * 0.55, 1.50, 0.13)), 0.42)
+        }
+        .Bedroom => {
+            things.block(at.add(v3(flip * 0.72 - 0.6, 0.0, 0.0)), at.add(v3(flip * 0.72 + 0.6, 2.1, 0.55)), 0.01)
+            things.block(at.add(v3(flip * 0.72 - 0.66, 2.1, 0.0)), at.add(v3(flip * 0.72 + 0.66, 2.2, 0.61)), 0.01)
+            white.room_door(at.add(v3(-flip * 0.75, 0.0, 0.0)))
+            cloth.block(at.add(v3(-0.9, 0.0, 1.5)), at.add(v3(0.5, 0.58, 2.6)), 0.035)
+            shine.lamp_shade(mut gold, at.add(v3(-flip * 0.2, 1.1, 1.2)), 0.45)
+        }
+        .Dining => {
+            things.block(at.add(v3(-0.85, 0.0, 0.0)), at.add(v3(0.85, 0.95, 0.5)), 0.01)
+            things.block(at.add(v3(-0.75, 1.35, 0.0)), at.add(v3(0.75, 2.05, 0.32)), 0.01)
+            things.block(at.add(v3(-0.7, 0.70, 1.2)), at.add(v3(0.7, 0.745, 2.2)), 0.004)
+            for s in [-1.0f32, 1.0] { things.chair(at.add(v3(s * 0.36, 0.0, 2.35))) }
+            shine.lamp_shade(mut gold, v3(0.0, y1 - 1.05, z1 + 1.7), 0.0)
+            gold.tube([v3(0.0, y1 - 0.82, z1 + 1.7), v3(0.0, y1, z1 + 1.7)], 0.006, 4, math.Vec3.Z)
+        }
+        .Empty => {
+            white.room_door(at.add(v3(flip * 0.6, 0.0, 0.0)))
+            gold.picture(mut things, at.add(v3(-flip * 0.65, 1.35, 0.0)), 0.7, 0.55)
+        }
+        .Shop => {
+            things.bookcase(mut books, mut books_red, at.add(v3(-r.width * 0.5 + 0.06, 0.0, 0.0)), r.width - 0.12, 2.6, r.seed, near)
+            things.block(at.add(v3(-r.width * 0.32, 0.0, 1.1)), at.add(v3(r.width * 0.32, 0.98, 1.65)), 0.01)
+            shine.lamp_shade(mut gold, v3(0.0, y1 - 0.9, z1 + 1.9), 0.0)
+            gold.tube([v3(0.0, y1 - 0.68, z1 + 1.9), v3(0.0, y1, z1 + 1.9)], 0.006, 4, math.Vec3.Z)
+        }
+    }
+    let out: Vec<WindowPiece> = [
+        piece_of(move shell, .Solid, .Own(wall_colour(r.seed))),
+        piece_of(move white, .Solid, .Own(stage.Color { r: 0.86, g: 0.84, b: 0.78 })),
+        piece_of(move floor, .Solid, .Own(NO_TINT)),
+        piece_of(move things, .Solid, .Own(NO_TINT)),
+        piece_of(move cloth, .Solid, .Own(heavy_colour(r.seed + 3))),
+        piece_of(move books, .Solid, .Own(stage.Color { r: 0.42, g: 0.30, b: 0.16 })),
+        piece_of(move books_red, .Solid, .Own(stage.Color { r: 0.22, g: 0.05, b: 0.04 })),
+    ]
+    if detail == .Near { out.push(piece_of(move gold, .Solid, .Own(NO_TINT))) }
+    for p in mut out {
+        for i in 0..p.mesh.vertices.len() { p.mesh.vertices[i].open = day_reach(z0 - p.mesh.vertices[i].position.z) }
+    }
+    Joinery { fixed: out, leaves: [WindowLeaf { pieces: [piece_of(move shine, .Solid, .Painted)], hinge: Frame {}, turn: 0.0 }] }
+}
+
+/// Colour for the lamp shade of a room: pass it as the paint of its copies.
+pub fn shade_colour(burning: bool) -> stage.Color {
+    if burning { stage.Color { r: 1.00, g: 1.00, b: 1.00 } } else { stage.Color { r: 0.060, g: 0.045, b: 0.0 } }
+}
+
+/// The light of a room's lamp. Without shadows it also reaches the reveal, as light from a window does.
+pub fn WindowRoom.lamp(r: WindowRoom, at: Frame, strength: f32) -> stage.Lamp {
+    let warm = window_chance(r.seed, 55)
+    let y = r.height - r.sill - 0.95
+    let bright = strength * (0.45 + window_chance(r.seed, 56) * 1.1)
+    stage.Lamp {
+        position: at.point(v3(window_shift(r.seed, 57, 0.4), std.f32.min(y, 1.75), -r.wall - r.depth * 0.52)),
+        reach: r.depth * 0.5 + 1.1,
+        color: stage.Color { r: bright, g: bright * (0.62 + warm * 0.18), b: bright * (0.24 + warm * 0.32) },
+        size: 0.14,
+    }
+}
+
+/// Shelves with uprights; the backs of the books differ in height, width and colour.
+fn Maker.bookcase(mut m: Maker, mut books: Maker, mut red: Maker, at: math.Vec3, width: f32, height: f32, seed: u32, near: bool) {
+    let deep: f32 = 0.30
+    let shelves = (height / 0.36).to_u64()
+    let step = (height - 0.10) / shelves.to_f32()
+    let bays = std.f32.max(1.0, std.f32.round(width / 0.85)).to_u64()
+    m.quad(at.add(v3(0.0, 0.0, 0.01)), at.add(v3(width, 0.0, 0.01)), at.add(v3(width, height, 0.01)), at.add(v3(0.0, height, 0.01)))
+    for i in 0..=shelves {
+        let y = 0.08 + step * i.to_f32()
+        m.block(at.add(v3(0.0, y - 0.022, 0.0)), at.add(v3(width, y, deep)), 0.0)
+    }
+    for i in 0..=bays {
+        let x = (width - 0.03) * i.to_f32() / bays.to_f32()
+        m.block(at.add(v3(x, 0.0, 0.0)), at.add(v3(x + 0.03, height, deep + 0.01)), 0.0)
+    }
+    if !near { return }
+    let k: u32 = 0
+    for i in 0..shelves {
+        let y = 0.08 + step * i.to_f32()
+        let x: f32 = 0.05
+        while x < width - 0.10 {
+            k += 1
+            let luck = window_chance(seed, 1000 + k)
+            // Some gaps, and runs of alike volumes.
+            if luck < 0.05 { x += 0.12 }
+            let count: f32 = 1.0 + std.f32.floor(window_chance(seed, 3000 + k) * 3.0)
+            let w = (0.030 + luck * 0.035) * count
+            if x + w > width - 0.04 { break }
+            let h = step * (0.55 + window_chance(seed, 2000 + k) * 0.32)
+            let z = deep - 0.03 - window_chance(seed, 4000 + k) * 0.05
+            let (a, b) = (at.add(v3(x, y, z)), at.add(v3(x + w - 0.003, y + h, z)))
+            if luck > 0.72 {
+                red.next_piece()
+                red.facing(v2(a.x, a.y), v2(b.x, b.y), a.z)
+            } else {
+                books.next_piece()
+                books.facing(v2(a.x, a.y), v2(b.x, b.y), a.z)
+            }
+            x += w
+        }
+    }
+}
+
+fn Maker.armchair(mut m: Maker, at: math.Vec3) {
+    m.block(at.add(v3(-0.34, 0.12, -0.30)), at.add(v3(0.34, 0.44, 0.34)), 0.05)
+    m.block(at.add(v3(-0.36, 0.12, 0.22)), at.add(v3(0.36, 0.98, 0.40)), 0.06)
+    for s in [-1.0f32, 1.0] { m.block(at.add(v3(s * 0.36 - 0.07, 0.12, -0.30)), at.add(v3(s * 0.36 + 0.07, 0.62, 0.34)), 0.05) }
+}
+
+fn Maker.chair(mut m: Maker, at: math.Vec3) {
+    m.block(at.add(v3(-0.21, 0.43, -0.21)), at.add(v3(0.21, 0.47, 0.21)), 0.005)
+    for x in [-0.20f32, 0.17] { for z in [-0.20f32, 0.17] { m.block(at.add(v3(x, 0.0, z)), at.add(v3(x + 0.03, if z > 0.0 { 0.95 } else { 0.43 }, z + 0.03)), 0.0) } }
+    m.block(at.add(v3(-0.2, 0.72, 0.17)), at.add(v3(0.2, 0.95, 0.195)), 0.004)
+}
+
+/// A gilt frame with something dark in it. Origin at the middle of its foot.
+fn Maker.picture(mut m: Maker, mut dark: Maker, at: math.Vec3, w: f32, h: f32) {
+    m.framed([v2(0.0, 0.0), v2(0.05, 0.012), v2(0.035, 0.035), v2(0.0, 0.03)], true, v2(at.x - w * 0.5, at.y), v2(at.x + w * 0.5, at.y + h), at.z + 0.002)
+    dark.next_piece()
+    dark.facing(v2(at.x - w * 0.5 + 0.03, at.y + 0.03), v2(at.x + w * 0.5 - 0.03, at.y + h - 0.03), at.z + 0.012)
+}
+
+fn Maker.room_door(mut m: Maker, at: math.Vec3) {
+    m.block(at.add(v3(-0.42, 0.0, 0.0)), at.add(v3(0.42, 2.12, 0.03)), 0.0)
+    m.framed([v2(-0.09, 0.0), v2(0.0, 0.0), v2(0.0, 0.045), v2(-0.09, 0.055)], true, v2(at.x - 0.42, at.y - 0.05), v2(at.x + 0.42, at.y + 2.12), at.z)
+    for (a, b) in [(0.18f32, 0.80f32), (1.0, 1.95)] { m.framed([v2(0.0, 0.0), v2(0.03, 0.0), v2(0.02, 0.012), v2(0.0, 0.012)], true, v2(at.x - 0.30, at.y + a), v2(at.x + 0.30, at.y + b), at.z + 0.03) }
+}
+
+/// A cloth shade on a foot that reaches down by `foot`. Origin at the bottom of the shade.
+fn Maker.lamp_shade(mut m: Maker, mut metal: Maker, at: math.Vec3, foot: f32) {
+    m.lathe(Frame.at(at), [v2(0.19, 0.0), v2(0.11, 0.23)], 14)
+    m.lathe(Frame.at(at.add(v3(0.0, 0.0, 0.0))), [v2(0.0, 0.03), v2(0.18, 0.02)], 14)
+    if foot > 0.0 { metal.lathe(Frame.at(at.sub(v3(0.0, foot, 0.0))), [v2(0.10, 0.0), v2(0.10, 0.02), v2(0.02, 0.05), v2(0.015, foot)], 8) }
+}

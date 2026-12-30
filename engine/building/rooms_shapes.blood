@@ -1,0 +1,341 @@
+namespace building
+
+// Shapes that rooms need besides the kit: outlines from research notes, boards cut to any outline, carved plaster.
+
+/// Outline from a flat list of x, y in millimetres, turned counter-clockwise for a sweep.
+priv fn profile_mm(points: [f32]) -> Vec<math.Vec2> {
+    let out = line_mm(points)
+    if signed_area(out) < 0.0 { out.reverse() }
+    out
+}
+
+/// The same points in the order given.
+priv fn line_mm(points: [f32]) -> Vec<math.Vec2> { [v2(mm(points[i * 2]), mm(points[i * 2 + 1])) for i in 0..points.len() / 2] }
+
+priv fn skirting_low() -> Vec<math.Vec2> { profile_mm([0.0, 0.0, 15.0, 0.0, 15.0, 99.0, 14.2, 103.2, 11.8, 106.8, 8.2, 109.2, 4.0, 110.0, 0.0, 110.0]) }
+
+priv fn skirting_tall() -> Vec<math.Vec2> {
+    profile_mm([
+        0.0, 0.0, 22.0, 0.0, 22.0, 176.0, 18.0, 180.0, 18.0, 184.0, 17.4, 187.7, 15.8, 191.3, 13.5, 195.0, 11.2, 198.7, 9.6, 202.3,
+        9.0, 206.0, 9.0, 210.0, 6.0, 210.0, 6.0, 220.0, 0.0, 220.0,
+    ])
+}
+
+/// Dado rail, 70 high x 35 out.
+priv fn dado_rail() -> Vec<math.Vec2> {
+    profile_mm([
+        0.0, 0.0, 8.0, 0.0, 11.5, 1.5, 13.0, 5.0, 11.5, 8.5, 8.0, 10.0, 12.0, 10.0, 12.0, 28.0, 15.0, 34.0, 21.0, 39.0, 27.0, 41.0,
+        27.0, 44.0, 33.0, 44.0, 35.0, 46.0, 35.0, 55.0, 33.0, 57.0, 30.0, 57.0, 28.4, 61.5, 24.0, 64.8, 18.0, 66.0, 14.0, 66.0, 14.0, 70.0, 0.0, 70.0,
+    ])
+}
+
+/// Moulding nailed on a wall to make a panel: x from the outer edge inwards, y out of the wall.
+priv fn panel_mould() -> Vec<math.Vec2> {
+    profile_mm([
+        0.0, 0.0, 0.0, 9.0, 3.0, 9.0, 3.0, 12.0, 5.7, 14.5, 8.7, 15.9, 11.9, 15.7, 14.8, 14.1, 16.6, 11.4, 19.0, 9.0, 24.0, 6.0,
+        31.0, 4.5, 37.0, 5.0, 39.2, 8.2, 41.4, 8.4, 43.3, 7.1, 44.0, 5.0, 44.0, 3.0, 45.0, 3.0, 45.0, 0.0,
+    ])
+}
+
+/// Thin flat rod for a second frame inside the first.
+priv fn panel_rod() -> Vec<math.Vec2> { profile_mm([0.0, 0.0, 0.0, 4.0, 2.0, 7.0, 6.0, 8.5, 10.0, 7.0, 12.0, 4.0, 12.0, 0.0]) }
+
+/// Architrave: x from the outer edge towards the opening, y out of the wall.
+priv fn room_architrave() -> Vec<math.Vec2> {
+    profile_mm([
+        0.0, 0.0, 0.0, 32.0, 2.0, 34.0, 28.0, 34.0, 30.0, 32.0, 30.0, 29.0, 34.0, 29.0, 34.0, 22.0, 38.0, 19.0, 41.0, 22.0, 42.0, 28.0,
+        46.0, 32.0, 52.0, 33.0, 58.0, 31.0, 65.0, 25.0, 72.0, 18.0, 80.0, 13.0, 88.0, 12.0, 93.0, 13.0, 93.0, 16.0, 97.0, 16.0,
+        98.4, 13.9, 100.9, 15.6, 104.0, 15.9, 106.9, 14.6, 108.6, 12.1, 108.9, 9.0, 110.0, 8.0, 110.0, 0.0,
+    ])
+}
+
+/// Cap over a reception door: x out, y up.
+priv fn door_cap() -> Vec<math.Vec2> {
+    profile_mm([
+        0.0, 0.0, 14.0, 0.0, 14.0, 8.0, 20.0, 12.0, 24.0, 20.0, 24.0, 28.0, 36.0, 28.0, 36.0, 34.0, 44.0, 36.0, 54.0, 42.0, 60.0, 50.0,
+        62.0, 56.0, 70.0, 56.0, 70.0, 68.0, 74.0, 70.0, 80.0, 75.0, 84.0, 82.0, 85.0, 90.0, 0.0, 90.0,
+    ])
+}
+
+/// Line of a moulding round a door panel, from the panel to the edge of the stile. It stands proud of the frame.
+priv fn door_mould_proud() -> Vec<math.Vec2> {
+    line_mm([
+        84.0, -7.0, 66.0, -12.0, 47.0, -12.0, 47.0, -8.0, 45.0, -6.0, 42.0, -6.0, 40.0, -8.0, 36.0, -8.0, 31.0, -6.0, 26.0, -2.0, 22.0, 3.0,
+        18.0, 7.0, 14.0, 9.5, 9.0, 10.0, 5.0, 8.5, 3.0, 5.0, 0.0, 5.0, 0.0, 0.0,
+    ])
+}
+
+/// The same for plainer doors, cut into the frame.
+priv fn door_mould_sunk() -> Vec<math.Vec2> {
+    line_mm([
+        49.0, -8.0, 46.0, -8.0, 46.0, -11.0, 22.0, -14.0, 22.0, -11.5, 20.0, -11.5, 17.0, -10.0, 14.0, -7.0, 10.0, -4.0, 6.0, -3.0, 2.0, -4.0,
+        2.0, -2.0, 0.0, 0.0,
+    ])
+}
+
+// Cornices: x out of the wall, y down from the ceiling. `cornice_section` turns them over.
+
+/// Noble storey, 270 down and 330 out: a carved round, a deep cove, a carved wave, a flat band.
+priv fn cornice_noble() -> [f32; 80] {
+    [
+        0.0, 0.0, 0.0, 270.0, 12.0, 270.0, 12.0, 263.0, 24.0, 263.0, 24.0, 246.0, 18.0, 246.0, 18.0, 240.0, 34.0, 236.0, 44.0, 228.0,
+        48.0, 216.0, 50.0, 216.0, 50.0, 210.0, 60.0, 207.0, 69.0, 200.0, 75.0, 190.0, 78.0, 178.0, 78.0, 170.0, 70.0, 170.0, 70.0, 162.0,
+        72.0, 146.0, 79.0, 122.0, 94.0, 96.0, 118.0, 73.0, 148.0, 57.0, 180.0, 49.0, 206.0, 46.0, 206.0, 38.0, 214.0, 38.0, 214.0, 33.0,
+        222.0, 33.0, 238.0, 31.0, 252.0, 25.0, 262.0, 16.0, 268.0, 8.0, 278.0, 8.0, 278.0, 12.0, 320.0, 12.0, 326.0, 8.0, 330.0, 0.0,
+    ]
+}
+
+/// Third and fourth storeys, 170 down and 200 out.
+priv fn cornice_upper() -> [f32; 60] {
+    [
+        0.0, 0.0, 0.0, 170.0, 8.0, 170.0, 8.0, 164.0, 18.0, 164.0, 18.0, 149.0, 12.0, 149.0, 12.0, 142.0, 24.0, 139.0, 32.0, 132.0,
+        34.0, 124.0, 42.0, 124.0, 44.0, 104.0, 52.0, 84.0, 66.0, 66.0, 86.0, 52.0, 108.0, 44.0, 118.0, 42.0, 118.0, 35.0, 124.0, 35.0,
+        124.0, 30.0, 138.0, 29.0, 150.0, 24.0, 160.0, 16.0, 166.0, 8.0, 172.0, 8.0, 172.0, 10.0, 192.0, 10.0, 198.0, 5.0, 200.0, 0.0,
+    ]
+}
+
+priv fn cornice_simple() -> [f32; 28] {
+    [
+        0.0, 0.0, 0.0, 80.0, 6.0, 80.0, 6.0, 74.0, 10.0, 74.0, 12.0, 58.0, 19.0, 42.0, 30.0, 29.0, 44.0, 19.0, 60.0, 13.0, 66.0, 12.0,
+        66.0, 7.0, 80.0, 7.0, 80.0, 0.0,
+    ]
+}
+
+priv fn cornice_section(points: [f32]) -> Vec<math.Vec2> {
+    let out = [v2(p.x, -p.y) for p in line_mm(points)]
+    if signed_area(out) < 0.0 { out.reverse() }
+    out
+}
+
+// Boards.
+
+/// Keeps the part of a convex outline where `p.dot(normal) <= limit`.
+priv fn cut(outline: [math.Vec2], normal: math.Vec2, limit: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let n = outline.len()
+    for i in 0..n {
+        let (a, b) = (outline[i], outline[(i + 1) % n])
+        let (da, db) = (a.dot(normal) - limit, b.dot(normal) - limit)
+        if da <= 0.0 { out.push(a) }
+        if da * db < 0.0 { out.push(a.lerp(b, da / (da - db))) }
+    }
+    tidy(out)
+}
+
+/// Drops corners closer than a third of a millimetre.
+priv fn tidy(outline: [math.Vec2]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..outline.len() {
+        if outline[i].distance(outline[(i + 1) % outline.len()]) > 0.0003 { out.push(outline[i]) }
+    }
+    out
+}
+
+/// An outline cut to a box.
+priv fn cut_box(outline: [math.Vec2], low: math.Vec2, high: math.Vec2) -> Vec<math.Vec2> {
+    let a = cut(outline, math.Vec2.X, high.x)
+    let b = cut(a, math.Vec2.X.neg(), -low.x)
+    let c = cut(b, math.Vec2.Y, high.y)
+    cut(c, math.Vec2.Y.neg(), -low.y)
+}
+
+/// A counter-clockwise convex outline made smaller by `by` on every edge.
+priv fn inset(outline: [math.Vec2], by: f32) -> Vec<math.Vec2> {
+    let n = outline.len()
+    let out: Vec<math.Vec2> = []
+    for i in 0..n {
+        let (a, b, c) = (outline[(i + n - 1) % n], outline[i], outline[(i + 1) % n])
+        let (na, nb) = (outward(a, b), outward(b, c))
+        let sum = na.add(nb)
+        let size = std.f32.max(sum.length_sq(), 0.12)
+        out.push(b.sub(sum.scale(2.0 * by / size)))
+    }
+    out
+}
+
+/// A flat board of any convex outline on the xy plane of a frame, top at z = 0. The grain runs along `grain`. The
+/// underside is open, because it lies on something.
+priv fn put_board(mut m: Maker, f: Frame, outline: [math.Vec2], grain: math.Vec2, bevel: f32, depth: f32) {
+    let n = outline.len()
+    if n < 3 || signed_area(outline) < 0.00004 { return }
+    let across = v2(-grain.y, grain.x)
+    let inner = inset(outline, bevel)
+    let normal = f.z
+    let first = m.mesh.vertices.len().to_u32()
+    for p in inner { let _ = m.vertex(f.point(v3(p.x, p.y, 0.0)), normal, v2(p.dot(grain), p.dot(across))) }
+    for i in 2..n.to_u32() { m.triangle(first, first + i - 1, first + i) }
+    let open = m.open
+    for i in 0..n {
+        let j = (i + 1) % n
+        let (p, q) = (outline[i], outline[j])
+        let side = outward(p, q)
+        let slope = f.direction(v3(side.x, side.y, 1.0)).normalize_or_zero()
+        let flat = f.direction(v3(side.x, side.y, 0.0))
+        strip(mut m, [f.point(v3(p.x, p.y, -bevel)), f.point(v3(q.x, q.y, -bevel)), f.point(v3(inner[j].x, inner[j].y, 0.0)), f.point(v3(inner[i].x, inner[i].y, 0.0))], slope)
+        // The joint between two boards is dark and full of old wax.
+        m.open = open * 0.3
+        strip(mut m, [f.point(v3(p.x, p.y, -depth)), f.point(v3(q.x, q.y, -depth)), f.point(v3(q.x, q.y, -bevel)), f.point(v3(p.x, p.y, -bevel))], flat)
+        m.open = open
+    }
+}
+
+/// Four corners with one normal. Texture runs from the first corner to the second.
+priv fn strip(mut m: Maker, c: [math.Vec3; 4], normal: math.Vec3) {
+    let u = c[1].sub(c[0]).normalize_or_zero()
+    let v = normal.cross(u)
+    let first = m.mesh.vertices.len().to_u32()
+    for p in c { let _ = m.vertex(p, normal, v2(p.sub(c[0]).dot(u), p.sub(c[0]).dot(v))) }
+    m.triangle(first, first + 1, first + 2)
+    m.triangle(first, first + 2, first + 3)
+}
+
+// Curved sheets: carved plaster, leaves, cloth.
+
+/// A grid of points as one smooth surface. `rows` rows of `columns` points; with columns going right and rows going up,
+/// it faces the viewer.
+/// `mirrored` cuts the squares along their other diagonal.
+priv fn put_sheet(mut m: Maker, points: [math.Vec3], columns: u64, rows: u64, mirrored: bool = false) {
+    let first = m.mesh.vertices.len().to_u32()
+    let u: f32 = 0.0
+    for r in 0..rows {
+        for c in 0..columns {
+            let i = r * columns + c
+            let left = points[if c > 0 { i - 1 } else { i }]
+            let right = points[if c + 1 < columns { i + 1 } else { i }]
+            let below = points[if r > 0 { i - columns } else { i }]
+            let above = points[if r + 1 < rows { i + columns } else { i }]
+            let normal = right.sub(left).cross(above.sub(below)).normalize_or_zero()
+            u = if c == 0 { 0.0 } else { u + points[i].distance(left) }
+            let _ = m.vertex(points[i], normal, v2(u, points[i].distance(points[c])))
+        }
+    }
+    let w = columns.to_u32()
+    for r in 0..rows.to_u32() - 1 {
+        for c in 0..w - 1 {
+            let a = first + r * w + c
+            if mirrored {
+                m.triangle(a, a + 1, a + w)
+                m.triangle(a + 1, a + w + 1, a + w)
+            } else {
+                m.triangle(a, a + 1, a + w + 1)
+                m.triangle(a, a + w + 1, a + w)
+            }
+        }
+    }
+}
+
+/// Carving that repeats along a moulding.
+@derive(Copy, Eq)
+priv enum Carving { Egg, Leaf, Bead }
+
+/// Height of the carving in metres at (`u`, `t`): `u` along one repeat, `t` from the lower to the upper edge.
+priv fn carved(c: Carving, u: f32, t: f32) -> f32 {
+    let edge = std.f32.min(u, 1.0 - u)
+    match c {
+        // An egg in its shell, with a dart between two shells.
+        .Egg => {
+            let (dx, dy) = ((u - 0.5) / 0.21, (t - 0.52) / 0.44)
+            let r = std.f32.sqrt(dx * dx + dy * dy)
+            let egg = std.f32.sqrt(std.f32.max(0.0, 1.0 - r * r)) * 0.013
+            // The shell is open at the top, where the egg meets the fillet.
+            let ring = (r - 1.55) / 0.22
+            let shell = std.f32.exp(-ring * ring) * 0.008
+            let dart = std.f32.max(0.0, 1.0 - edge / (0.02 + 0.06 * t)) * 0.007
+            std.f32.max(egg, std.f32.max(shell, dart))
+        }
+        // A pointed leaf with a rib, folded over at the tip, and a smaller one behind.
+        .Leaf => {
+            // Widest low down, with a notch between two lobes, then a tip.
+            let width = 0.45 * std.f32.sqrt(std.f32.max(0.0, 1.0 - std.f32.pow((t - 0.58).abs() / 0.6, 2.0))) * (1.0 - 0.22 * std.f32.exp(-std.f32.pow((t - 0.5) / 0.1, 2.0)))
+            let d = (u - 0.5).abs()
+            let body = if d < width { std.f32.sqrt(1.0 - d / width * (d / width)) * (0.010 - 0.003 * t) } else { 0.0 }
+            let rib = std.f32.max(0.0, 1.0 - d / 0.07) * 0.003
+            let groove = std.f32.exp(-std.f32.pow((d - 0.2) / 0.06, 2.0)) * 0.004
+            let behind = std.f32.max(0.0, 1.0 - edge / (0.03 + 0.12 * t)) * 0.004
+            std.f32.max(body + if d < width { rib - groove } else { 0.0 }, behind)
+        }
+        // A long bead and a pair of thin discs.
+        .Bead => {
+            let long = std.f32.sqrt(std.f32.max(0.0, 1.0 - std.f32.pow((u - 0.36) / 0.32, 2.0)))
+            let disc = std.f32.sqrt(std.f32.max(0.0, 1.0 - std.f32.pow((u - 0.84) / 0.12, 2.0)))
+            let round = std.f32.sin(t * std.f32.PI)
+            std.f32.max(long, disc) * round * 0.009
+        }
+    }
+}
+
+/// Where the points of a repeat stand, closest together where the carving turns.
+priv fn carving_steps(c: Carving) -> Vec<f32> {
+    match c {
+        .Egg => [0.0, 0.05, 0.10, 0.175, 0.25, 0.30, 0.36, 0.5, 0.64, 0.70, 0.75, 0.825, 0.90, 0.95, 1.0]
+        .Leaf => [0.0, 0.08, 0.17, 0.3, 0.42, 0.5, 0.58, 0.7, 0.83, 0.92, 1.0]
+        .Bead => [0.0, 0.04, 0.14, 0.36, 0.58, 0.68, 0.72, 0.84, 0.96, 1.0]
+    }
+}
+
+/// A line walked at even steps: points and outward directions, for a line that has its outside on the right.
+priv fn carving_walk(line: [math.Vec2], steps: u64) -> Vec<(math.Vec2, math.Vec2)> {
+    let total: f32 = 0.0
+    for i in 1..line.len() { total += line[i].distance(line[i - 1]) }
+    let out: Vec<(math.Vec2, math.Vec2)> = []
+    for s in 0..=steps {
+        let left = total * s.to_f32() / steps.to_f32()
+        let i: u64 = 1
+        while i + 1 < line.len() && left > line[i].distance(line[i - 1]) {
+            left -= line[i].distance(line[i - 1])
+            i += 1
+        }
+        let size = line[i].distance(line[i - 1])
+        out.push((line[i - 1].lerp(line[i], std.f32.min(left / size, 1.0)), outward(line[i - 1], line[i])))
+    }
+    out
+}
+
+/// One repeat of a carving on a moulding. `line` is the part of the section it covers, from its lower to its upper end;
+/// the repeat runs along x from 0 to `pitch`, y is up and z out of the wall.
+priv fn carved_repeat(c: Carving, line: [math.Vec2], pitch: f32, material: u32) -> stage.Mesh {
+    let rows: u64 = if c == .Bead { 3 } else { 6 }
+    let along = carving_steps(c)
+    let walk = carving_walk(line, rows)
+    let points: Vec<math.Vec3> = []
+    for r in 0..=rows {
+        let (p, n) = walk[r]
+        for u in along {
+            let h = 0.0008 + carved(c, u, r.to_f32() / rows.to_f32())
+            points.push(v3(u * pitch, p.y + n.y * h, p.x + n.x * h))
+        }
+    }
+    let m = Maker.new(material)
+    put_sheet(mut m, points, along.len(), rows + 1)
+    m.mesh
+}
+
+/// The leaf that hides where two carved rows meet in a corner. The corner stands on the y axis; the first wall comes
+/// along +x with its outside towards +z.
+priv fn corner_leaf(line: [math.Vec2], hollow: bool, half: f32, material: u32) -> stage.Mesh {
+    let rows: u64 = 7
+    let walk = carving_walk(line, rows)
+    let steps = [-1.0f32, -0.8, -0.55, -0.3, -0.12, 0.0, 0.12, 0.3, 0.55, 0.8, 1.0]
+    let points: Vec<math.Vec3> = []
+    let sign: f32 = if hollow { -1.0 } else { 1.0 }
+    for r in 0..=rows {
+        let (p, n) = walk[r]
+        let t = r.to_f32() / rows.to_f32()
+        for u in steps {
+            let width = std.f32.sqrt(std.f32.max(0.0, 1.0 - std.f32.pow((t - 0.45).abs() / 0.62, 2.0)))
+            let d = u.abs()
+            let lobes = 1.0 + 0.12 * std.f32.cos(t * 19.0)
+            let body = if d < width * lobes { std.f32.sqrt(1.0 - std.f32.pow(d / (width * lobes), 2.0)) * 0.010 } else { 0.0 }
+            let rib = std.f32.max(0.0, 1.0 - d / 0.15) * 0.004
+            let h = 0.001 + body + if body > 0.0 { rib } else { 0.0 }
+            // Off the corner by `away` along whichever wall this half lies on.
+            let (x, away) = (p.x + n.x * h, d * half)
+            let y = p.y + n.y * h
+            let q = if u <= 0.0 { v3(sign * x - away, y, x) } else if hollow { v3(-x, y, x + away) } else { v3(x, y, x - away) }
+            points.push(q)
+        }
+    }
+    let m = Maker.new(material)
+    put_sheet(mut m, points, steps.len(), rows + 1)
+    m.mesh
+}

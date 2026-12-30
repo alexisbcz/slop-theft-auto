@@ -1,0 +1,188 @@
+namespace hearth
+
+/// A salon 5.8 m wide and 5 m deep. The best fireplace is on the wall z = 0, one faces it, one is on the right, and two
+/// windows are on the left.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+    /// Every mirror with the wall it hangs on.
+    pub mirrors: Vec<Hung>
+    pub lamps: Vec<stage.Lamp>
+    pub lighting: stage.Lighting
+}
+
+pub const SUN: math.Vec3 = math.Vec3 { x: -0.8, y: 0.62, z: 0.25 }
+
+pub struct Hung {
+    pub mirror: building.Mirror
+    pub position: math.Vec3
+    pub rotation: math.Quat
+    /// The copy that shows its glass.
+    pub glass: stage.Placement
+}
+
+const WIDE: f32 = 5.8
+const DEEP: f32 = 5.0
+const HIGH: f32 = 3.3
+
+/// Where things on each wall stand: the middle of the wall at the floor, z into the room.
+pub fn north() -> (math.Vec3, math.Quat) { (v(0.0, 0.0, 0.0), math.Quat.IDENTITY) }
+pub fn south() -> (math.Vec3, math.Quat) { (v(0.0, 0.0, DEEP), math.Quat.from_rotation_y(std.f32.PI)) }
+pub fn east() -> (math.Vec3, math.Quat) { (v(WIDE * 0.5, 0.0, DEEP * 0.5), math.Quat.from_rotation_y(-std.f32.HALF_PI)) }
+pub fn west() -> (math.Vec3, math.Quat) { (v(-WIDE * 0.5, 0.0, DEEP * 0.5), math.Quat.from_rotation_y(std.f32.HALF_PI)) }
+
+priv fn Scene.put(mut s: Scene, mesh: stage.Mesh, layer: stage.Layer, wall: (math.Vec3, math.Quat), tint: stage.Color) {
+    let part = s.model.add(mesh, layer)
+    s.copies.push(stage.Placement { part, position: wall.0, rotation: wall.1, tint, seed: s.copies.len().to_u32() })
+}
+
+const PLAIN: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+pub fn Scene.new() -> Scene {
+    let s = Scene { model: stage.Model.new(), copies: [], mirrors: [], lamps: [], lighting: stage.Lighting.new() }
+    s.room()
+    s.hall()
+    let best = building.Fireplace {}
+    let curved = building.Fireplace { style: .Curved, curtain: 1.0 }
+    let small = building.Fireplace { style: .Bracket, marble: building.DARK_MARBLE, curtain: 0.7 }
+    s.put(building.fireplace(best), .Solid, north(), PLAIN)
+    s.put(building.hearth_slab(best), .Solid, north(), PLAIN)
+    s.put(building.fireplace(curved), .Solid, south(), PLAIN)
+    s.put(building.hearth_slab(curved), .Solid, south(), PLAIN)
+    s.put(building.fireplace(small), .Solid, east(), PLAIN)
+    s.put(building.hearth_slab(small), .Solid, east(), PLAIN)
+    s.hang(building.Mirror {}, north(), best.shelf().y)
+    s.hang(building.Mirror { style: .Rounded, width: 1.08, height: 1.6 }, south(), curved.shelf().y)
+    s.hang(building.Mirror { style: .Rounded, width: 1.0, height: 1.45 }, east(), small.shelf().y)
+    s.hang(building.Mirror { style: .Pier, width: 0.90, height: 2.45 }, west(), 0.35)
+    let centre = (v(0.0, HIGH, DEEP * 0.5), math.Quat.IDENTITY)
+    s.light(building.chandelier(building.Chandelier {}), centre)
+    for x in [-0.86f32, 0.86f32] {
+        s.light(building.wall_light(building.WallLight {}), (v(x, 1.82, 0.0), math.Quat.IDENTITY))
+        s.light(building.candlestick(building.Candlestick {}), (v(x * 0.60, best.shelf().y, 0.20), math.Quat.IDENTITY))
+    }
+    s.put(building.mantel_clock(10.2, .Near), .Solid, (v(0.0, best.shelf().y, 0.20), math.Quat.IDENTITY), PLAIN)
+    s.light_up()
+    s
+}
+
+/// What the light tool needs: both rooms, the sun, and the lamps of each room as one group.
+priv fn Scene.light_up(mut s: Scene) {
+    for c in s.copies { s.lighting.copies.push(c) }
+    for m in s.mirrors { s.lighting.copies.push(m.glass) }
+    s.lighting.suns.push(SUN)
+    s.lighting.skyline = 0.3
+    for l in s.lamps { s.lighting.lamps.push(stage.Lamp { group: if l.position.x > 7.0 { 1 } else { 0 }, ..l }) }
+    let rooms = [
+        stage.Room { low: v(-WIDE * 0.5, 0.0, 0.0), high: v(WIDE * 0.5, HIGH, DEEP) },
+        stage.Room { low: HALL.add(v(-2.6, 0.0, -1.6)), high: HALL.add(v(2.6, HIGH, 3.0)) },
+    ]
+    for r in rooms {
+        let margin = v(0.12, 0.12, 0.12)
+        s.lighting.probes.push(stage.ProbeBox { low: r.low.add(margin), high: r.high.sub(margin), step: v(0.38, 0.38, 0.38) })
+        s.lighting.rooms.push(r)
+    }
+}
+
+/// A fitting, its crystal and its lamps.
+priv fn Scene.light(mut s: Scene, fitting: building.Fitting, at: (math.Vec3, math.Quat)) {
+    s.put(fitting.mesh, .Solid, at, PLAIN)
+    if fitting.crystal.triangles() > 0 { s.put(fitting.crystal, .Glass, at, PLAIN) }
+    for l in fitting.lamps_at(at.0, at.1) { s.lamps.push(l) }
+}
+
+priv fn Scene.hang(mut s: Scene, mirror: building.Mirror, wall: (math.Vec3, math.Quat), height: f32) {
+    let at = (wall.0.add(v(0.0, height, 0.0)), wall.1)
+    s.put(building.mirror_frame(mirror), .Solid, at, PLAIN)
+    let glass = stage.Placement { part: s.model.add(building.mirror_glass(mirror), .Mirror), position: at.0, rotation: at.1 }
+    s.mirrors.push(Hung { mirror, position: at.0, rotation: at.1, glass })
+}
+
+/// Middle of the hall, a second small room for the other lamps.
+pub const HALL: math.Vec3 = math.Vec3 { x: 14.0, y: 0.0, z: 1.6 }
+
+/// Two walls, a floor and a ceiling, with a console for the table lamp.
+priv fn Scene.hall(mut s: Scene) {
+    let walls = building.Maker.new(building.PAINT)
+    walls.quad(v(-2.6, 0.0, -1.6), v(2.6, 0.0, -1.6), v(2.6, HIGH, -1.6), v(-2.6, HIGH, -1.6))
+    walls.quad(v(-2.6, 0.0, 3.0), v(-2.6, 0.0, -1.6), v(-2.6, HIGH, -1.6), v(-2.6, HIGH, 3.0))
+    walls.quad(v(2.6, 0.0, -1.6), v(2.6, 0.0, 3.0), v(2.6, HIGH, 3.0), v(2.6, HIGH, -1.6))
+    walls.quad(v(2.6, 0.0, 3.0), v(-2.6, 0.0, 3.0), v(-2.6, HIGH, 3.0), v(2.6, HIGH, 3.0))
+    walls.quad(v(-2.6, HIGH, -1.6), v(2.6, HIGH, -1.6), v(2.6, HIGH, 3.0), v(-2.6, HIGH, 3.0))
+    // Thickness for the walls and the ceiling, or the sun leaks in along the corners.
+    walls.block(v(-2.9, HIGH + 0.01, -1.9), v(2.9, HIGH + 0.3, 3.3), 0.0)
+    walls.block(v(-2.9, -0.1, -1.9), v(2.9, HIGH + 0.1, -1.61), 0.0)
+    walls.block(v(-2.9, -0.1, 3.01), v(2.9, HIGH + 0.1, 3.3), 0.0)
+    walls.block(v(-2.9, -0.1, -1.9), v(-2.61, HIGH + 0.1, 3.3), 0.0)
+    walls.block(v(2.61, -0.1, -1.9), v(2.9, HIGH + 0.1, 3.3), 0.0)
+    let at = (HALL, math.Quat.IDENTITY)
+    s.put(walls.mesh, .Solid, at, stage.Color { r: 0.62, g: 0.60, b: 0.54 })
+    let floor = building.Maker.new(building.FLOOR_STONE)
+    floor.block(v(-2.6, -0.1, -1.6), v(2.6, 0.0, 3.0), 0.0)
+    floor.block(v(-0.55, 0.86, -1.6), v(0.55, 0.89, -1.2), 0.004)
+    s.put(floor.mesh, .Solid, at, PLAIN)
+    let up = v(0.0, HIGH, 0.0)
+    s.light(building.chandelier(building.Chandelier { style: .Crystal, across: 0.80, drop: 1.15 }), (HALL.add(up).add(v(-0.9, 0.0, 0.0)), math.Quat.IDENTITY))
+    s.light(building.lantern(building.Lantern {}), (HALL.add(up).add(v(1.2, 0.0, 0.0)), math.Quat.IDENTITY))
+    s.light(building.table_lamp(building.TableLamp {}), (HALL.add(v(0.25, 0.89, -1.4)), math.Quat.IDENTITY))
+    s.light(building.candlestick(building.Candlestick { lit: true }), (HALL.add(v(-0.25, 0.89, -1.4)), math.Quat.IDENTITY))
+    s.light(building.wall_light(building.WallLight { arms: 3 }), (HALL.add(v(-1.3, 1.8, -1.6)), math.Quat.IDENTITY))
+}
+
+/// Walls, floor and ceiling, simple but closed, so that only the windows let the sun in.
+priv fn Scene.room(mut s: Scene) {
+    let floor = building.Maker.new(building.OAK)
+    for i in 0..60u64 {
+        for j in 0..6u64 {
+            let x = i.to_f32() * 0.1 - 3.0
+            let z = j.to_f32() * 1.2 - 0.4 + if i % 2 == 0 { 0.0 } else { -0.6 }
+            // Grain follows u, so each board is drawn lying along x and then turned.
+            floor.block_on(building.Frame { origin: v(x, 0.0, z), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }, v(0.0005, -0.02, -0.0995), v(1.1995, 0.0, -0.0005), 0.0008)
+            floor.next_piece()
+        }
+    }
+    s.put(floor.mesh, .Solid, north(), PLAIN)
+    let ceiling = building.Maker.new(building.PLASTER)
+    let (w, d) = (WIDE * 0.5, DEEP)
+    ceiling.quad(v(-w, HIGH, 0.0), v(w, HIGH, 0.0), v(w, HIGH, d), v(-w, HIGH, d))
+    ceiling.block(v(-w - 0.4, HIGH + 0.01, -0.4), v(w + 0.4, HIGH + 0.4, d + 0.4), 0.0)
+    s.put(ceiling.mesh, .Solid, north(), PLAIN)
+    let cornice = building.Maker.new(building.PLASTER)
+    let drawn = [building.v2(0.0, -270.0), building.v2(12.0, -270.0), building.v2(12.0, -262.0), building.v2(18.0, -260.0), building.v2(22.0, -254.0), building.v2(18.0, -248.0), building.v2(18.0, -240.0), building.v2(34.0, -236.0), building.v2(44.0, -228.0), building.v2(48.0, -216.0), building.v2(48.0, -206.0), building.v2(62.0, -206.0), building.v2(62.0, -176.0), building.v2(66.0, -176.0), building.v2(68.0, -150.0), building.v2(76.0, -122.0), building.v2(92.0, -96.0), building.v2(116.0, -74.0), building.v2(146.0, -58.0), building.v2(178.0, -49.0), building.v2(206.0, -46.0), building.v2(206.0, -38.0), building.v2(214.0, -38.0), building.v2(214.0, -28.0), building.v2(238.0, -27.0), building.v2(252.0, -22.0), building.v2(260.0, -14.0), building.v2(262.0, -8.0), building.v2(318.0, -8.0), building.v2(330.0, 0.0)]
+    cornice.sweep(building.Sweep { section: [p.scale(0.001) for p in drawn], section_closed: false, path: [v(-w, HIGH, 0.0), v(w, HIGH, 0.0), v(w, HIGH, d), v(-w, HIGH, d)], path_closed: true })
+    s.put(cornice.mesh, .Solid, north(), PLAIN)
+    let hole = building.Fireplace {}.recess()
+    for (wall, long, fire) in [(north(), WIDE, true), (south(), WIDE, true), (east(), DEEP, true), (west(), DEEP, false)] {
+        let m = building.Maker.new(building.PAINT)
+        let half = long * 0.5
+        // A little past the corners, so that no light comes through where two walls meet.
+        let outline = building.rectangle(building.v2(-half - 0.02, -0.02), building.v2(half + 0.02, HIGH + 0.02))
+        let holes: Vec<Vec<math.Vec2>> = []
+        if fire {
+            holes.push(building.rectangle(building.v2(-hole.x * 0.5, 0.01), building.v2(hole.x * 0.5, hole.y)))
+        } else {
+            holes.push(building.rectangle(building.v2(-2.0, 0.02), building.v2(-0.75, 2.8)))
+            holes.push(building.rectangle(building.v2(0.75, 0.02), building.v2(2.0, 2.8)))
+        }
+        m.polygon_with_holes(outline, holes, building.Frame {}, true)
+        // The outside of the wall. Without its thickness the sun would leak in along the corners.
+        let far = building.rectangle(building.v2(-half - 0.4, -0.02), building.v2(half + 0.4, HIGH + 0.4))
+        if !fire { m.polygon_with_holes(far, holes, building.Frame { origin: v(0.0, 0.0, -0.4), ..building.Frame {} }, false) }
+        s.put(m.mesh, .Solid, wall, stage.Color { r: 0.80, g: 0.80, b: 0.76 })
+        // Skirting and dado rail, stopped at the mantel or the windows.
+        let trim = building.Maker.new(building.PAINT)
+        let stops: Vec<(f32, f32)> = if fire { [(-half, -0.60), (0.60, half)] } else { [(-half, -2.1), (2.1, half)] }
+        for (a, b) in stops {
+            trim.block(v(a, 0.0, 0.0), v(b, 0.2, 0.022), 0.004)
+            trim.block(v(a, 0.93, 0.0), v(b, 1.0, 0.03), 0.006)
+        }
+        if !fire {
+            for x in [-1.375f32, 1.375f32] {
+                trim.sweep(building.Sweep { section: building.rectangle(building.v2(-0.11, -0.2), building.v2(0.0, 0.03)), path: [v(x - 0.625, 0.0, 0.0), v(x - 0.625, 2.8, 0.0), v(x + 0.625, 2.8, 0.0), v(x + 0.625, 0.0, 0.0)], up: math.Vec3.Z })
+                trim.block(v(x - 0.03, 0.0, -0.2), v(x + 0.03, 2.8, -0.15), 0.004)
+                for y in [0.02f32, 0.6f32, 1.3f32, 2.0f32, 2.75f32] { trim.block(v(x - 0.625, y, -0.19), v(x + 0.625, y + 0.05, -0.15), 0.004) }
+            }
+        }
+        s.put(trim.mesh, .Solid, wall, PLAIN)
+    }
+}

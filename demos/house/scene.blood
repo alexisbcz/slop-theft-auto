@@ -1,0 +1,191 @@
+namespace house
+
+/// The storey that is made in full detail: the flat behind the long balcony.
+pub const FLAT: u64 = 2
+
+/// The building, the street around it and the light in it, made once.
+pub struct Scene {
+    pub house: building.House
+    pub work: building.HouseWork
+    pub around: building.HouseAround
+    pub model: stage.Model
+    pub lighting: stage.Lighting
+}
+
+/// Late morning, from the right of the street.
+pub const SUN: math.Vec3 = math.Vec3 { x: 0.55, y: 0.68, z: 0.62 }
+
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { building.v3(x, y, z) }
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let plan = building.carriage_house(5)
+    let work = building.build_house(mut model, plan, FLAT)
+    let around = building.house_around(mut model, plan)
+    let s = Scene { house: move plan, work: move work, around: move around, model: move model, lighting: stage.Lighting.new() }
+    s.light_up()
+    s
+}
+
+/// Lamp groups: the flat, other flats, then passage, stair and galleries, where lamps burn all day. The fourth is daylight in the stair windows.
+fn group_of(l: building.HouseLamp, stair: bool) -> u32 { if stair { 2 } else if l.storey == FLAT { 0 } else { 1 } }
+
+fn Scene.light_up(mut s: Scene) {
+    let l = stage.Lighting.new()
+    l.skyline = 0.1
+    l.suns.push(SUN)
+    for c in s.work.front_far { l.copies.push(c) }
+    for c in s.work.iron.seen(v(0.0, 10.0, 60.0)) { l.copies.push(c) }
+    for c in s.work.yard { l.copies.push(c) }
+    for c in s.work.core { l.copies.push(c) }
+    for c in s.around.copies { l.copies.push(c) }
+    for c in s.around.day { l.copies.push(c) }
+    for f in s.work.flights { for c in f { l.copies.push(c) } }
+    for t in s.work.storeys {
+        for r in t.rooms { for c in r { l.copies.push(c) } }
+        for r in t.cases { for c in r { l.copies.push(c) } }
+    }
+    // A real bulb is a thousandth of what the fittings ask for by daylight.
+    let k: f32 = 0.0035
+    for a in s.work.lamps {
+        let plan = s.house.flats[a.storey].clone()
+        let name = plan.rooms[a.room].name.clone()
+        let open = name == "main_stair" || name == "gallery" || name == "hall" || name == "passage"
+        let c = a.lamp.color
+        // The lantern of a gallery only has to show the way.
+        let dim: f32 = if name == "gallery" { 0.45 } else { 1.0 }
+        l.lamps.push(stage.Lamp { color: stage.Color { r: c.r * k * dim * 1.9, g: c.g * k * dim * 1.2, b: c.b * k * dim * 0.55 }, reach: std.f32.max(a.lamp.reach, 9.0), group: group_of(a, open), ..a.lamp })
+    }
+    // Daylight through the milky glass, which is not in the model of the light.
+    for g in s.work.glow { l.lamps.push(stage.Lamp { group: 3, ..g }) }
+    for c in s.work.day { l.copies.push(c) }
+
+    let wide = s.house.front.width()
+    let flat = s.house.flats[FLAT].clone()
+    let up = s.house.floor(FLAT)
+    let margin = v(0.12, 0.12, 0.12)
+    for name in ["grand_salon", "petit_salon", "dining", "gallery"] {
+        let r = flat.rooms[flat.find(name)].clone()
+        let (low, high) = (v(r.x0, up, r.back), v(r.x1, up + flat.clear, r.front))
+        l.probes.push(stage.ProbeBox { low: low.add(margin), high: high.sub(margin) })
+        l.rooms.push(stage.Room { low, high })
+    }
+    let ground = s.house.flats[0].clone()
+    for name in ["passage", "hall"] {
+        let r = ground.rooms[ground.find(name)].clone()
+        let (low, high) = (v(r.x0, 0.0, r.back), v(r.x1, ground.clear, r.front))
+        l.probes.push(stage.ProbeBox { low: low.add(margin), high: high.sub(margin), step: v(0.5, 0.5, 0.6) })
+        l.rooms.push(stage.Room { low, high })
+    }
+    // The cage of the stair, in one box up to the roof.
+    let corner = s.house.flight_at(0)
+    let last = s.house.stair.len()
+    let cage = s.house.stair[0]
+    l.probes.push(stage.ProbeBox { low: corner.add(v(0.12, 0.12, -cage.cage_depth + 0.12)), high: v(corner.x + cage.cage_width - 0.12, s.house.floor(last) + s.house.flats[last].clear - 0.1, corner.z - 0.12), step: v(0.52, 0.5, 0.55) })
+    // Front rooms of the other storeys, for the view through their windows, and the back rooms of the flat.
+    for i in 0..s.house.front.walls() {
+        if i == FLAT { continue }
+        let y = s.house.floor(i)
+        for r in s.house.flats[i].rooms {
+            if r.front < -1.0 || r.name == "passage" { continue }
+            l.probes.push(stage.ProbeBox { low: v(r.x0 + 0.12, y + 0.12, r.back + 0.12), high: v(r.x1 - 0.12, y + s.house.flats[i].clear - 0.12, r.front - 0.12), step: v(0.95, 0.7, 0.85) })
+        }
+    }
+    l.probes.push(stage.ProbeBox { low: v(0.42, up + 0.12, -11.88), high: v(wide - 0.42, up + flat.clear - 0.12, -7.32), step: v(0.7, 0.7, 0.7) })
+    // Close to the front, where balconies shade the wall.
+    l.probes.push(stage.ProbeBox { low: v(-1.0, 0.15, -0.2), high: v(wide + 1.0, 23.5, 1.6), step: v(0.9, 0.7, 0.6) })
+    l.probes.push(stage.ProbeBox { low: v(-24.0, 0.3, -21.0), high: v(wide + 24.0, 27.0, 13.2), step: v(2.4, 2.2, 1.9) })
+    s.lighting = move l
+}
+
+/// Where the eye is, which decides what has to be drawn.
+@derive(Copy, Eq)
+pub enum Place { Street, Passage, Stair, Flat }
+
+pub fn Scene.place_of(s: Scene, eye: math.Vec3) -> Place {
+    if eye.z > -0.35 { return .Street }
+    let cage = s.house.flight_at(0)
+    if eye.z < cage.z + 0.1 && eye.x > cage.x && eye.x < cage.x + 3.4 { return .Stair }
+    if eye.y < 3.6 { .Passage } else { .Flat }
+}
+
+/// How far each door stands open: a door near the eye opens as if for a visitor.
+fn swing(eye: math.Vec3, door: math.Vec3) -> f32 {
+    let far = v(eye.x - door.x, (eye.y - 1.6 - door.y) * 2.0, eye.z - door.z).length()
+    1.5 * (1.0 - std.f32.smoothstep(1.9, 3.3, far))
+}
+
+/// The still copies that can be seen from a place, with every door as open as it should be.
+pub fn Scene.seen(s: Scene, eye: math.Vec3, dusk: bool) -> Vec<stage.Placement> {
+    let place = s.place_of(eye)
+    let out: Vec<stage.Placement> = []
+    let near = place == .Street && eye.z < 14.0
+    for c in if near { s.work.front } else { s.work.front_far } { out.push(c) }
+    for c in s.work.iron.seen(eye) { out.push(c) }
+    for c in s.work.core { out.push(c) }
+    for c in s.around.copies { out.push(c) }
+    for c in if dusk { s.around.night } else { s.around.day } { out.push(c) }
+    if place != .Street || eye.y < 3.0 { for c in s.work.yard { out.push(c) } }
+    for c in if dusk { s.work.night } else { s.work.day } { out.push(c) }
+    for c in s.work.globes { out.push(c) }
+    for i in 0..s.work.doors.len() { s.work.doors[i].leaves(swing(eye, s.work.doors[i].at), mut out) }
+    let gate = swing(eye, v(s.house.gate(), 0.0, 0.0))
+    s.work.swing(s.work.gate, [gate, gate], mut out)
+    let balcony = v(s.house.front.axis(1), s.house.floor(FLAT), -0.4)
+    let step = swing(eye, balcony)
+    s.work.swing(s.work.casement, [step, step], mut out)
+
+    let near_street = place == .Street && eye.y < 3.0
+    for i in 0..s.work.storeys.len() {
+        // From the street the flat may be as plain as the others.
+        if i == FLAT && near_street { s.put_storey(s.work.flat_far, i, place, eye, mut out) } else { s.put_storey(s.work.storeys[i], i, place, eye, mut out) }
+    }
+    for i in 0..s.work.flights.len() {
+        // Through the open carriage door only the foot of the stair can be seen.
+        let shown = match place {
+            .Street => i == 0 && eye.y < 3.0 && eye.z < 5.0
+            .Passage => i == 0
+            .Stair => (s.house.floor(i) - eye.y).abs() < 7.0
+            .Flat => i + 1 == FLAT || i == FLAT
+        }
+        if shown { for c in s.work.flights[i] { out.push(c) } }
+    }
+    out
+}
+
+/// Rooms and doors of one storey, as far as they can be seen.
+fn Scene.put_storey(s: Scene, storey: building.HouseStorey, i: u64, place: Place, eye: math.Vec3, mut out: Vec<stage.Placement>) {
+    let plan = s.house.flats[i].clone()
+    let up = s.house.floor(i)
+    for r in 0..plan.rooms.len() {
+        if s.shows(place, eye, i, plan.rooms[r]) {
+            for c in storey.rooms[r] { out.push(c) }
+            for c in storey.fittings[r] { out.push(c) }
+        }
+    }
+    for k in 0..storey.cases.len() {
+        let d = plan.doors[k].clone()
+        if !s.shows(place, eye, i, plan.rooms[d.rooms.0]) && !s.shows(place, eye, i, plan.rooms[d.rooms.1]) { continue }
+        for c in storey.cases[k] { out.push(c) }
+    }
+    for l in storey.leaves {
+        let d = plan.doors[l.door].clone()
+        if !s.shows(place, eye, i, plan.rooms[d.rooms.0]) && !s.shows(place, eye, i, plan.rooms[d.rooms.1]) { continue }
+        let f = building.door_frame(plan, d)
+        // The glazed doors between the salons always stand open.
+        let angle = if i == FLAT && d.kind == .DoubleGlazed { 1.5 } else { swing(eye, f.origin.add(v(0.0, up, 0.0))) }
+        let first = out.len()
+        l.place(plan, angle, mut out)
+        for n in first..out.len() { out[n] = stage.Placement { position: out[n].position.add(v(0.0, up, 0.0)), ..out[n] } }
+    }
+}
+
+fn Scene.shows(s: Scene, place: Place, eye: math.Vec3, storey: u64, room: building.Room) -> bool {
+    let front = room.front > -1.0 - if storey + 1 == s.house.flats.len() { 0.3 } else { 0.0 }
+    match place {
+        .Street => front || (storey == 0 && room.name == "hall") || (storey == FLAT && eye.y > 3.0)
+        .Passage => storey == 0
+        .Stair => room.name == "gallery" || (storey == 0 && (room.name == "hall" || room.name == "passage"))
+        .Flat => storey == FLAT
+    }
+}

@@ -1,0 +1,338 @@
+namespace building
+
+// The inside of the stair hall: plaster walls with panels that lean with the flight, and the leaded window on the court.
+
+/// A hole in the front wall of the landing: a door, or the way in from the hall.
+@derive(Copy)
+pub struct StairDoorway {
+    /// Middle of the opening along X.
+    pub x: f32
+    pub width: f32 = 1.4
+    pub height: f32 = 2.5
+}
+
+/// The three walls the flight runs along, in the order it meets them.
+@derive(Copy, Eq)
+priv enum StairSide { Left, Back, Right }
+
+/// The panels that a wall carries lie on this frame: x along the climb, y up, z into the room.
+priv fn Stair.side_frame(s: Stair, side: StairSide) -> Frame {
+    match side {
+        .Left => Frame { origin: math.Vec3.ZERO, x: math.Vec3.NEG_Z, y: math.Vec3.Y, z: math.Vec3.X }
+        .Back => Frame { origin: v3(0.0, 0.0, -s.cage_depth), x: math.Vec3.X, y: math.Vec3.Y, z: math.Vec3.Z }
+        .Right => Frame { origin: v3(s.cage_width, 0.0, -s.cage_depth), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }
+    }
+}
+
+/// The line through the nosings as it runs up one wall: distance along the wall, height.
+priv fn Stair.side_slope(s: Stair, side: StairSide) -> Vec<math.Vec2> {
+    let rings = s.wall_rings(-s.landing, s.walk_length() + s.landing, 0.0, 0.08)
+    let f = s.side_frame(side)
+    let which: u64 = match side { .Left => 0, .Back => 1, .Right => 2 }
+    [v2(r.at.sub(f.origin).dot(f.x), r.at.y) for r in rings[which]]
+}
+
+/// Height of a drawn line at a place along it.
+priv fn stair_read(line: [math.Vec2], x: f32) -> f32 {
+    if x <= line[0].x { return line[0].y }
+    for i in 1..line.len() {
+        if x <= line[i].x { return stair_mix(line[i - 1].y, line[i].y, (x - line[i - 1].x) / std.f32.max(line[i].x - line[i - 1].x, 1e-6)) }
+    }
+    line[line.len() - 1].y
+}
+
+/// Part of a drawn line between two places, moved up.
+priv fn stair_piece(line: [math.Vec2], from: f32, to: f32, up: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [v2(from, stair_read(line, from) + up)]
+    for p in line { if p.x > from + 0.01 && p.x < to - 0.01 { out.push(v2(p.x, p.y + up)) } }
+    out.push(v2(to, stair_read(line, to) + up))
+    out
+}
+
+/// Outline of the window on the back wall, counter-clockwise, on the plane of that wall: x from the left corner, y above the
+/// lower floor. Its sill climbs with the flight, so that the steps never cut the glass.
+pub fn Stair.window(s: Stair, above: Stair) -> Vec<math.Vec2> {
+    let low = s.side_slope(.Back)
+    let high = above.side_slope(.Back)
+    let half = std.f32.min(0.62, s.cage_width * 0.2)
+    let (x0, x1) = (s.cage_width * 0.5 - half, s.cage_width * 0.5 + half)
+    let top = s.climb + stair_read(high, x0) + STAIR_SOFFIT - 0.3
+    let out = stair_piece(low, x0, x1, 1.09)
+    out.push(v2(x1, top))
+    out.push(v2(x0, top))
+    out
+}
+
+/// The same opening as a plain box for the court front: low corner and high corner on the plane of the back wall.
+pub fn Stair.window_box(s: Stair, above: Stair) -> (math.Vec2, math.Vec2) {
+    let outline = s.window(above)
+    let (low, high) = (outline[0], outline[0])
+    for p in outline {
+        low = low.min(p)
+        high = high.max(p)
+    }
+    (low, high)
+}
+
+/// Walls around the flight from this floor up to the plaster under the next flight. `above` is that next storey; without it
+/// the walls end `ceiling` above the upper landing. `windows` cuts the hole that [[stair_window]] fills; that is a kit of its
+/// own because its glass changes with the hour.
+pub fn stair_walls(s: Stair, above: Option<Stair>, windows: bool, ceiling: f32, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let field = Maker.new(PLASTER)
+    let panel = Maker.new(PAINT)
+    let dado = Maker.new(PAINT)
+    for side in [StairSide.Left, StairSide.Back, StairSide.Right] {
+        let f = s.side_frame(side)
+        let low = s.side_slope(side)
+        let long = low[low.len() - 1].x
+        let high: Vec<math.Vec2> = [v2(0.0, ceiling), v2(long, ceiling)]
+        if above is .Some(n) { high = [v2(p.x, p.y + STAIR_SOFFIT + 0.01) for p in n.side_slope(side)] }
+        let outline: Vec<math.Vec2> = stair_piece(low, 0.0, long, -s.riser() - 0.05)
+        // On the ground floor the walls go down to the floor, and people walk under the flight.
+        if s.has_bull() { outline = [v2(0.0, 0.0), v2(long, 0.0)] }
+        let top = stair_piece(high, 0.0, long, s.climb)
+        for i in 0..top.len() { outline.push(top[top.len() - 1 - i]) }
+        let holes: Vec<Vec<math.Vec2>> = []
+        if side == .Back && windows { if above is .Some(n) { holes.push(s.window(n)) } }
+        field.next_piece()
+        field.polygon_with_holes(outline, holes, f, true)
+
+        // Panels: a low row in the dado and a tall row above it. The window takes the place of the middle one.
+        let gap: f32 = 0.11
+        let count = if side == .Back { 3u64 } else { std.num.max(std.f32.round(long / 1.35).to_u64(), 1) }
+        let cuts: Vec<f32> = [long * i.to_f32() / count.to_f32() for i in 0..=count]
+        if side == .Back && windows {
+            let (a, b) = s.window_box(above ?? s)
+            cuts = [0.0, a.x - 0.04, b.x + 0.04, long]
+        }
+        for i in 0..count {
+            let (a, b) = (cuts[i] + gap * if i == 0 { 1.0 } else { 0.5 }, cuts[i + 1] - gap * if i + 1 == count { 1.0 } else { 0.5 })
+            if b - a < 0.25 { continue }
+            dado.stair_panel(f, stair_piece(low, a, b, 0.112 + gap * 0.8), stair_piece(low, a, b, 0.904 - gap * 0.8), stair_small_moulding())
+            if side == .Back && windows && i == 1 { continue }
+            panel.stair_panel(f, stair_piece(low, a, b, 0.98 + gap), stair_piece(high, a, b, s.climb - 0.128 - gap), stair_wall_moulding_section())
+        }
+        dado.next_piece()
+        // A thin skin in the dado's own colour, on the plaster.
+        let g = StairGrid.new(2)
+        for p in low {
+            g.put(f.point(v3(p.x, p.y + 0.09, 0.002)), v2(p.x, p.y + 0.09), 1.0)
+            g.put(f.point(v3(p.x, p.y + 0.95, 0.002)), v2(p.x, p.y + 0.95), 1.0)
+        }
+        dado.stair_grid(g)
+    }
+    if s.has_bull() {
+        // Skirting on the floor under the high part of the flight.
+        let trim = Maker.new(PAINT)
+        let (left, right) = (s.side_frame(.Back), s.side_frame(.Right))
+        let corner = v3(-1.0, 0.0, 1.0)
+        trim.stair_loft([StairRing { at: left.origin, side: math.Vec3.Z, along: 0.0 }, StairRing { at: right.origin, side: corner, along: s.cage_width }], stair_skirting(0.0), false)
+        trim.stair_loft([StairRing { at: right.origin, side: corner, along: 0.0 }, StairRing { at: v3(s.cage_width, 0.0, 0.0), side: math.Vec3.NEG_X, along: s.cage_depth }], stair_skirting(0.0), false)
+        k.add(move trim.mesh, .Solid, colors.trim)
+    }
+    k.add(move field.mesh, .Solid, colors.wall)
+    k.add(move panel.mesh, .Solid, colors.panel)
+    k.add(move dado.mesh, .Solid, colors.dado)
+    k
+}
+
+/// The wall between landing and flats, or between stair and hall. It stands on this storey's lower floor. `low` is where the
+/// dado stands, from the floor.
+pub fn stair_front_wall(s: Stair, doorways: [StairDoorway], height: f32, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let f = Frame { origin: v3(s.cage_width, 0.0, 0.0), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z }
+    let wide = s.cage_width
+    let field = Maker.new(PLASTER)
+    let panel = Maker.new(PAINT)
+    let dado = Maker.new(PAINT)
+    let trim = Maker.new(PAINT)
+    let cove = Maker.new(PLASTER)
+    // From left to right as seen from the stair, which is from high X to low X.
+    let holes: Vec<Vec<math.Vec2>> = []
+    let edges: Vec<(f32, f32)> = []
+    let at: f32 = 0.0
+    for i in 0..doorways.len() {
+        let d = doorways[doorways.len() - 1 - i]
+        let (a, b) = (wide - d.x - d.width * 0.5, wide - d.x + d.width * 0.5)
+        holes.push([v2(a, 0.0001), v2(b, 0.0001), v2(b, d.height), v2(a, d.height)])
+        // The frame moulding of a door is 0.12 wide.
+        edges.push((at, a - 0.12))
+        at = b + 0.12
+    }
+    edges.push((at, wide))
+    field.polygon_with_holes([v2(0.0, 0.0), v2(wide, 0.0), v2(wide, height), v2(0.0, height)], holes, f, true)
+    let gap: f32 = 0.11
+    for (a, b) in edges {
+        if b - a < 0.02 { continue }
+        for m in [0u64, 1] {
+            let section = if m == 0 { stair_skirting(-0.01) } else { stair_dado_rail() }
+            let y: f32 = if m == 0 { 0.0 } else { 0.95 }
+            trim.next_piece()
+            trim.stair_loft([StairRing { at: f.point(v3(a, y, 0.0)), side: f.z, along: a }, StairRing { at: f.point(v3(b, y, 0.0)), side: f.z, along: b }], section, false)
+        }
+        dado.quad(f.point(v3(a, 0.09, 0.002)), f.point(v3(b, 0.09, 0.002)), f.point(v3(b, 0.95, 0.002)), f.point(v3(a, 0.95, 0.002)))
+        let count = std.num.max(std.f32.round((b - a) / 1.2).to_u64(), 1)
+        for i in 0..count {
+            let x0 = stair_mix(a, b, i.to_f32() / count.to_f32()) + gap * 0.7
+            let x1 = stair_mix(a, b, (i + 1).to_f32() / count.to_f32()) - gap * 0.7
+            if x1 - x0 < 0.16 { continue }
+            dado.stair_panel(f, [v2(x0, 0.2), v2(x1, 0.2)], [v2(x0, 0.816), v2(x1, 0.816)], stair_small_moulding())
+            panel.stair_panel(f, [v2(x0, 0.98 + gap), v2(x1, 0.98 + gap)], [v2(x0, height - 0.128 - gap), v2(x1, height - 0.128 - gap)], stair_wall_moulding_section())
+        }
+    }
+    cove.stair_loft([StairRing { at: f.point(v3(0.0, height, 0.0)), side: f.z.add(f.x), along: 0.0 }, StairRing { at: f.point(v3(wide, height, 0.0)), side: f.z.sub(f.x), along: wide }], stair_cove(), false)
+    k.add(move field.mesh, .Solid, colors.wall)
+    k.add(move panel.mesh, .Solid, colors.panel)
+    k.add(move dado.mesh, .Solid, colors.dado)
+    k.add(move trim.mesh, .Solid, colors.trim)
+    k.add(move cove.mesh, .Solid, colors.plaster)
+    k
+}
+
+/// A moulded frame on a wall. `low` and `high` run the same way along the wall; the sides between them are plumb.
+pub fn Maker.stair_panel(mut m: Maker, f: Frame, low: [math.Vec2], high: [math.Vec2], section: [math.Vec2]) {
+    m.next_piece()
+    let points: Vec<math.Vec3> = []
+    for p in low { points.push(f.point(v3(p.x, p.y, 0.0))) }
+    for i in 0..high.len() { points.push(f.point(v3(high[high.len() - 1 - i].x, high[high.len() - 1 - i].y, 0.0))) }
+    let ups: Vec<math.Vec3> = Vec.filled(points.len(), f.z)
+    let rings = stair_rings(points, ups, true)
+    let (n, all) = (low.len(), points.len())
+    // One loft per side, so that the mitres stay sharp. The section's x points out of the panel.
+    for (from, to) in [(0u64, n - 1), (n - 1, n), (n, all - 1), (all - 1, all)] {
+        let part: Vec<StairRing> = [rings[i] for i in from..=to]
+        m.stair_loft(part, section, false)
+    }
+}
+
+/// Bolection of the tall panels, 46 wide.
+priv fn stair_wall_moulding_section() -> Vec<math.Vec2> {
+    stair_section([(26.0, 0.0), (26.0, 7.0), (22.0, 10.0), (17.0, 16.0), (9.0, 18.0), (2.0, 15.0), (-2.0, 10.0), (-6.0, 8.0), (-10.0, 9.0), (-14.0, 7.0), (-17.0, 4.0), (-20.0, 4.0), (-20.0, 0.0)])
+}
+
+/// The same for the dado, 28 wide.
+priv fn stair_small_moulding() -> Vec<math.Vec2> {
+    stair_section([(14.0, 0.0), (14.0, 5.0), (10.0, 10.0), (4.0, 11.0), (-1.0, 8.0), (-5.0, 5.0), (-10.0, 4.0), (-14.0, 3.0), (-14.0, 0.0)])
+}
+
+/// The leaded window: oak frame, small panes of milky glass, a coloured border, and iron bars across.
+pub fn stair_window(s: Stair, above: Stair, colors: StairColors) -> StairKit {
+    let k = StairKit.new()
+    let outline = s.window(above)
+    let deep: f32 = 0.16
+    let f = Frame { origin: v3(0.0, 0.0, -s.cage_depth), x: math.Vec3.X, y: math.Vec3.Y, z: math.Vec3.Z }
+    // The splay of the wall, seen from inside.
+    let splay = Maker.new(PLASTER)
+    let hole: Vec<math.Vec2> = outline.clone()
+    hole.reverse()
+    splay.wall(hole, f, -deep, 0.0)
+    k.add(move splay.mesh, .Solid, colors.wall)
+
+    let n = outline.len()
+    let (low, top) = (outline.view_of()[0..n - 2].to_vec(), [outline[n - 1], outline[n - 2]])
+    let trim = Maker.new(PAINT)
+    trim.stair_panel(f, low, top, stair_section([(74.0, 0.0), (74.0, 16.0), (68.0, 22.0), (58.0, 26.0), (46.0, 24.0), (38.0, 17.0), (14.0, 15.0), (8.0, 20.0), (0.0, 20.0), (-3.0, 17.0), (-3.0, 0.0)]))
+    let back = Frame { origin: f.origin.sub(v3(0.0, 0.0, deep)), ..f }
+    trim.stair_panel(back, low, top, stair_section([(0.0, 0.0), (0.0, 40.0), (-28.0, 40.0), (-36.0, 34.0), (-40.0, 26.0), (-40.0, 0.0)]))
+    k.add(move trim.mesh, .Solid, colors.trim)
+
+    // Panes. Rows are level; the border follows all four sides.
+    // Three sheets of glass that differ a little, as hand-made panes do.
+    let field = [Maker.new(GLOW), Maker.new(GLOW), Maker.new(GLOW)]
+    let yellow = Maker.new(GLOW)
+    let green = Maker.new(GLOW)
+    let lead = Maker.new(LEAD)
+    let (x0, x1) = (low[0].x + 0.036, low[low.len() - 1].x - 0.036)
+    let y1 = top[0].y - 0.036
+    let glass = Frame { origin: f.origin.sub(v3(0.0, 0.0, deep - 0.018)), ..f }
+    let band: f32 = 0.066
+    let inner = stair_window_line(low, x0 + band, x1 - band, 0.036 + band)
+    let edge = stair_window_line(low, x0, x1, 0.036)
+    // Border: yellow lozenges between amber fields, green in the corners.
+    let count = std.f32.round((x1 - x0 - 2.0 * band) / 0.13).to_u64()
+    for i in 0..count {
+        let (a, b) = (stair_mix(x0 + band, x1 - band, i.to_f32() / count.to_f32()), stair_mix(x0 + band, x1 - band, (i + 1).to_f32() / count.to_f32()))
+        yellow.next_piece()
+        yellow.polygon([v2(a, stair_read(edge, a)), v2(b, stair_read(edge, b)), v2(b, stair_read(inner, b)), v2(a, stair_read(inner, a))], glass, true)
+        yellow.next_piece()
+        yellow.quad(glass.point(v3(a, y1 - band, 0.0)), glass.point(v3(b, y1 - band, 0.0)), glass.point(v3(b, y1, 0.0)), glass.point(v3(a, y1, 0.0)))
+        for (y, up) in [(stair_read(edge, a), stair_read(inner, a)), (y1 - band, y1)] { lead.lead_line(glass, v2(a, y), v2(a, up), 0.003) }
+        for (l0, h0, l1, h1) in [(stair_read(edge, a), stair_read(inner, a), stair_read(edge, b), stair_read(inner, b)), (y1 - band, y1, y1 - band, y1)] {
+            let (left, right) = (v2(a + 0.02, (l0 + h0) * 0.5), v2(b - 0.02, (l1 + h1) * 0.5))
+            let middle = (a + b) * 0.5
+            let (down, up) = (v2(middle, (l0 + l1) * 0.5 + 0.012), v2(middle, (h0 + h1) * 0.5 - 0.012))
+            for (p, q) in [(left, down), (down, right), (right, up), (up, left)] { lead.lead_line(glass, p, q, 0.0022) }
+        }
+    }
+    for (a, b, left) in [(x0, x0 + band, true), (x1 - band, x1, false)] {
+        let from = if left { inner[0].y } else { inner[inner.len() - 1].y }
+        let rows = std.f32.round((y1 - band - from) / 0.13).to_u64()
+        for i in 0..rows {
+            let (y, up) = (stair_mix(from, y1 - band, i.to_f32() / rows.to_f32()), stair_mix(from, y1 - band, (i + 1).to_f32() / rows.to_f32()))
+            yellow.next_piece()
+            yellow.quad(glass.point(v3(a, y, 0.0)), glass.point(v3(b, y, 0.0)), glass.point(v3(b, up, 0.0)), glass.point(v3(a, up, 0.0)))
+            lead.lead_line(glass, v2(a, y), v2(b, y), 0.003)
+            let (m, h) = ((a + b) * 0.5, (y + up) * 0.5)
+            for (p, q) in [(v2(m, y + 0.02), v2(b - 0.012, h)), (v2(b - 0.012, h), v2(m, up - 0.02)), (v2(m, up - 0.02), v2(a + 0.012, h)), (v2(a + 0.012, h), v2(m, y + 0.02))] { lead.lead_line(glass, p, q, 0.0022) }
+        }
+        green.polygon([v2(a, stair_read(edge, a)), v2(b, stair_read(edge, b)), v2(b, from), v2(a, from)], glass, true)
+        green.quad(glass.point(v3(a, y1 - band, 0.0)), glass.point(v3(b, y1 - band, 0.0)), glass.point(v3(b, y1, 0.0)), glass.point(v3(a, y1, 0.0)))
+    }
+    // The field, column by column.
+    let columns = std.f32.round((x1 - x0 - 2.0 * band) / 0.105).to_u64()
+    let tall: f32 = 0.205
+    for i in 0..columns {
+        let (a, b) = (stair_mix(x0 + band, x1 - band, i.to_f32() / columns.to_f32()), stair_mix(x0 + band, x1 - band, (i + 1).to_f32() / columns.to_f32()))
+        let r: u64 = 0
+        let up = y1 - band
+        while true {
+            let down = up - tall
+            let (la, lb) = (stair_read(inner, a), stair_read(inner, b))
+            if up <= std.f32.min(la, lb) { break }
+            let points: Vec<math.Vec2> = [v2(a, std.f32.max(down, la)), v2(b, std.f32.max(down, lb))]
+            if up > lb { points.push(v2(b, up)) }
+            if up > la { points.push(v2(a, up)) }
+            field[(stair_luck(i, r) * 2.99).to_u64()].polygon(stair_clean(points), glass, true)
+            if down > std.f32.min(la, lb) { lead.lead_line(glass, v2(if down > la { a } else { stair_mix(a, b, (la - down) / (la - lb)) }, down), v2(if down > lb { b } else { stair_mix(a, b, (la - down) / (la - lb)) }, down), 0.0028) }
+            up = down
+            r += 1
+        }
+        lead.lead_line(glass, v2(a, stair_read(inner, a)), v2(a, y1 - band), 0.0028)
+    }
+    for i in 1..inner.len() { lead.lead_line(glass, inner[i - 1], inner[i], 0.004) }
+    lead.lead_line(glass, v2(x0 + band, y1 - band), v2(x1 - band, y1 - band), 0.004)
+    lead.lead_line(glass, v2(x0 + band, inner[0].y), v2(x0 + band, y1 - band), 0.004)
+    lead.lead_line(glass, v2(x1 - band, inner[inner.len() - 1].y), v2(x1 - band, y1 - band), 0.004)
+    for i in 0..3u64 {
+        let c = colors.glass
+        let shade = [1.0f32, 0.86f32, 1.12f32][i]
+        k.add(stair_mesh_copy(field[i].mesh), .Solid, stage.Color { r: c.r * shade, g: c.g * shade, b: c.b * (0.5 + shade * 0.5) })
+    }
+    k.add(move yellow.mesh, .Solid, stage.Color { r: colors.glass.r * 1.05, g: colors.glass.g * 0.55, b: colors.glass.b * 0.06 })
+    k.add(move green.mesh, .Solid, stage.Color { r: colors.glass.r * 0.12, g: colors.glass.g * 0.42, b: colors.glass.b * 0.2 })
+    k.add(move lead.mesh, .Solid, stage.Color { r: 0.25, g: 0.25, b: 0.27 })
+    // Plumb iron bars hold the lead against the wind.
+    let bars = Maker.new(IRON)
+    for x in [stair_mix(x0, x1, 0.333), stair_mix(x0, x1, 0.667)] {
+        bars.block_on(glass, v3(x - 0.009, stair_read(edge, x) - 0.01, 0.004), v3(x + 0.009, y1 + 0.01, 0.022), 0.002)
+    }
+    k.add(move bars.mesh, .Solid, stair_white())
+    k
+}
+
+priv fn stair_window_line(low: [math.Vec2], from: f32, to: f32, up: f32) -> Vec<math.Vec2> { stair_piece(low, from, to, up) }
+
+/// A lead strip between two points, a little rounded.
+priv fn Maker.lead_line(mut m: Maker, f: Frame, a: math.Vec2, b: math.Vec2, half: f32) {
+    let along = b.sub(a).normalize_or_zero()
+    if along.length_sq() == 0.0 { return }
+    let side = v2(along.y, -along.x).scale(half)
+    let g = StairGrid.new(3)
+    for p in [a, b] {
+        g.put(f.point(v3(p.x + side.x, p.y + side.y, 0.0005)), p, 1.0)
+        g.put(f.point(v3(p.x, p.y, 0.0035)), p, 1.0)
+        g.put(f.point(v3(p.x - side.x, p.y - side.y, 0.0005)), p, 1.0)
+    }
+    m.stair_grid(g)
+}

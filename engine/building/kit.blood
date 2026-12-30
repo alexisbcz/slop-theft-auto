@@ -1,0 +1,163 @@
+namespace building
+
+/// Millimetres to metres. Research notes use millimetres.
+pub fn mm(x: f32) -> f32 { x * 0.001 }
+
+pub fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+
+pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+/// A place and three directions at right angles. Parts are drawn around the origin, then put on a frame.
+@derive(Copy)
+pub struct Frame {
+    pub origin: math.Vec3 = math.Vec3.ZERO
+    pub x: math.Vec3 = math.Vec3.X
+    pub y: math.Vec3 = math.Vec3.Y
+    pub z: math.Vec3 = math.Vec3.Z
+}
+
+pub fn Frame.at(origin: math.Vec3) -> Frame { Frame { origin } }
+
+pub fn Frame.turned(origin: math.Vec3, turn: math.Quat) -> Frame {
+    Frame {
+        origin,
+        x: turn.mul_vec3(math.Vec3.X),
+        y: turn.mul_vec3(math.Vec3.Y),
+        z: turn.mul_vec3(math.Vec3.Z),
+    }
+}
+
+pub fn Frame.point(f: Frame, p: math.Vec3) -> math.Vec3 { f.origin.add(f.direction(p)) }
+
+pub fn Frame.direction(f: Frame, d: math.Vec3) -> math.Vec3 {
+    f.x.scale(d.x).add(f.y.scale(d.y)).add(f.z.scale(d.z))
+}
+
+/// Builds one mesh. The paint it holds goes on everything added after it was set.
+pub struct Maker {
+    pub mesh: stage.Mesh
+    pub material: u32
+    pub piece: u32
+    pub open: f32
+    /// Edges that turn less than this, in radians, are shaded as one curved surface.
+    pub crease: f32
+}
+
+pub fn Maker.new(material: u32) -> Maker {
+    Maker { mesh: stage.Mesh.new(), material, piece: 0, open: 1.0, crease: 0.6 }
+}
+
+/// Everything added next counts as a new stone, plank or bar.
+pub fn Maker.next_piece(mut m: Maker) { m.piece += 1 }
+
+pub fn Maker.paint(mut m: Maker, material: u32) {
+    m.material = material
+    m.piece += 1
+}
+
+pub fn Maker.vertex(mut m: Maker, position: math.Vec3, normal: math.Vec3, uv: math.Vec2) -> u32 {
+    m.mesh.vertices.push(
+        stage.ModelVertex { position, normal, uv, material: m.material, open: m.open, piece: m.piece },
+    )
+    m.mesh.vertices.len().to_u32() - 1
+}
+
+pub fn Maker.triangle(mut m: Maker, a: u32, b: u32, c: u32) {
+    m.mesh.indices.push(a)
+    m.mesh.indices.push(b)
+    m.mesh.indices.push(c)
+}
+
+/// A flat quad, counter-clockwise from outside. Texture runs from `a` towards `b`.
+pub fn Maker.quad(mut m: Maker, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let normal = c.sub(a).cross(d.sub(b)).normalize_or_zero()
+    let u = b.sub(a).normalize_or_zero()
+    let v = normal.cross(u)
+    let first = m.mesh.vertices.len().to_u32()
+    for p in [a, b, c, d] {
+        let from_a = p.sub(a)
+        let _ = m.vertex(p, normal, v2(from_a.dot(u), from_a.dot(v)))
+    }
+    m.triangle(first, first + 1, first + 2)
+    m.triangle(first, first + 2, first + 3)
+}
+
+/// A box between two corners. `bevel` cuts every edge at 45 degrees, which is what catches the light.
+pub fn Maker.block(mut m: Maker, low: math.Vec3, high: math.Vec3, bevel: f32) { m.block_on(Frame {}, low, high, bevel) }
+
+pub fn Maker.block_on(mut m: Maker, f: Frame, low: math.Vec3, high: math.Vec3, bevel: f32) {
+    let half = high.sub(low).scale(0.5)
+    let middle = low.add(half)
+    let b = std.f32.clamp(bevel, 0.0, std.f32.max(0.0, std.f32.min(half.x, std.f32.min(half.y, half.z)) * 0.95))
+    for axis in 0..3u64 {
+        for side in [-1.0f32, 1.0f32] {
+            let (n, s, t) = axes(axis, side)
+            let (hn, hs, ht) = (along(half, n), along(half, s), along(half, t))
+            let face = Frame { origin: f.point(middle), x: f.direction(s), y: f.direction(t), z: f.direction(n) }
+            m.quad(face.point(v3(b - hs, b - ht, hn)), face.point(v3(hs - b, b - ht, hn)), face.point(v3(hs - b, ht - b, hn)), face.point(v3(b - hs, ht - b, hn)))
+            if b > 0.0 {
+                // Each edge belongs to two faces; the one whose `s` crosses it draws the strip.
+                m.quad(face.point(v3(hs - b, b - ht, hn)), face.point(v3(hs, b - ht, hn - b)), face.point(v3(hs, ht - b, hn - b)), face.point(v3(hs - b, ht - b, hn)))
+                m.quad(face.point(v3(b - hs, ht - b, hn)), face.point(v3(-hs, ht - b, hn - b)), face.point(v3(-hs, b - ht, hn - b)), face.point(v3(b - hs, b - ht, hn)))
+            }
+        }
+    }
+    if b <= 0.0 { return }
+    for i in 0..8u64 {
+        let sx: f32 = if i & 1 == 0 { -1.0 } else { 1.0 }
+        let sy: f32 = if i & 2 == 0 { -1.0 } else { 1.0 }
+        let sz: f32 = if i & 4 == 0 { -1.0 } else { 1.0 }
+        let p = f.point(middle.add(v3(sx * half.x, sy * (half.y - b), sz * (half.z - b))))
+        let q = f.point(middle.add(v3(sx * (half.x - b), sy * half.y, sz * (half.z - b))))
+        let r = f.point(middle.add(v3(sx * (half.x - b), sy * (half.y - b), sz * half.z)))
+        if sx * sy * sz > 0.0 { m.flat(p, q, r) } else { m.flat(p, r, q) }
+    }
+}
+
+/// Outward direction of a box face, and two directions across it that turn counter-clockwise.
+priv fn axes(axis: u64, side: f32) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let (n, s, t) = match axis {
+        0 => (math.Vec3.X, math.Vec3.Y, math.Vec3.Z)
+        1 => (math.Vec3.Y, math.Vec3.Z, math.Vec3.X)
+        _ => (math.Vec3.Z, math.Vec3.X, math.Vec3.Y)
+    }
+    (n.scale(side), s.scale(side), t)
+}
+
+priv fn along(size: math.Vec3, direction: math.Vec3) -> f32 { size.dot(direction.abs()) }
+
+/// One flat triangle, counter-clockwise from outside.
+pub fn Maker.flat(mut m: Maker, a: math.Vec3, b: math.Vec3, c: math.Vec3) {
+    let normal = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    let u = b.sub(a).normalize_or_zero()
+    let v = normal.cross(u)
+    let first = m.mesh.vertices.len().to_u32()
+    for p in [a, b, c] {
+        let from_a = p.sub(a)
+        let _ = m.vertex(p, normal, v2(from_a.dot(u), from_a.dot(v)))
+    }
+    m.triangle(first, first + 1, first + 2)
+}
+
+/// Adds a finished mesh on a frame. Keeps its materials; its pieces become new ones.
+pub fn Maker.append(mut m: Maker, other: stage.Mesh, f: Frame) {
+    let first = m.mesh.vertices.len().to_u32()
+    // A frame with a left hand mirrors the mesh, so its triangles must turn the other way.
+    let mirrored = f.x.cross(f.y).dot(f.z) < 0.0
+    let base = m.piece + 1
+    let last = base
+    for v in other.vertices {
+        let piece = base + v.piece
+        last = std.num.max(last, piece)
+        m.mesh.vertices.push(
+            stage.ModelVertex { position: f.point(v.position), normal: f.direction(v.normal), piece, ..v },
+        )
+    }
+    let i: u64 = 0
+    while i < other.indices.len() {
+        let (a, b, c) = (first + other.indices[i], first + other.indices[i + 1], first + other.indices[i + 2])
+        if mirrored { m.triangle(a, c, b) } else { m.triangle(a, b, c) }
+        i += 3
+    }
+    m.piece = last
+}

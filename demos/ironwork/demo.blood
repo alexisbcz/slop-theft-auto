@@ -1,0 +1,171 @@
+namespace ironwork
+
+/// Two houses with all their ironwork, one of them again with few triangles, and a board with every pattern.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+    /// Drawn as finely as the distance asks for.
+    pub iron: Vec<building.IronScene>
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    turn: f32
+}
+
+/// How long the camera stays at each place.
+pub const STAY: u64 = 60
+/// Left end of the board and the room each pattern gets on it.
+const BOARD: f32 = -130.0
+const BOARD_STEP: f32 = 4.0
+/// The front with few triangles stands beside the same one with many.
+const FAR_HOUSE: f32 = -24.0
+
+/// Where the camera stands, what it looks at, how wide it sees and how fast it slides along the street.
+@derive(Copy)
+struct View {
+    eye: math.Vec3
+    target: math.Vec3
+    fov: f32
+    slide: f32 = 0.0
+    sun: math.Vec3 = math.Vec3 { x: 0.55, y: 0.62, z: 0.55 }
+}
+
+fn views() -> Vec<View> {
+    let low_sun = building.v3(0.93, 0.33, 0.16)
+    let out: Vec<View> = [
+        View { eye: building.v3(10.6, 5.0, 34.0), target: building.v3(10.6, 9.6, 0.0), fov: 38.0 },
+        View { eye: building.v3(25.0, 1.7, 15.0), target: building.v3(9.0, 9.0, 0.0), fov: 50.0 },
+        View { eye: building.v3(30.0, 4.0, 26.0), target: building.v3(45.5, 9.6, 0.0), fov: 46.0 },
+        View { eye: building.v3(5.0, 7.4, 5.5), target: building.v3(4.6, 7.4, 0.0), fov: 40.0 },
+        View { eye: building.v3(48.5, 7.9, 3.0), target: building.v3(46.9, 7.1, 0.4), fov: 40.0 },
+        View { eye: building.v3(47.6, 7.5, 1.75), target: building.v3(47.2, 7.25, 0.55), fov: 36.0, sun: low_sun },
+        View { eye: building.v3(4.8, 10.9, 2.7), target: building.v3(4.6, 11.0, 0.0), fov: 40.0 },
+        View { eye: building.v3(5.4, 14.6, 2.7), target: building.v3(4.6, 14.3, 0.0), fov: 40.0 },
+        View { eye: building.v3(5.4, 17.6, 4.0), target: building.v3(4.6, 17.2, 0.0), fov: 40.0 },
+        View { eye: building.v3(5.0, 4.9, 2.8), target: building.v3(4.6, 4.7, 0.0), fov: 40.0 },
+        View { eye: building.v3(47.0, 8.3, 0.1), target: building.v3(50.2, 7.0, 0.5), fov: 60.0 },
+        View { eye: building.v3(40.0, 7.6, 6.5), target: building.v3(45.0, 7.2, -1.0), fov: 40.0 },
+        View { eye: building.v3(6.0, 1.7, 15.0), target: building.v3(6.0, 9.0, 0.0), fov: 40.0, slide: 0.02 },
+        View { eye: building.v3(6.0, 1.7, 30.0), target: building.v3(6.0, 9.0, 0.0), fov: 40.0, slide: 0.03 },
+        View { eye: building.v3(6.0, 1.7, 60.0), target: building.v3(6.0, 9.0, 0.0), fov: 40.0, slide: 0.05 },
+        View { eye: building.v3(4.9, 5.0, 1.45), target: building.v3(4.6, 4.7, 0.0), fov: 46.0 },
+        View { eye: building.v3(-40.5, 1.9, 5.6), target: building.v3(-42.0, 0.5, 0.0), fov: 40.0 },
+        View { eye: building.v3(-1.5, 3.0, 30.0), target: building.v3(-1.5, 9.0, 0.0), fov: 40.0 },
+    ]
+    // Straight on and from far away, as on a drawing: 1 m fills the height of the picture.
+    for i in 0..22u64 {
+        let x = BOARD + i.to_f32() * BOARD_STEP
+        let y: f32 = if i < 18 { 0.42 } else { 0.9 }
+        out.push(View { eye: building.v3(x, y, 60.0), target: building.v3(x, y, 0.0), fov: if i < 18 { 0.9549 } else { 2.3 } })
+    }
+    out
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo { Demo { ticks: 0, scene: Scene.new(), turn: 0.0 } }
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    d.turn += input.look_x * 0.03 + input.mouse_x * 0.004
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = views()
+    let v = all[(d.ticks / STAY) % all.len()]
+    let gone = building.v3((d.ticks % STAY).to_f32() * v.slide, 0.0, 0.0)
+    let away = math.Quat.from_rotation_y(d.turn).mul_vec3(v.eye.sub(v.target))
+    f.camera = stage.Camera { eye: v.target.add(away).add(gone), target: v.target.add(gone), fov: v.fov }
+    let distance = away.length()
+    f.mood = stage.Mood {
+        sun: v.sun,
+        sun_strength: 2.1,
+        sky_strength: 0.5,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: std.f32.clamp(distance * 1.6, 5.0, 40.0),
+        far_shadow_area: 70.0,
+        exposure: 0.9,
+        ..stage.Mood.studio()
+    }
+    let copies = d.scene.copies.clone()
+    for s in d.scene.iron { for p in s.seen(f.camera.eye) { copies.push(p) } }
+    f.place(d.scene.model, copies)
+}
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let copies: Vec<stage.Placement> = []
+    let rich: Vec<building.StoneFront> = [building.StoneFront { facade: building.rich_house(), frame: building.Frame {} }]
+    let corner = building.corner_house()
+    let corner_place = building.Frame.at(building.v3(44.0, 0.0, 0.0))
+    let far_place = building.Frame.at(building.v3(FAR_HOUSE, 0.0, 0.0))
+    for p in building.house_stonework(rich, .Near).place(mut model, building.Frame {}) { copies.push(p) }
+    for p in building.house_stonework(rich, .Near).place(mut model, far_place) { copies.push(p) }
+    for p in building.house_stonework(corner, .Far).place(mut model, corner_place) { copies.push(p) }
+    let iron: Vec<building.IronScene> = []
+    iron.push(building.iron_scene(rich, building.IronDress {}, mut model, building.Frame {}, building.IRON_BLACK))
+    for p in building.house_ironwork(rich, building.IronDress {}, .Far).place(mut model, far_place, building.IRON_BLACK) { copies.push(p) }
+    let green = building.IronDress { noble: .DoubleScrolls, upper: .InterlacedBars, low: .StrapDiamond, single: .CrossedScrolls, handrail: .Oak }
+    iron.push(building.iron_scene(corner, green, mut model, corner_place, building.IRON_BLUE_GREEN))
+
+    // Dark panes stand in for the windows and doors that other parts bring.
+    let panes = building.Maker.new(building.IRON)
+    for (house, place) in [(0u64, building.Frame {}), (0u64, far_place), (1u64, corner_place)] {
+        for o in building.house_openings(if house == 0 { rich } else { corner }) { pane(mut panes, o, place) }
+    }
+    copies.push(stage.Placement { part: model.add(panes.mesh, .Solid), position: math.Vec3.ZERO })
+
+    let ground = building.Maker.new(building.FLOOR_STONE)
+    ground.quad(building.v3(-140.0, -0.01, 90.0), building.v3(90.0, -0.01, 90.0), building.v3(90.0, -0.01, -60.0), building.v3(-140.0, -0.01, -60.0))
+    copies.push(stage.Placement { part: model.add(ground.mesh, .Solid), position: math.Vec3.ZERO })
+    board(mut model, mut copies)
+    Scene { model: move model, copies: move copies, iron: move iron }
+}
+
+fn pane(mut m: building.Maker, o: building.StoneOpening, at: building.Frame) {
+    let f = building.Frame { origin: at.point(o.frame.origin), x: at.direction(o.frame.x), y: o.frame.y, z: at.direction(o.frame.z) }
+    let (w, z) = (o.width * 0.5, -0.24f32)
+    m.quad(f.point(building.v3(-w, 0.0, z)), f.point(building.v3(w, 0.0, z)), f.point(building.v3(w, o.height, z)), f.point(building.v3(-w, o.height, z)))
+}
+
+/// Every pattern in front of a white wall, near and far, then the panels that are worked out from their size.
+fn board(mut model: stage.Model, mut copies: Vec<stage.Placement>) {
+    let wall = building.Maker.new(building.PAINT)
+    wall.quad(building.v3(BOARD - 3.0, -1.0, -1.5), building.v3(-35.0, -1.0, -1.5), building.v3(-35.0, 4.0, -1.5), building.v3(BOARD - 3.0, 4.0, -1.5))
+    copies.push(stage.Placement { part: model.add(wall.mesh, .Solid), position: math.Vec3.ZERO })
+    let designs: [building.IronDesign] = [.ScrollsAndLyres, .LongLoops, .InterlacedBars, .PalmetteHearts, .DoubleScrolls, .RadiatingPalmettes, .CrossedScrolls, .LatticeWithLoops, .StrapDiamond]
+    let x = BOARD
+    for detail in [building.IronDetail.Near, .Far] {
+        for d in designs {
+            let p = building.iron_pattern(d)
+            let width = p.module * 0.001
+            let part = model.add(building.iron_module(p, width, detail), .Solid)
+            let sides: i64 = if width > 0.9 { 0 } else { std.f32.floor(0.8 / width).to_i64() }
+            for i in -sides..=sides { copies.push(stage.Placement { part, position: building.v3(x + i.to_f32() * width, 0.0, 0.0) }) }
+            x += BOARD_STEP
+        }
+    }
+    for mesh in [building.fanlight_grille(1.4, 0.7, .Near), building.cellar_panel(0.4, 0.2, .Near), building.gate_panel(0.9, 1.7, .Near), building.lift_panel(0.95, 1.8, .Near)] {
+        copies.push(stage.Placement { part: model.add(mesh, .Solid), position: building.v3(x, 0.0, 0.0) })
+        x += BOARD_STEP
+    }
+    balconies(mut model, mut copies, x)
+}
+
+/// A railing round a curved corner and one that stands on its own feet, each on a slab, and an attic guard.
+fn balconies(mut model: stage.Model, mut copies: Vec<stage.Placement>, x: f32) {
+    let slab = building.Maker.new(building.STONE)
+    let round: Vec<math.Vec3> = [building.v3(x - 3.0, 0.0, 0.2)]
+    for p in building.arc(building.v2(0.0, -1.2), 1.4, 1.5707964, 0.0, 16) { round.push(building.v3(x - 1.4 + p.x, 0.0, p.y)) }
+    round.push(building.v3(x, 0.0, -1.5))
+    let straight: Vec<math.Vec3> = [building.v3(x + 0.6, 0.0, -0.5), building.v3(x + 0.6, 0.0, 0.2), building.v3(x + 3.7, 0.0, 0.2), building.v3(x + 3.7, 0.0, -0.5)]
+    slab.block(building.v3(x - 3.0, -0.2, -1.5), building.v3(x + 0.1, 0.0, 0.3), 0.004)
+    slab.block(building.v3(x + 0.5, -0.2, -1.5), building.v3(x + 3.8, 0.0, 0.3), 0.004)
+    copies.push(stage.Placement { part: model.add(slab.mesh, .Solid), position: math.Vec3.ZERO })
+    let iron = building.Ironwork.new(.Near)
+    iron.balcony(round, building.IronStyle { design: .PalmetteHearts, handrail: .Oak })
+    iron.balcony(straight, building.IronStyle { design: .RadiatingPalmettes, handrail: .Oak })
+    iron.attic_guard(building.Frame.at(building.v3(x + 2.0, 0.0, -0.7)), 1.0, 0.55)
+    for p in iron.place(mut model, building.Frame {}, building.IRON_BROWN) { copies.push(p) }
+}

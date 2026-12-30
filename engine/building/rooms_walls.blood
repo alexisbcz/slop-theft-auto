@@ -1,0 +1,509 @@
+namespace building
+
+// Plaster, skirting, dado, panels, cornice and rose. A room is a ring of `Face`s, see rooms.blood.
+
+/// From the edge of a hole in the plaster to the outer edge of the architrave round it.
+const ARCHITRAVE_OUT: f32 = 0.105
+/// Plain wall left round every panel.
+const MARGIN: f32 = 0.09
+/// Wall faces reach under the floor and over the ceiling, so that no light passes at the joint.
+const TUCK: f32 = 0.05
+
+/// A wall face as two flat colours, below and above the dado rail, with holes and the sides of those holes.
+priv struct Shell {
+    lower: Maker
+    upper: Maker
+    /// Sides of openings and everything else that is plain.
+    rest: Maker
+}
+
+priv fn wall_shell(p: Plan, room: u64, split: f32, material: u32) -> Shell {
+    let shell = Shell { lower: Maker.new(material), upper: Maker.new(material), rest: Maker.new(PLASTER) }
+    let court = p.rooms[room].kind == .Court
+    if court { shell.rest.material = RENDER }
+    let (low, high) = (-TUCK, p.clear + 0.01)
+    for f in faces_of(p, room) {
+        let xs: Vec<f32> = [0.0, f.length]
+        for g in f.gaps {
+            xs.push(g.from)
+            xs.push(g.to)
+        }
+        if court {
+            // Two courts may touch without a wall between them.
+            for r in p.rooms {
+                for q in [v3(r.x0, 0.0, r.front), v3(r.x1, 0.0, r.back)] {
+                    let x = q.sub(f.frame.origin).dot(f.frame.x)
+                    if x > 0.0 && x < f.length { xs.push(x) }
+                }
+            }
+        }
+        sort_cuts(mut xs)
+        for i in 0..xs.len() - 1 {
+            let (a, b) = (xs[i], xs[i + 1])
+            let mid = (a + b) * 0.5
+            if court {
+                let q = f.frame.point(v3(mid, 0.0, -0.01))
+                if !is_solid(p, q.x, q.z) { continue }
+            }
+            // Solid wall from the foot up to each hole, then from its head on.
+            let holes: Vec<(f32, f32)> = [(g.bottom, g.head) for g in f.gaps if mid > g.from && mid < g.to]
+            holes.sort_by { (a: (f32, f32), b: (f32, f32)) -> std.Ordering => if a.0 < b.0 { .Less } else { .Greater } }
+            holes.push((high, high))
+            let y0 = low
+            for (bottom, head) in holes {
+                let y1 = if bottom > 0.0 { bottom } else { low }
+                if y1 - y0 > 0.0005 {
+                    if y0 < split { wall_quad(mut shell.lower, f.frame, a, b, y0, std.f32.min(y1, split)) }
+                    if y1 > split { wall_quad(mut shell.upper, f.frame, a, b, std.f32.max(y0, split), y1) }
+                }
+                y0 = head
+            }
+        }
+        for g in f.gaps { hole_sides(mut shell.rest, p, f, g, court || p.rooms[room].kind == .Stair) }
+    }
+    shell
+}
+
+/// A flat piece of wall whose texture is placed by its own position, so that neighbours match.
+priv fn wall_quad(mut m: Maker, f: Frame, a: f32, b: f32, y0: f32, y1: f32) {
+    let first = m.mesh.vertices.len().to_u32()
+    for q in [v2(a, y0), v2(b, y0), v2(b, y1), v2(a, y1)] { let _ = m.vertex(f.point(v3(q.x, q.y, 0.0)), f.z, q) }
+    m.triangle(first, first + 1, first + 2)
+    m.triangle(first, first + 2, first + 3)
+}
+
+/// The four sides of a hole, seen from inside it, and its back where it has one.
+priv fn hole_sides(mut m: Maker, p: Plan, f: Face, g: Gap, plain: bool) {
+    let (a, b, y0, y1, d) = (g.from, g.to, if g.bottom > 0.0 { g.bottom } else { -TUCK }, std.f32.min(g.head, p.clear + 0.01), g.depth)
+    let before = m.material
+    if g.kind is .Mantel(_) { m.material = BRICK }
+    let at = f.frame
+    m.quad(at.point(v3(a, y0, 0.0)), at.point(v3(a, y0, -d)), at.point(v3(a, y1, -d)), at.point(v3(a, y1, 0.0)))
+    m.quad(at.point(v3(b, y0, -d)), at.point(v3(b, y0, 0.0)), at.point(v3(b, y1, 0.0)), at.point(v3(b, y1, -d)))
+    m.quad(at.point(v3(a, y1, -d)), at.point(v3(b, y1, -d)), at.point(v3(b, y1, 0.0)), at.point(v3(a, y1, 0.0)))
+    m.quad(at.point(v3(a, y0, 0.0)), at.point(v3(b, y0, 0.0)), at.point(v3(b, y0, -d)), at.point(v3(a, y0, -d)))
+    let back = Frame { origin: at.point(v3(0.0, 0.0, -d)), ..at }
+    match g.kind {
+        .Mantel(_) => wall_quad(mut m, back, a, b, y0, y1)
+        .Window(i) => {
+            if !plain {
+                // The recess is wider than the opening, so there is wall round the frame.
+                let w = p.windows[i].clone()
+                let mid = (a + b) * 0.5
+                let (c, e) = (mid - w.width * 0.5, mid + w.width * 0.5)
+                let sill = if w.sill > 0.0 { w.sill } else { -TUCK }
+                wall_quad(mut m, back, a, c, y0, y1)
+                wall_quad(mut m, back, e, b, y0, y1)
+                if w.sill > 0.0 { wall_quad(mut m, back, c, e, y0, sill) }
+                wall_quad(mut m, back, c, e, w.sill + w.height, y1)
+            }
+        }
+        .Door(_) => {}
+    }
+    m.material = before
+}
+
+/// The inside of the walls: boxes a little smaller than the walls themselves. They make the walls solid for shadows and
+/// for traced light, which would otherwise find the hollow behind the plaster.
+priv fn wall_core(p: Plan) -> stage.Mesh {
+    let m = Maker.new(PLASTER)
+    let e: f32 = 0.003
+    for s in footprints(p, true) {
+        // The outermost part of the street wall is stone of the facade.
+        let high = v3(s.high.x - e, s.high.y, std.f32.min(s.high.z, p.plot.2 - WINDOW_BACK) - e)
+        let low = s.low.add(v3(e, 0.0, e))
+        if high.z - low.z > e && high.x - low.x > e { m.block(low, high, 0.0) }
+    }
+    m.mesh
+}
+
+/// The outer sides of the plan: party walls, the back, and the plane behind the stone of the street front.
+priv fn outer_shell(p: Plan) -> stage.Mesh {
+    let m = Maker.new(PLASTER)
+    let (x0, x1, front, back) = (p.plot.0, p.plot.1, p.plot.2 - WINDOW_BACK, p.plot.3)
+    let (low, high) = (-TUCK, p.clear + 0.01)
+    let street = Frame { origin: v3(0.0, 0.0, front), ..Frame {} }
+    let x = x0
+    let windows: Vec<(f32, f32, f32, f32)> = [(w.center - w.width * 0.5, w.center + w.width * 0.5, w.sill, w.sill + w.height) for w in p.windows if w.street]
+    windows.sort_by { (a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> std.Ordering => if a.0 < b.0 { .Less } else { .Greater } }
+    for w in windows {
+        wall_quad(mut m, street, x, w.0, low, high)
+        if w.2 > 0.0 { wall_quad(mut m, street, w.0, w.1, low, w.2) }
+        wall_quad(mut m, street, w.0, w.1, w.3, high)
+        x = w.1
+    }
+    wall_quad(mut m, street, x, x1, low, high)
+    m.quad(v3(x1, low, front), v3(x1, low, back), v3(x1, high, back), v3(x1, high, front))
+    m.quad(v3(x1, low, back), v3(x0, low, back), v3(x0, high, back), v3(x1, high, back))
+    m.quad(v3(x0, low, back), v3(x0, low, front), v3(x0, high, front), v3(x0, high, back))
+    m.mesh
+}
+
+/// The slab under a room and the ceiling over it. Both reach a little into the walls.
+priv fn slab_and_ceiling(p: Plan, room: u64) -> (stage.Mesh, stage.Mesh) {
+    let r = p.rooms[room].clone()
+    let e: f32 = 0.02
+    let slab = Maker.new(PLASTER)
+    slab.block(v3(r.x0 - e, -ROOM_UNDER, r.back - e), v3(r.x1 + e, -PARQUET - 0.001, r.front + e), 0.0)
+    let ceiling = Maker.new(PAINT)
+    ceiling.block(v3(r.x0 - e, p.clear, r.back - e), v3(r.x1 + e, p.clear + ROOM_OVER, r.front + e), 0.0)
+    (slab.mesh, ceiling.mesh)
+}
+
+/// Where a moulding must stop on each face: at architraves and at the mantel.
+priv fn stops(p: Plan, faces: [Face]) -> Vec<Vec<(f32, f32)>> {
+    let out: Vec<Vec<(f32, f32)>> = []
+    for f in faces {
+        let list: Vec<(f32, f32)> = []
+        for g in f.gaps {
+            match g.kind {
+                .Mantel(i) => {
+                    let (mid, half) = ((g.from + g.to) * 0.5, p.chimneys[i].mantel_width * 0.5 - 0.02)
+                    list.push((mid - half, mid + half))
+                }
+                _ => list.push((g.from - ARCHITRAVE_OUT - 0.004, g.to + ARCHITRAVE_OUT + 0.004))
+            }
+        }
+        out.push(move list)
+    }
+    out
+}
+
+/// Free stretches of one face between its stops.
+priv fn free_spans(length: f32, stop: [(f32, f32)]) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let x: f32 = 0.0
+    for s in stop {
+        if s.0 - x > 0.004 { out.push((x, s.0)) }
+        x = std.f32.max(x, s.1)
+    }
+    if length - x > 0.004 { out.push((x, length)) }
+    out
+}
+
+/// Runs a moulding round the room at height `y`, mitred in every corner and cut at the stops.
+priv fn run_round(mut m: Maker, faces: [Face], stop: [Vec<(f32, f32)>], section: [math.Vec2], y: f32) {
+    let runs: Vec<Vec<math.Vec3>> = []
+    // True while the last run still touches the end of the face before.
+    let joined = false
+    let from_start = false
+    for i in 0..faces.len() {
+        let f = faces[i].frame
+        let spans = free_spans(faces[i].length, stop[i])
+        let reached = false
+        for s in spans {
+            let (a, b) = (f.point(v3(s.0, y, 0.0)), f.point(v3(s.1, y, 0.0)))
+            if s.0 == 0.0 && joined {
+                let last = runs.len() - 1
+                runs[last].push(b)
+            } else {
+                if i == 0 && s.0 == 0.0 { from_start = true }
+                runs.push([a, b])
+            }
+            reached = s.1 == faces[i].length
+        }
+        joined = reached
+    }
+    if joined && from_start {
+        if runs.len() == 1 {
+            m.sweep(Sweep { section: section.to_vec(), path: runs[0].clone(), path_closed: true })
+            return
+        }
+        // The last run goes on round the first corner.
+        let first: Vec<math.Vec3> = runs[0].clone()
+        let last = runs.len() - 1
+        for q in first { runs[last].push(q) }
+        let _ = std.Vec.try_remove(mut runs, 0)
+    }
+    for path in runs {
+        m.next_piece()
+        m.sweep(Sweep { section: section.to_vec(), path: path.clone() })
+    }
+}
+
+/// How a free stretch of wall is divided: left edges and widths of the panels. Narrow, wide, narrow.
+priv fn panel_spans(from: f32, to: f32) -> Vec<(f32, f32)> {
+    let length = to - from
+    let out: Vec<(f32, f32)> = []
+    if length < 2.0 * MARGIN + 0.10 { return out }
+    let narrow = std.f32.clamp(length * 0.121, 0.18, 0.26)
+    let wides: u64 = if length <= 1.1 { 0 } else if length <= 3.2 { 1 } else { std.f32.ceil(length / 2.6).to_u64() }
+    if wides == 0 {
+        out.push((from + MARGIN, length - 2.0 * MARGIN))
+        return out
+    }
+    let count = wides.to_f32()
+    let wide = (length - (count + 1.0) * narrow - (2.0 * count + 2.0) * MARGIN) / count
+    if wide < 0.34 {
+        out.push((from + MARGIN, length - 2.0 * MARGIN))
+        return out
+    }
+    let x = from + MARGIN
+    for i in 0..2 * wides + 1 {
+        let w = if i % 2 == 0 { narrow } else { wide }
+        out.push((x, w))
+        x += w + MARGIN
+    }
+    out
+}
+
+/// A closed frame of moulding on a wall, clockwise as seen from the room. `notch` steps its corners inwards.
+priv fn panel_frame(mut m: Maker, f: Frame, x: f32, y: f32, w: f32, h: f32, notch: f32, section: [math.Vec2]) {
+    let (a, b, c, d) = (x, x + w, y, y + h)
+    let n = notch
+    let flat: Vec<math.Vec2> = if n > 0.0 {
+        [
+            v2(a, c + n), v2(a, d - n), v2(a + n, d - n), v2(a + n, d), v2(b - n, d), v2(b - n, d - n), v2(b, d - n), v2(b, c + n),
+            v2(b - n, c + n), v2(b - n, c), v2(a + n, c), v2(a + n, c + n),
+        ]
+    } else {
+        [v2(a, c), v2(a, d), v2(b, d), v2(b, c)]
+    }
+    m.next_piece()
+    m.sweep(Sweep { section: section.to_vec(), path: [f.point(v3(q.x, q.y, 0.0)) for q in flat], path_closed: true, up: f.z })
+}
+
+/// What panels a room gets.
+@derive(Copy, Eq)
+pub enum PanelStyle { None, Dado, Plain, Rich }
+
+/// Panels on the dado and on the field, with the same divisions. Returns places for the bosses in stepped corners.
+priv fn wall_panels(mut m: Maker, p: Plan, faces: [Face], stop: [Vec<(f32, f32)>], style: PanelStyle, skirting: f32, dado: f32, drop: f32, radiator: Option<(u64, f32, f32)>) -> Vec<Frame> {
+    let bosses: Vec<Frame> = []
+    if style == .None { return bosses }
+    let mould = panel_mould()
+    let rod = panel_rod()
+    let field_low = dado + MARGIN
+    let field_high = p.clear - drop - MARGIN
+    for i in 0..faces.len() {
+        if faces[i].breast { continue }
+        let f = faces[i].frame
+        for s in free_spans(faces[i].length, stop[i]) {
+            for (x, w) in panel_spans(s.0, s.1) {
+                let (y0, y1) = (skirting + MARGIN, dado - 0.07 - MARGIN)
+                // Plain wall behind a radiator: its pipes never cut a panel.
+                let hidden = if radiator is .Some(spot) { spot.0 == i && spot.1 == s.0 } else { false }
+                if !hidden { panel_frame(mut m, f, x, y0, w, y1 - y0, 0.0, mould) }
+                if style == .Dado { continue }
+                let wide = w > 0.5 && style == .Rich
+                let notch: f32 = if wide { 0.062 } else { 0.0 }
+                panel_frame(mut m, f, x, field_low, w, field_high - field_low, notch, mould)
+                if !wide { continue }
+                panel_frame(mut m, f, x + 0.115, field_low + 0.115, w - 0.23, field_high - field_low - 0.23, 0.0, rod)
+                for q in [v2(x, field_low), v2(x + w, field_low), v2(x, field_high), v2(x + w, field_high)] {
+                    let dx = if q.x > x { -0.029 } else { 0.029f32 }
+                    let dy = if q.y > field_low { -0.029 } else { 0.029f32 }
+                    bosses.push(Frame { origin: f.point(v3(q.x + dx, q.y + dy, 0.0)), ..f })
+                }
+            }
+        }
+    }
+    // Over a door, where the wall leaves room for it.
+    for f in faces {
+        for g in f.gaps {
+            if !(g.kind is .Door(_)) || style == .Dado { continue }
+            let low = g.head + ARCHITRAVE_OUT + MARGIN
+            if field_high - low < 0.25 { continue }
+            panel_frame(mut m, f.frame, g.from - ARCHITRAVE_OUT, low, g.to - g.from + 2.0 * ARCHITRAVE_OUT, field_high - low, 0.0, mould)
+        }
+    }
+    bosses
+}
+
+/// Square block with a turned flower, for the stepped corner of a panel. Lies on z = 0.
+priv fn panel_boss(detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    m.block(v3(-0.026, -0.026, -0.002), v3(0.026, 0.026, 0.008), 0.0015)
+    if detail == .Near {
+        let up = Frame { origin: v3(0.0, 0.0, 0.008), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }
+        m.lathe(up, line_mm([22.0, 0.0, 21.0, 3.0, 18.5, 4.0, 16.0, 2.5, 13.0, 2.0, 10.0, 5.5, 5.5, 8.0, 0.0, 8.8]), 14)
+    }
+    m.mesh
+}
+
+// Plaster.
+
+@derive(Copy, Eq)
+pub enum CorniceStyle { None, Simple, Upper, Noble }
+
+priv fn cornice_drop(c: CorniceStyle) -> f32 {
+    match c {
+        .None => 0.0
+        .Simple => 0.08
+        .Upper => 0.17
+        .Noble => 0.27
+    }
+}
+
+priv fn cornice_reach(c: CorniceStyle) -> f32 {
+    match c {
+        .None => 0.0
+        .Simple => 0.08
+        .Upper => 0.20
+        .Noble => 0.33
+    }
+}
+
+/// The smooth cornice, and the line on the ceiling in front of it, which is painted another colour.
+priv fn cornice_meshes(p: Plan, faces: [Face], c: CorniceStyle) -> (stage.Mesh, stage.Mesh) {
+    let m = Maker.new(PAINT)
+    let line = Maker.new(PAINT)
+    if c == .None { return (m.mesh, line.mesh) }
+    let section = match c {
+        .Noble => cornice_section(cornice_noble())
+        .Upper => cornice_section(cornice_upper())
+        _ => cornice_section(cornice_simple())
+    }
+    let path = [f.frame.point(v3(0.0, p.clear, 0.0)) for f in faces]
+    m.crease = 0.5
+    m.sweep(Sweep { section, path: path.clone(), path_closed: true })
+    if c != .Simple {
+        let r = cornice_reach(c)
+        line.sweep(Sweep { section: rectangle(v2(r - 0.004, -0.0015), v2(r + r * 0.24, 0.002)), path: path.clone(), path_closed: true })
+        let x = r * 1.38
+        let small = [v2(x, 0.002), v2(x, -0.004), v2(x + 0.004, -0.006), v2(x + 0.008, -0.011), v2(x + 0.014, -0.013), v2(x + 0.020, -0.011), v2(x + 0.023, -0.006), v2(x + 0.027, -0.004), v2(x + 0.027, 0.002)]
+        m.sweep(Sweep { section: small.to_vec(), path: path.clone(), path_closed: true })
+    }
+    (m.mesh, line.mesh)
+}
+
+/// One carved row of a cornice: what, where on the section, and how long a repeat should be.
+priv struct CarvedRow {
+    carving: Carving
+    line: Vec<math.Vec2>
+    pitch: f32
+    /// Half the width of the leaf that covers each corner; 0 leaves the corner plain.
+    corner: f32
+}
+
+priv fn carved_rows(c: CorniceStyle) -> Vec<CarvedRow> {
+    match c {
+        .Noble => [
+            CarvedRow { carving: .Bead, line: under_ceiling([20.0, 262.5, 24.5, 260.5, 26.5, 254.5, 24.5, 248.5, 20.0, 246.5]), pitch: 0.044, corner: 0.0 },
+            CarvedRow { carving: .Egg, line: under_ceiling([50.0, 210.0, 60.0, 207.0, 69.0, 200.0, 75.0, 190.0, 78.0, 178.0, 78.0, 171.0]), pitch: 0.056, corner: 0.034 },
+            CarvedRow { carving: .Leaf, line: under_ceiling([222.0, 33.0, 238.0, 31.0, 252.0, 25.0, 262.0, 16.0, 268.0, 8.0]), pitch: 0.060, corner: 0.036 },
+        ]
+        .Upper => [
+            CarvedRow { carving: .Bead, line: under_ceiling([15.0, 163.5, 19.0, 161.5, 21.0, 156.5, 19.0, 151.5, 15.0, 149.5]), pitch: 0.040, corner: 0.0 },
+            CarvedRow { carving: .Leaf, line: under_ceiling([124.0, 30.0, 138.0, 29.0, 150.0, 24.0, 160.0, 16.0, 166.0, 8.0]), pitch: 0.054, corner: 0.032 },
+        ]
+        _ => []
+    }
+}
+
+priv fn under_ceiling(points: [f32]) -> Vec<math.Vec2> { [v2(q.x, -q.y) for q in line_mm(points)] }
+
+/// Copies of carved repeats and corner leaves round the whole cornice.
+priv fn carve_cornice(mut model: stage.Model, p: Plan, faces: [Face], c: CorniceStyle, tint: stage.Color) -> Vec<stage.Placement> {
+    let copies: Vec<stage.Placement> = []
+    for row in carved_rows(c) {
+        let reach: f32 = 0.0
+        for q in row.line { reach = std.f32.max(reach, q.x) }
+        // Walls of different length need slightly different repeats.
+        let known: Vec<(f32, stage.PartId)> = []
+        let leaves: [Option<stage.PartId>; 2] = [.None, .None]
+        for i in 0..faces.len() {
+            let f = faces[i].frame
+            let turn = turn_to(f.z)
+            let hollow_start = faces[(i + faces.len() - 1) % faces.len()].hollow_end
+            let hollow_end = faces[i].hollow_end
+            let edge = row.corner * 0.8
+            let from = if hollow_start { reach + edge } else { edge - reach }
+            let to = faces[i].length - if hollow_end { reach + edge } else { edge - reach }
+            let count = std.f32.round((to - from) / row.pitch)
+            if count >= 1.0 && to - from > row.pitch * 0.6 {
+                let pitch = (to - from) / count
+                let found = for k in known { if (k.0 - pitch).abs() < 0.00002 { break Option.Some(k.1) } } else { Option.None }
+                let part = match found {
+                    .Some(id) => id
+                    .None => {
+                        let id = model.add(carved_repeat(row.carving, row.line, pitch, PAINT), .Solid)
+                        known.push((pitch, id))
+                        id
+                    }
+                }
+                for k in 0..count.to_u64() {
+                    copies.push(stage.Placement { part, position: f.point(v3(from + k.to_f32() * pitch, p.clear, 0.0)), rotation: turn, tint })
+                }
+            }
+            if row.corner > 0.0 {
+                let which: u64 = if hollow_end { 0 } else { 1 }
+                let part = match leaves[which] {
+                    .Some(id) => id
+                    .None => {
+                        let id = model.add(corner_leaf(row.line, hollow_end, row.corner, PAINT), .Solid)
+                        leaves[which] = .Some(id)
+                        id
+                    }
+                }
+                copies.push(stage.Placement { part, position: f.point(v3(faces[i].length, p.clear, 0.0)), rotation: turn, tint })
+            }
+        }
+    }
+    copies
+}
+
+priv fn rose_outline(size: f32) -> Vec<math.Vec2> {
+    let line = line_mm([
+        0.0, 70.0, 22.0, 70.0, 34.0, 62.0, 44.0, 48.0, 60.0, 44.0, 110.0, 42.0, 150.0, 34.0, 170.0, 24.0, 186.0, 20.0, 196.0, 24.0, 206.0, 24.0,
+        214.0, 18.0, 230.0, 14.0, 290.0, 12.0, 340.0, 12.0, 352.0, 20.0, 366.0, 26.0, 382.0, 26.0, 394.0, 20.0, 404.0, 12.0, 420.0, 9.0, 436.0, 9.0,
+        446.0, 6.0, 450.0, 0.0,
+    ])
+    [v2(q.x * size, -q.y * size) for q in line]
+}
+
+/// Ceiling rose around the origin, hanging down from y = 0, with the hook for a chandelier. `radius` is 0.45 in a salon.
+pub fn ceiling_rose(radius: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let size = radius / 0.45
+    let near = detail == .Near
+    m.lathe(Frame {}, rose_outline(size), if near { 56 } else { 20 })
+    if !near { return m.mesh }
+    // Sixteen acanthus leaves round the middle, and a ring of small ones on the outer band.
+    for i in 0..16u64 { rose_leaf(mut m, i.to_f32() / 16.0 * TURN, size, 0.058, 0.200, 0.47, 0.018) }
+    for i in 0..32u64 { rose_leaf(mut m, (i.to_f32() + 0.5) / 32.0 * TURN, size, 0.232, 0.338, 0.42, 0.011) }
+    for i in 0..48u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / 48.0 * TURN)
+        let at = Frame { origin: v3(s * 0.428 * size, -0.007 * size, c * 0.428 * size), y: math.Vec3.Y.neg(), z: math.Vec3.Z.neg(), ..Frame {} }
+        m.lathe(at, line_mm([9.0, 0.0, 8.0, 5.0, 4.5, 8.0, 0.0, 9.0]), 7)
+    }
+    m.paint(BRASS)
+    m.lathe(Frame {}, line_mm([0.0, -84.0, 10.0, -84.0, 15.0, -80.0, 17.0, -72.0, 17.0, -66.0]), 16)
+    let ring = [v3(0.0, q.y - 0.098, q.x) for q in circle(math.Vec2.ZERO, 0.014, 14)]
+    m.sweep(Sweep { section: circle(math.Vec2.ZERO, 0.003, 6), path: ring, path_closed: true, up: math.Vec3.X })
+    m.mesh
+}
+
+/// A leaf lying under the rose from radius `from` to `to`, `wide` in shares of its spacing.
+priv fn rose_leaf(mut m: Maker, angle: f32, size: f32, from: f32, to: f32, wide: f32, high: f32) {
+    let outline = rose_outline(1.0)
+    let rows: u64 = 8
+    let steps = [-1.0f32, -0.72, -0.4, -0.14, 0.0, 0.14, 0.4, 0.72, 1.0]
+    let spacing = if from < 0.1 { TURN / 16.0 } else { TURN / 32.0 }
+    let points: Vec<math.Vec3> = []
+    for r in 0..=rows {
+        let t = r.to_f32() / rows.to_f32()
+        let radius = std.f32.lerp(from, to, t)
+        let base = height_at(outline, radius)
+        // Three pairs of lobes, then a point that curls away from the ceiling.
+        let width = wide * spacing * radius * (0.62 + 0.38 * std.f32.sin(t * 2.6 + 0.3)) * (1.0 + 0.16 * std.f32.cos(t * 20.0)) * std.f32.sqrt(std.f32.max(0.0, 1.0 - std.f32.pow(t, 5.0)))
+        for s in steps {
+            let d = s.abs()
+            let dome = std.f32.sqrt(1.0 - d * d * 0.98)
+            let vein = 1.0 - 0.35 * std.f32.exp(-std.f32.pow((d - 0.4) / 0.16, 2.0))
+            let h = if d == 1.0 || r == rows { 0.0004 } else { high * dome * vein * (0.55 + 0.45 * std.f32.sin(t * 2.4)) + (if d == 0.0 { 0.0025 } else { 0.0 }) }
+            let (sn, cs) = std.f32.sin_cos(angle)
+            let side = -s * width
+            let y = base - h
+            points.push(v3(radius * cs - side * sn, y, radius * sn + side * cs).scale(size))
+        }
+    }
+    put_sheet(mut m, points, steps.len(), rows + 1)
+}
+
+priv fn height_at(line: [math.Vec2], x: f32) -> f32 {
+    for i in 1..line.len() {
+        if x <= line[i].x && line[i].x > line[i - 1].x { return std.f32.lerp(line[i - 1].y, line[i].y, (x - line[i - 1].x) / (line[i].x - line[i - 1].x)) }
+    }
+    0.0
+}

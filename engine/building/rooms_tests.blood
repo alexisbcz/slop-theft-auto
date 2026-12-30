@@ -1,0 +1,231 @@
+namespace building
+
+priv fn both_plans() -> Vec<Plan> { [plan_rich(), plan_small()] }
+
+priv fn near_to(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+
+test "rooms do not overlap and every opening joins the rooms it names" {
+    for p in both_plans() {
+        for i in 0..p.rooms.len() {
+            for j in 0..i {
+                let (a, b) = (p.rooms[i].clone(), p.rooms[j].clone())
+                let wide = std.f32.min(a.x1, b.x1) - std.f32.max(a.x0, b.x0)
+                let deep = std.f32.min(a.front, b.front) - std.f32.max(a.back, b.back)
+                assert wide < 0.001 || deep < 0.001
+            }
+        }
+        // A door shows as a gap in both rooms, a window in its own.
+        let found: Vec<u64> = Vec.filled(p.doors.len(), 0u64)
+        let seen: Vec<u64> = Vec.filled(p.windows.len(), 0u64)
+        for i in 0..p.rooms.len() {
+            for f in faces_of(p, i) {
+                let last: f32 = 0.0
+                for g in f.gaps {
+                    assert g.from >= 0.0 && g.to <= f.length
+                    match g.kind {
+                        .Door(d) => found[d] += 1
+                        .Window(w) => if p.windows[w].room == i { seen[w] += 1 }
+                        .Mantel(_) => {}
+                    }
+                    if p.rooms[i].kind != .Stair && p.rooms[i].kind != .Court {
+                        assert g.from >= last
+                        last = g.to
+                    }
+                }
+            }
+        }
+        for n in found { assert n == 2 }
+        for n in seen { assert n >= 1 }
+    }
+}
+
+test "the stair cages have the size their stairs need" {
+    let p = plan_rich()
+    let main = p.rooms[p.find("main_stair")].clone()
+    assert near_to(main.x1 - main.x0, 3.4, 0.001) && near_to(main.front - main.back, 4.65, 0.001)
+    for q in both_plans() {
+        let s = q.rooms[q.find("service_stair")].clone()
+        assert s.x1 - s.x0 > 2.749 && near_to(s.front - s.back, 2.6, 0.001)
+    }
+}
+
+test "every room but a court can be reached" {
+    for p in both_plans() {
+        let reached: Vec<bool> = [r.kind == .Court for r in p.rooms]
+        reached[p.find("main_stair")] = true
+        for _ in 0..p.rooms.len() {
+            for d in p.doors {
+                if reached[d.rooms.0] || reached[d.rooms.1] {
+                    reached[d.rooms.0] = true
+                    reached[d.rooms.1] = true
+                }
+            }
+        }
+        for r in reached { assert r }
+    }
+}
+
+/// Distance along a ray to a triangle, and whether it meets the front.
+priv fn meets(from: math.Vec3, to: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> Option<(f32, bool)> {
+    let (e, g) = (b.sub(a), c.sub(a))
+    let h = to.cross(g)
+    let det = e.dot(h)
+    if det.abs() < 1e-9 { return .None }
+    let s = from.sub(a)
+    let u = s.dot(h) / det
+    let q = s.cross(e)
+    let v = to.dot(q) / det
+    let t = g.dot(q) / det
+    // A hair of slack, as two triangles share each edge.
+    if u < -1e-5 || v < -1e-5 || u + v > 1.00001 || t < 1e-4 { return .None }
+    .Some((t, det > 0.0))
+}
+
+test "no light leaks into a room except through its windows" {
+    for p in both_plans() {
+        let all = Maker.new(PLASTER)
+        all.append(outer_shell(p), Frame {})
+        for i in 0..p.rooms.len() {
+            let s = wall_shell(p, i, 1.0, PAINT)
+            all.append(s.lower.mesh, Frame {})
+            all.append(s.upper.mesh, Frame {})
+            all.append(s.rest.mesh, Frame {})
+            if !p.rooms[i].has_floor() { continue }
+            let (slab, ceiling) = slab_and_ceiling(p, i)
+            all.append(slab, Frame {})
+            all.append(ceiling, Frame {})
+        }
+        // Shutters over every window, down to the slab as the boards of the recess are not drawn here; a stair is open above and below, so it is left out.
+        for w in p.windows {
+            let f = w.outer_frame()
+            let (h, b) = (w.width * 0.5 + 0.01, w.back() + 0.002)
+            all.quad(f.point(v3(h, -TUCK - 0.01, -b)), f.point(v3(-h, -TUCK - 0.01, -b)), f.point(v3(-h, w.height + 0.01, -b)), f.point(v3(h, w.height + 0.01, -b)))
+        }
+        for i in 0..p.rooms.len() {
+            if !p.rooms[i].has_floor() { continue }
+            let eye = p.rooms[i].middle().add(v3(0.11, 1.37, 0.07))
+            for k in 0..150u32 {
+                let (y, turn) = (1.0 - 2.0 * (k.to_f32() + 0.5) / 150.0, k.to_f32() * 2.3999632)
+                let r = std.f32.sqrt(1.0 - y * y)
+                let way = v3(r * std.f32.cos(turn), y, r * std.f32.sin(turn))
+                let nearest: f32 = 1e30
+                let front = false
+                let n: u64 = 0
+                while n < all.mesh.indices.len() {
+                    let (a, b, c) = (all.mesh.indices[n].to_u64(), all.mesh.indices[n + 1].to_u64(), all.mesh.indices[n + 2].to_u64())
+                    if meets(eye, way, all.mesh.vertices[a].position, all.mesh.vertices[b].position, all.mesh.vertices[c].position) is .Some(hit) {
+                        // Two faces back to back in one plane are closed from both sides.
+                        if (hit.0 - nearest).abs() < 0.0005 {
+                            front = front || hit.1
+                        } else if hit.0 < nearest {
+                            nearest = hit.0
+                            front = hit.1
+                        }
+                    }
+                    n += 3
+                }
+                // Through a door into a stair the ray may leave by the open cage.
+                let end = eye.add(way.scale(std.f32.min(nearest, 100.0)))
+                let by_stair = for q in p.rooms { if q.kind == .Stair && crosses(q, eye, end) { break true } } else { false }
+                assert front || by_stair
+            }
+        }
+    }
+}
+
+priv fn crosses(r: Room, a: math.Vec3, b: math.Vec3) -> bool {
+    for i in 0..400u64 {
+        let q = a.lerp(b, i.to_f32() / 400.0)
+        if q.x > r.x0 && q.x < r.x1 && q.z < r.front && q.z > r.back { return true }
+    }
+    false
+}
+
+test "the boards of every floor cover it once" {
+    for p in both_plans() {
+        for i in 0..p.rooms.len() {
+            let r = p.rooms[i].clone()
+            if !r.has_floor() { continue }
+            let sum: f32 = 0.0
+            for q in floor_pieces(p, i, FloorSizes {}) { sum += signed_area(q.outline) }
+            let hole: f32 = 0.0
+            for c in p.chimneys { if c.room == i { hole += (c.hearth_width) * (c.breast + c.hearth_depth) } }
+            let want = (r.x1 - r.x0) * (r.front - r.back) - hole
+            assert near_to(sum, want, want * 0.002)
+        }
+    }
+}
+
+test "chevron tips meet on straight joint lines" {
+    let pieces = chevron(Patch { low: v2(0.0, 0.0), high: v2(4.4, 3.0) }, true, FloorSizes {})
+    // Every corner lies on one of the joint lines, and strips of neighbouring bays share their corners there.
+    for q in pieces {
+        for c in q.outline { assert near_to(c.x / 0.44, std.f32.round(c.x / 0.44), 0.001) }
+    }
+    let right = pieces[0].outline[1]
+    let shared = for q in pieces { if q.shape == 2 && q.outline.contains(right) { break true } } else { false }
+    let close = for q in pieces { if q.shape == 2 { let hit = for c in q.outline { if c.distance(right) < 0.0005 { break true } } else { false }
+        if hit { break true } } } else { false }
+    assert shared || close
+}
+
+test "panels keep their margin and share the wall evenly" {
+    let spans = panel_spans(0.0, 1.9)
+    assert spans.len() == 3
+    assert near_to(spans[0].0, 0.09, 0.0001) && near_to(spans[2].0 + spans[2].1, 1.81, 0.0001)
+    assert near_to(spans[0].1, 0.23, 0.001) && near_to(spans[1].1, 1.08, 0.002)
+    assert panel_spans(0.0, 0.2).is_empty()
+    assert panel_spans(0.0, 5.0).len() == 5
+}
+
+test "leaves shut in the opening and swing into the room" {
+    for p in both_plans() {
+        for d in p.doors {
+            let f = door_frame(p, d)
+            for k in 0..d.leaves() {
+                let reach = d.width / d.leaves().to_f32() * if d.leaf_on_right(k) { -1.0 } else { 1.0 }
+                let shut = door_leaf_frame(p, d, k, 0.0).point(v3(reach, 0.0, 0.0)).sub(f.origin)
+                let open = door_leaf_frame(p, d, k, 1.5707964).point(v3(reach, 0.0, 0.0)).sub(f.origin)
+                assert near_to(shut.dot(f.z), HINGE_OUT, 0.001)
+                assert near_to(open.dot(f.z), reach.abs() + HINGE_OUT, 0.001)
+                // The swing ends inside the room it opens into.
+                let q = open.add(f.origin)
+                assert q.x > p.rooms[d.into].x0 - 0.01 && q.x < p.rooms[d.into].x1 + 0.01
+                assert q.z < p.rooms[d.into].front + 0.01 && q.z > p.rooms[d.into].back - 0.01
+            }
+        }
+    }
+}
+
+test "collision boxes leave the rooms and the doorways free" {
+    for p in both_plans() {
+        let boxes = room_solids(p)
+        for r in p.rooms { for s in p.walls { assert !holds(s, r.middle().add(v3(0.0, 1.0, 0.0))) } }
+        for d in p.doors {
+            let m = (d.near + d.far) * 0.5
+            let q = if d.along_x { v3(d.center, 1.0, m) } else { v3(m, 1.0, d.center) }
+            for s in boxes { assert !holds(s, q) }
+            let above = for s in boxes { if holds(s, q.add(v3(0.0, d.height - 0.9, 0.0))) { break true } } else { false }
+            assert above
+        }
+    }
+}
+
+priv fn holds(s: RoomSolid, q: math.Vec3) -> bool { q.x > s.low.x && q.x < s.high.x && q.y > s.low.y && q.y < s.high.y && q.z > s.low.z && q.z < s.high.z }
+
+priv fn room_drawn(m: stage.Model, copies: [stage.Placement]) -> u64 {
+    let sum: u64 = 0
+    for c in copies { sum += m.parts[c.part.index.to_u64()].index_count.to_u64() / 3 }
+    sum
+}
+
+test "the far version is a tenth of the near one" {
+    let p = plan_small()
+    let near = stage.Model.new()
+    let far = stage.Model.new()
+    let a = build_flat(mut near, p, .Near, 1)
+    let b = build_flat(mut far, p, .Far, 1)
+    let (many, few) = (room_drawn(near, a.rooms[0].copies) + room_drawn(near, a.rooms[0].above), room_drawn(far, b.rooms[0].copies) + room_drawn(far, b.rooms[0].above))
+    assert many < 250_000
+    assert few * 9 < many
+}

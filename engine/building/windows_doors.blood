@@ -1,0 +1,430 @@
+namespace building
+
+// Street doors: the carriage door with its small door, the two-leaf house door and the plain service door. All stand
+// on the frame of their opening and open inwards.
+
+/// Face of a door behind the wall face.
+pub const DOOR_BACK: f32 = 0.25
+
+/// From the framing towards the panel, and out from the face of the door: a heavy moulding that stands proud.
+const BOLECTION: [(f32, f32); 23] = [
+    (0.0, 0.0), (0.0, 11.6), (7.0, 11.6), (9.0, 8.6), (11.4, 8.0), (11.4, 11.6), (14.4, 14.2), (19.4, 14.0), (24.4, 10.6),
+    (28.4, 2.6), (29.4, -5.0), (32.4, -5.0), (33.4, -2.8), (35.4, -3.4), (35.8, -8.4), (40.4, -11.4), (41.4, -13.8),
+    (8.6, -13.8), (8.6, -9.0), (8.6, -5.0), (8.6, -2.0), (8.6, 0.0), (4.0, 0.0),
+]
+const COVER_STRIP: [(f32, f32); 11] = [
+    (-26.0, 0.0), (-26.0, 14.0), (-12.0, 14.0), (-10.5, 18.0), (-6.0, 21.2), (0.0, 22.5), (6.0, 21.2), (10.5, 18.0),
+    (12.0, 14.0), (26.0, 14.0), (26.0, 0.0),
+]
+
+/// Meshes of a leaf in the making, by colour.
+struct DoorWork { wood: Maker, bronze: Maker, iron: Maker, glass: Maker, near: bool }
+
+fn DoorWork.new(detail: Detail) -> DoorWork {
+    DoorWork { wood: Maker.new(PAINT), bronze: Maker.new(BRASS), iron: Maker.new(IRON), glass: Maker.new(GLASS), near: detail == .Near }
+}
+
+/// Old bronze: brown, bright only where hands touch it.
+fn bronze_colour() -> stage.Color { stage.Color { r: 0.62, g: 0.55, b: 0.46 } }
+
+fn DoorWork.pieces(move d: DoorWork) -> Vec<WindowPiece> {
+    [
+        WindowPiece { mesh: std.mem.replace(mut d.wood.mesh, stage.Mesh.new()), layer: .Solid, coat: .Painted },
+        WindowPiece { mesh: std.mem.replace(mut d.bronze.mesh, stage.Mesh.new()), layer: .Solid, coat: .Own(bronze_colour()) },
+        WindowPiece { mesh: std.mem.replace(mut d.iron.mesh, stage.Mesh.new()), layer: .Solid, coat: .Own(NO_TINT) },
+        WindowPiece { mesh: std.mem.replace(mut d.glass.mesh, stage.Mesh.new()), layer: .Glass, coat: .Own(NO_TINT) },
+    ]
+}
+
+fn DoorWork.join(mut d: DoorWork, other: DoorWork) {
+    d.wood.append(other.wood.mesh, Frame {})
+    d.bronze.append(other.bronze.mesh, Frame {})
+    d.iron.append(other.iron.mesh, Frame {})
+    d.glass.append(other.glass.mesh, Frame {})
+}
+
+/// A leaf drawn with its hinge side at x = 0 and its face at z = 0, put on its hinge.
+fn DoorWork.leaf(move d: DoorWork, x: f32, thick: f32, z: f32, hung_left: bool, carrier: Option<u64>, from: f32) -> WindowLeaf {
+    let pieces = (move d).pieces()
+    // The pins sit at the back of the leaf, so that it swings clear of the stone.
+    let to_hinge = v3(if hung_left { -from } else { from }, 0.0, thick)
+    for p in mut pieces { p.mesh = shifted(p.mesh, to_hinge, !hung_left) }
+    WindowLeaf { pieces, hinge: Frame.at(v3(x, 0.0, z - thick)), turn: if hung_left { 1.0 } else { -1.0 }, carrier }
+}
+
+/// Stiles left and right, and rails between them.
+fn DoorWork.framing(mut d: DoorWork, low: math.Vec2, high: math.Vec2, left: f32, right: f32, rails: [(f32, f32)], thick: f32) {
+    let b: f32 = if d.near { 0.0025 } else { 0.0 }
+    d.wood.next_piece()
+    d.wood.block(v3(low.x, low.y, -thick), v3(low.x + left, high.y, 0.0), b)
+    d.wood.next_piece()
+    d.wood.block(v3(high.x - right, low.y, -thick), v3(high.x, high.y, 0.0), b)
+    for r in rails {
+        d.wood.next_piece()
+        d.wood.block(v3(low.x + left, r.0, -thick), v3(high.x - right, r.1, 0.0), b)
+    }
+}
+
+@derive(Copy, Eq)
+enum DoorPanel { Raised, Double, Pyramid, Plain }
+
+/// A panel between framing: the heavy moulding, the board, and what is worked on it.
+fn DoorWork.panel(mut d: DoorWork, low: math.Vec2, high: math.Vec2, kind: DoorPanel) {
+    let m = std.mem.replace(mut d.wood, Maker.new(PAINT))
+    m.next_piece()
+    let ground: f32 = -0.0138
+    if d.near {
+        m.framed(drawn(BOLECTION, false), true, low, high, 0.0)
+    } else {
+        m.framed([v2(0.041, ground), v2(0.018, 0.013), v2(0.0, 0.0)], false, low, high, 0.0)
+    }
+    m.next_piece()
+    let edge: f32 = 0.041
+    match kind {
+        .Plain => m.facing(low.add(v2(edge, edge)), high.sub(v2(edge, edge)), ground)
+        .Raised => m.raised_field(low, high, 0.075, 0.034, ground, 0.004)
+        .Double => {
+            m.raised_field(low, high, 0.075, 0.034, ground, 0.004)
+            if d.near {
+                // A second, finer moulding inside the field.
+                let q = 0.075 + 0.034 + 0.03
+                let bead = [v2(0.0, 0.0), v2(0.0, 0.004), v2(0.004, 0.008), v2(0.010, 0.008), v2(0.014, 0.003), v2(0.018, 0.0)]
+                m.framed(right_way_round(bead), true, low.add(v2(q, q)), high.sub(v2(q, q)), 0.004)
+            }
+        }
+        .Pyramid => {
+            let (a, b) = (low.add(v2(0.07, 0.07)), high.sub(v2(0.07, 0.07)))
+            m.framed([v2(0.0, ground + 0.008), v2(0.0, ground), v2(-0.03, ground)], false, a, b, 0.0)
+            let base = ground + 0.008
+            let tip = v3((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0.020)
+            let c = [v3(a.x, a.y, base), v3(b.x, a.y, base), v3(b.x, b.y, base), v3(a.x, b.y, base)]
+            for i in 0..4u64 { m.flat(c[i], c[(i + 1) % 4], tip) }
+        }
+    }
+    // The back of the board, seen from the passage.
+    m.facing_in(low, high, -0.040)
+    d.wood = move m
+}
+
+/// A light in a door: moulding, glass and a cast grille in front of it.
+fn DoorWork.grilled_light(mut d: DoorWork, low: math.Vec2, high: math.Vec2, cell: f32, seed: u32) {
+    let m = std.mem.replace(mut d.wood, Maker.new(PAINT))
+    m.next_piece()
+    if d.near { m.framed(drawn(BOLECTION, false), true, low, high, 0.0) } else { m.framed([v2(0.041, -0.03), v2(0.018, 0.013), v2(0.0, 0.0)], false, low, high, 0.0) }
+    m.framed([v2(0.030, -0.012), v2(0.030, -0.045), v2(0.0, -0.045)], false, low, high, 0.0)
+    d.wood = move m
+    let edge: f32 = 0.034
+    let (a, b) = (low.add(v2(edge, edge)), high.sub(v2(edge, edge)))
+    let turn = window_shift(seed, 1, 0.004)
+    d.glass.next_piece()
+    d.glass.quad(v3(a.x, a.y, -0.036 + turn), v3(b.x, a.y, -0.036 - turn), v3(b.x, b.y, -0.036 - turn), v3(a.x, b.y, -0.036 + turn))
+    d.iron.grille(a, b, -0.014, cell, d.near)
+}
+
+/// A cast grille of rings held between bars, with leaves in the corners of each square.
+fn Maker.grille(mut m: Maker, low: math.Vec2, high: math.Vec2, z: f32, cell: f32, near: bool) {
+    let size = high.sub(low)
+    let columns = std.f32.max(1.0, std.f32.round(size.x / cell)).to_u64()
+    let rows = std.f32.max(1.0, std.f32.round(size.y / cell)).to_u64()
+    let (dx, dy) = (size.x / columns.to_f32(), size.y / rows.to_f32())
+    // From afar plain bars stand for the ornament, wide enough to let as little light through.
+    let half: f32 = if near { 0.005 } else { 0.021 }
+    let bar = [v2(-half, -0.005), v2(half, -0.005), v2(half, 0.003), v2(half * 0.4, 0.006), v2(-half * 0.4, 0.006), v2(-half, 0.003)]
+    for i in 0..=columns {
+        let x = low.x + dx * i.to_f32()
+        if near { m.stile(bar, x, z, low.y, high.y) } else { m.facing(v2(x - half, low.y), v2(x + half, high.y), z) }
+    }
+    if !near {
+        for j in 0..=rows { m.facing(v2(low.x, low.y + dy * j.to_f32() - half), v2(high.x, low.y + dy * j.to_f32() + half), z) }
+        return
+    }
+    for y in [low.y + half, high.y - half] { m.rail_up(bar, y, z, low.x, high.x) }
+    // One square is drawn once and copied, which keeps them all alike as castings are.
+    let one = Maker.new(IRON)
+    let r = std.f32.min(dx, dy) * 0.5
+    let thin = [v2(-0.0038, -0.004), v2(0.0038, -0.004), v2(0.0038, 0.002), v2(0.0, 0.005), v2(-0.0038, 0.002)]
+    one.sweep(Sweep { section: thin.to_vec(), path: [v3(p.x, p.y, 0.0) for p in circle(math.Vec2.ZERO, r * 0.56, 14)], path_closed: true, up: math.Vec3.Z })
+    one.turned_on(v3(0.0, 0.0, -0.004), math.Vec3.Z, [(r * 260.0, 0.0), (r * 260.0, 5.0), (r * 150.0, 9.0), (0.0, 11.0)], 8)
+    for k in 0..4u64 {
+        let q = (k.to_f32() + 0.5) * TURN * 0.25
+        let (s, c) = std.f32.sin_cos(q)
+        let way = v2(c, s)
+        let off = v2(-s, c)
+        let corner = v2(dx * 0.5 * if c > 0.0 { 1.0 } else { -1.0 }, dy * 0.5 * if s > 0.0 { 1.0 } else { -1.0 })
+        // A leaf from the ring into the corner.
+        let (p0, p1) = (way.scale(r * 0.56), corner.scale(0.97))
+        let mid = p0.lerp(p1, 0.45)
+        one.plate([p0.sub(off.scale(0.004)), mid.sub(off.scale(r * 0.17)), p1, mid.add(off.scale(r * 0.17)), p0.add(off.scale(0.004))], Frame.at(v3(0.0, 0.0, -0.003)), 0.006)
+        let axis = v2(std.f32.cos(k.to_f32() * TURN * 0.25), std.f32.sin(k.to_f32() * TURN * 0.25))
+        // Short stems tie the ring to the bars and to the next ring.
+        let far = if k % 2 == 0 { dx * 0.5 } else { dy * 0.5 }
+        one.sweep(Sweep { section: thin.to_vec(), path: [v3(axis.x * r * 0.26, axis.y * r * 0.26, 0.0), v3(axis.x * far, axis.y * far, 0.0)], up: math.Vec3.Z, caps: false })
+    }
+    for i in 0..columns {
+        for j in 0..rows { m.append(one.mesh, Frame.at(v3(low.x + dx * (i.to_f32() + 0.5), low.y + dy * (j.to_f32() + 0.5), z))) }
+    }
+}
+
+/// A bar to pull: two roses, two necks and a grip that swells in the middle. Upright, its middle at `at`.
+fn Maker.pull_bar(mut m: Maker, at: math.Vec3, length: f32) {
+    let h = length * 0.5
+    for s in [-1.0f32, 1.0] {
+        m.turned_on(at.add(v3(0.0, s * (h - 0.02), 0.0)), math.Vec3.Z, [(24.0, 0.0), (24.0, 4.0), (17.0, 8.0), (10.0, 12.0), (8.0, 30.0), (9.0, 52.0), (12.0, 60.0), (12.0, 70.0), (0.0, 76.0)], 12)
+    }
+    m.turned_on(at.add(v3(0.0, -h - 0.012, 0.062)), math.Vec3.Y, [
+        (0.0, 0.0), (8.0, 3.0), (10.0, 10.0), (6.0, 18.0), (9.0, 26.0), (9.5, h * 500.0), (12.0, h * 1000.0 - 22.0), (15.5, h * 1000.0 - 14.0),
+        (15.5, h * 1000.0 + 14.0), (12.0, h * 1000.0 + 22.0), (9.5, h * 1500.0), (9.0, h * 2000.0 - 2.0), (6.0, h * 2000.0 + 6.0), (10.0, h * 2000.0 + 14.0),
+        (8.0, h * 2000.0 + 21.0), (0.0, h * 2000.0 + 24.0),
+    ], 12)
+}
+
+fn Maker.door_knob(mut m: Maker, at: math.Vec3) {
+    m.turned_on(at, math.Vec3.Z, [(37.0, 0.0), (37.0, 3.0), (30.0, 8.0), (16.0, 12.0), (12.0, 22.0), (13.0, 34.0), (27.0, 44.0), (36.0, 54.0), (37.0, 60.0), (30.0, 68.0), (24.0, 69.0), (20.0, 73.0), (0.0, 76.0)], 20)
+}
+
+/// A heavy ring that hangs from a scalloped rose and strikes a stud.
+fn Maker.knocker(mut m: Maker, at: math.Vec3) {
+    // Rose: petals round a boss.
+    for k in 0..12u64 {
+        let (s, c) = std.f32.sin_cos(k.to_f32() / 12.0 * TURN)
+        m.turned_on(at.add(v3(c * 0.040, s * 0.040, 0.0)), math.Vec3.Z, [(13.0, 0.0), (12.0, 7.0), (7.0, 11.0), (0.0, 12.5)], 8)
+    }
+    m.turned_on(at, math.Vec3.Z, [(42.0, 0.0), (42.0, 8.0), (30.0, 13.0), (24.0, 12.0), (22.0, 20.0), (14.0, 28.0), (0.0, 31.0)], 16)
+    m.block(at.add(v3(-0.014, -0.036, 0.012)), at.add(v3(0.014, -0.014, 0.040)), 0.004)
+    // The ring grows thicker towards its foot.
+    let ring: Vec<math.Vec3> = []
+    for i in 0..24u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / 24.0 * TURN)
+        ring.push(at.add(v3(s * 0.078, -0.112 + c * 0.088, 0.027 - c * 0.004)))
+    }
+    m.sweep(Sweep { section: circle(math.Vec2.ZERO, 0.0095, 8), path: ring, path_closed: true, up: math.Vec3.Z })
+    let foot = at.add(v3(0.0, -0.200, 0.031))
+    m.turned_on(foot.sub(v3(0.026, 0.0, 0.0)), math.Vec3.X, [(9.0, 0.0), (13.0, 5.0), (10.5, 10.0), (17.0, 17.0), (18.5, 26.0), (17.0, 35.0), (10.5, 42.0), (13.0, 47.0), (9.0, 52.0)], 12)
+    m.turned_on(at.add(v3(0.0, -0.200, 0.0)), math.Vec3.Z, [(20.0, 0.0), (20.0, 4.0), (12.0, 8.0), (10.0, 13.0), (0.0, 14.0)], 12)
+}
+
+/// Letter plate with a flap, its middle at `at`.
+fn Maker.letter_plate(mut m: Maker, at: math.Vec3) {
+    m.block(at.add(v3(-0.125, -0.030, 0.0)), at.add(v3(0.125, 0.030, 0.005)), 0.0025)
+    m.block(at.add(v3(-0.105, -0.018, 0.005)), at.add(v3(0.105, 0.017, 0.009)), 0.002)
+    for s in [-1.0f32, 1.0] { m.turned_on(at.add(v3(s * 0.115, 0.0, 0.004)), math.Vec3.Z, [(4.5, 0.0), (3.5, 2.5), (0.0, 3.2)], 8) }
+}
+
+const LEAF_STILE: f32 = 0.15
+const WICKET_FOOT: f32 = 0.17
+const WICKET_TOP: f32 = 2.30
+const CARRIAGE_THICK: f32 = 0.065
+
+/// The small door for people, in the axes of its carriage leaf.
+fn wicket_work(leaf: f32, detail: Detail) -> DoorWork {
+    let d = DoorWork.new(detail)
+    let gap: f32 = 0.002
+    let (low, high) = (v2(LEAF_STILE + gap, WICKET_FOOT + gap), v2(leaf - LEAF_STILE - gap, WICKET_TOP - gap))
+    let side: f32 = 0.105
+    d.framing(low, high, side, side, [(low.y, low.y + 0.13), (0.88, 1.05), (high.y - 0.11, high.y)], 0.045)
+    d.panel(v2(low.x + side, low.y + 0.13), v2(high.x - side, 0.88), .Raised)
+    d.panel(v2(low.x + side, 1.05), v2(high.x - side, high.y - 0.11), .Double)
+    d
+}
+
+/// Two heavy leaves with a small door in the right one. Leaves: left, right, small door.
+pub fn carriage_door(width: f32, height: f32, detail: Detail) -> Joinery {
+    let near = detail == .Near
+    let wide = width * 0.5 - 0.002
+    let work = [carriage_work(wide, height, true, detail), carriage_work(wide, height, false, detail)]
+    let hook = LEAF_STILE + 0.002
+    let left = std.mem.replace(mut work[0], DoorWork.new(detail))
+    let same = wicket_work(wide, detail)
+    if near { same.bronze.pull_bar(v3(wide - LEAF_STILE - 0.054, 1.25, 0.0), 0.23) }
+    left.join(same)
+    let right = std.mem.replace(mut work[1], DoorWork.new(detail))
+    let small = wicket_work(wide, detail)
+    if near {
+        small.bronze.pull_bar(v3(wide - LEAF_STILE - 0.054, 1.25, 0.0), 0.23)
+        small.bronze.knocker(v3(wide * 0.5, 1.72, 0.004))
+        small.bronze.letter_plate(v3(wide * 0.5, 0.965, 0.0))
+        // Lock with its key hole cover.
+        small.bronze.turned_on(v3(wide - LEAF_STILE - 0.054, 1.02, 0.0), math.Vec3.Z, [(17.0, 0.0), (17.0, 3.0), (12.0, 5.5), (0.0, 7.0)], 14)
+    }
+    let z = -DOOR_BACK
+    let x = width * 0.5 - 0.004
+    let leaves: Vec<WindowLeaf> = [
+        (move left).leaf(-x, CARRIAGE_THICK, z, true, .None, 0.004),
+        (move right).leaf(x, CARRIAGE_THICK, z, false, .None, 0.004),
+        (move small).leaf(width * 0.5 - hook, 0.045, z, false, .Some(1), hook),
+    ]
+    let stone = Maker.new(GRANITE)
+    // The threshold, worn by wheels, and the iron strip the leaves shut against.
+    stone.block(v3(-width * 0.5, -0.02, -0.46), v3(width * 0.5, 0.012, 0.03), if near { 0.008 } else { 0.0 })
+    let iron = Maker.new(IRON)
+    if near { iron.block(v3(-width * 0.5, 0.0, z - CARRIAGE_THICK - 0.03), v3(width * 0.5, 0.022, z - CARRIAGE_THICK - 0.004), 0.003) }
+    Joinery { fixed: [piece_of(move stone, .Solid, .Own(NO_TINT)), piece_of(move iron, .Solid, .Own(NO_TINT))], leaves }
+}
+
+/// One leaf of a carriage door without what fills the place of the small door. Hinge side at x = 0.
+fn carriage_work(wide: f32, height: f32, strip: bool, detail: Detail) -> DoorWork {
+    let d = DoorWork.new(detail)
+    let near = detail == .Near
+    let foot: f32 = 0.018
+    let shelf = WICKET_TOP + 0.10
+    let head = height - 0.012
+    let light_top = head - 0.17
+    d.framing(v2(0.004, foot), v2(wide, head), LEAF_STILE - 0.004, LEAF_STILE, [(foot, WICKET_FOOT), (WICKET_TOP, shelf + 0.05), (light_top, head)], CARRIAGE_THICK)
+    // A rebate the small door shuts against, seen when it is open.
+    if near {
+        let stop = [v2(-0.01, -0.047), v2(-0.01, -CARRIAGE_THICK), v2(0.016, -CARRIAGE_THICK), v2(0.016, -0.047)]
+        d.wood.framed(right_way_round(stop), true, v2(LEAF_STILE, WICKET_FOOT), v2(wide - LEAF_STILE, WICKET_TOP), 0.0)
+        // A bead hides the joint.
+        let bead = [v2(-0.024, 0.0), v2(-0.002, 0.0), v2(-0.003, 0.007), v2(-0.009, 0.011), v2(-0.017, 0.010), v2(-0.022, 0.005)]
+        d.wood.framed(right_way_round(bead), true, v2(LEAF_STILE, WICKET_FOOT), v2(wide - LEAF_STILE, WICKET_TOP), 0.0)
+    }
+    // The shelf: a small cornice on two brackets.
+    let cornice = drawn([(0.0, 0.0), (0.0, -88.0), (8.0, -88.0), (10.0, -72.0), (24.0, -60.0), (28.0, -46.0), (46.0, -44.0), (48.0, -22.0), (58.0, -12.0), (60.0, -4.0), (54.0, 0.0)], false)
+    let clear: f32 = 0.034
+    if near {
+        d.wood.ledge(cornice, shelf + 0.01, 0.0, 0.004, wide - clear)
+        for x in [LEAF_STILE * 0.5, wide - LEAF_STILE * 0.62] { d.wood.small_bracket(v3(x, shelf - 0.078, 0.0)) }
+    } else {
+        d.wood.block(v3(0.004, shelf - 0.05, 0.0), v3(wide, shelf + 0.01, 0.055), 0.0)
+    }
+    if light_top - shelf - 0.05 > 0.25 {
+        d.grilled_light(v2(LEAF_STILE, shelf + 0.05), v2(wide - LEAF_STILE, light_top), 0.165, if strip { 3 } else { 4 })
+    } else {
+        d.panel(v2(LEAF_STILE, shelf + 0.05), v2(wide - LEAF_STILE, light_top), .Raised)
+    }
+    if near {
+        // Brass keeps boots and wheels off the paint.
+        d.bronze.block(v3(0.010, foot + 0.006, 0.0), v3(wide - if strip { 0.030 } else { 0.026 }, WICKET_FOOT - 0.030, 0.003), 0.001)
+        for i in 0..8u64 {
+            let x = std.f32.lerp(0.03, wide - 0.05, i.to_f32() / 7.0)
+            for y in [foot + 0.018, WICKET_FOOT - 0.042] { d.bronze.turned_on(v3(x, y, 0.0028), math.Vec3.Z, [(4.0, 0.0), (3.0, 1.8), (0.0, 2.4)], 6) }
+        }
+    }
+    if strip {
+        // The strip over the joint belongs to the leaf that shuts last. It has a foot and a small capital.
+        if near {
+            d.wood.stile(drawn(COVER_STRIP, false), wide, 0.0, foot, head)
+            d.wood.block(v3(wide - 0.036, foot, 0.0), v3(wide + 0.036, foot + 0.17, 0.027), 0.004)
+            d.wood.block(v3(wide - 0.032, shelf - 0.16, 0.0), v3(wide + 0.032, shelf - 0.145, 0.028), 0.003)
+            d.wood.block(v3(wide - 0.036, shelf - 0.09, 0.0), v3(wide + 0.036, shelf - 0.02, 0.036), 0.006)
+            d.wood.block(v3(wide - 0.042, shelf - 0.02, 0.0), v3(wide + 0.042, shelf + 0.012, 0.066), 0.004)
+        } else {
+            d.wood.block(v3(wide - 0.026, foot, 0.0), v3(wide + 0.026, head, 0.018), 0.0)
+        }
+    }
+    d
+}
+
+/// A scrolled wooden bracket under a shelf. `at` is the middle of its top, on the face of the door.
+fn Maker.small_bracket(mut m: Maker, at: math.Vec3) {
+    let side: Vec<math.Vec2> = [v2(0.0, 0.0), v2(0.046, 0.0), v2(0.046, -0.014)]
+    for p in bezier(v2(0.042, -0.018), v2(0.050, -0.060), v2(0.006, -0.050), v2(0.018, -0.105), 7) { side.push(p) }
+    side.push(v2(0.010, -0.125))
+    side.push(v2(0.0, -0.130))
+    // Drawn from the side, so it grows along the street.
+    m.plate(right_way_round(side), Frame { origin: at.add(v3(0.030, 0.0, 0.0)), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }, 0.060)
+}
+
+/// The two-leaf door of a house without a carriage way, one step above the pavement, with a light over it.
+/// Leaves: left, right.
+pub fn house_door(width: f32, height: f32, detail: Detail) -> Joinery {
+    let near = detail == .Near
+    let step = DOOR_STEP
+    let frame: f32 = 0.045
+    let light = std.f32.max(0.0, (height - step) * 0.165)
+    let bar: f32 = 0.085
+    let head = height - light - bar - frame
+    let wide = width * 0.5 - frame - 0.002
+    let leaves: Vec<WindowLeaf> = []
+    for side in 0..2u64 {
+        let d = DoorWork.new(detail)
+        let (low, high) = (v2(0.002, step + 0.008), v2(wide, head - 0.004))
+        let tall = high.y - low.y
+        let s: f32 = 0.105
+        // Shares of the height, read from a photograph.
+        let zones: [(f32, f32); 3] = [(0.085, 0.345), (0.40, 0.505), (0.565, 0.955)]
+        let y: [f32; 6] = [low.y + tall * zones[0].0, low.y + tall * zones[0].1, low.y + tall * zones[1].0, low.y + tall * zones[1].1, low.y + tall * zones[2].0, low.y + tall * zones[2].1]
+        d.framing(low, high, s, s, [(low.y, y[0]), (y[1], y[2]), (y[3], y[4]), (y[5], high.y)], 0.045)
+        d.panel(v2(low.x + s, y[0]), v2(high.x - s, y[1]), .Pyramid)
+        d.panel(v2(low.x + s, y[2]), v2(high.x - s, y[3]), .Raised)
+        d.grilled_light(v2(low.x + s, y[4]), v2(high.x - s, y[5]), 0.108, 20 + side.to_u32())
+        if near {
+            // A plinth board at the foot, bevelled to throw the rain off.
+            d.wood.ledge(drawn([(0.0, 130.0), (0.0, 0.0), (18.0, 0.0), (18.0, 112.0), (12.0, 122.0)], false), low.y, 0.0, low.x, high.x - 0.028)
+            d.iron.door_knob(v3((low.x + high.x) * 0.5, (y[3] + y[4]) * 0.5, 0.0))
+            if side == 0 {
+                d.wood.stile(drawn(COVER_STRIP, false), wide, 0.0, low.y, high.y)
+            } else {
+                d.bronze.block(v3(high.x - 0.082, y[1] + 0.06, 0.0), v3(high.x - 0.034, y[1] + 0.25, 0.004), 0.0015)
+                d.bronze.turned_on(v3(high.x - 0.058, y[1] + 0.19, 0.003), math.Vec3.Z, [(13.0, 0.0), (9.0, 5.0), (8.0, 20.0), (15.0, 30.0), (17.0, 38.0), (10.0, 45.0), (0.0, 46.0)], 12)
+            }
+        } else if side == 0 {
+            d.wood.block(v3(wide - 0.026, low.y, 0.0), v3(wide + 0.026, high.y, 0.018), 0.0)
+        }
+        let x = width * 0.5 - frame
+        leaves.push((move d).leaf(if side == 0 { -x } else { x }, 0.045, -DOOR_BACK, side == 0, .None, 0.0))
+    }
+    let d = DoorWork.new(detail)
+    let z = -DOOR_BACK
+    let half = width * 0.5
+    let b: f32 = if near { 0.003 } else { 0.0 }
+    for s in [-1.0f32, 1.0] { d.wood.block(v3(std.f32.min(s * half, s * (half - frame)), step, z - 0.08), v3(std.f32.max(s * half, s * (half - frame)), height, z + 0.012), b) }
+    d.wood.block(v3(frame - half, height - frame, z - 0.08), v3(half - frame, height, z + 0.012), b)
+    let over = DoorWork.new(detail)
+    over.framing(v2(frame - half, head), v2(half - frame, height - frame), 0.05, 0.05, [(head, head + bar)], 0.06)
+    if near { over.wood.ledge(drawn([(0.0, 0.0), (0.0, -78.0), (6.0, -78.0), (8.0, -62.0), (20.0, -50.0), (24.0, -34.0), (36.0, -30.0), (38.0, -10.0), (34.0, 0.0)], false), head + bar - 0.004, 0.0, frame - half, half - frame) }
+    if light > 0.1 { over.grilled_light(v2(frame - half + 0.05, head + bar), v2(half - frame - 0.05, height - frame), 0.13, 31) }
+    let at = Frame.at(v3(0.0, 0.0, z))
+    d.wood.append(over.wood.mesh, at)
+    d.iron.append(over.iron.mesh, at)
+    d.glass.append(over.glass.mesh, at)
+    let fixed = (move d).pieces()
+    let stone = Maker.new(GRANITE)
+    stone.block(v3(-half, -0.02, -0.46), v3(half, step, 0.10), if near { 0.012 } else { 0.0 })
+    fixed.push(piece_of(move stone, .Solid, .Own(NO_TINT)))
+    Joinery { fixed, leaves }
+}
+
+/// The plain door of a courtyard, a service stair or a cellar: one leaf, two when it is wide.
+pub fn service_door(width: f32, height: f32, detail: Detail) -> Joinery {
+    let near = detail == .Near
+    let frame: f32 = 0.05
+    let count: u64 = if width > 1.15 { 2 } else { 1 }
+    let wide = (width - frame * 2.0) / count.to_f32() - 0.002
+    let z: f32 = -0.16
+    let leaves: Vec<WindowLeaf> = []
+    for side in 0..count {
+        let d = DoorWork.new(detail)
+        let (low, high) = (v2(0.002, 0.02), v2(wide, height - frame - 0.004))
+        let s = std.f32.min(0.11, wide * 0.2)
+        let light = high.y - 0.52
+        d.framing(low, high, s, s, [(low.y, 0.20), (0.92, 1.06), (light - 0.10, light), (high.y - 0.12, high.y)], 0.04)
+        d.panel(v2(low.x + s, 0.20), v2(high.x - s, 0.92), .Plain)
+        d.panel(v2(low.x + s, 1.06), v2(high.x - s, light - 0.10), .Plain)
+        let (a, b) = (v2(low.x + s, light), v2(high.x - s, high.y - 0.12))
+        d.wood.framed(rectangle(v2(0.0, -0.030), v2(0.012, -0.006)), true, a, b, 0.0)
+        d.glass.quad(v3(a.x, a.y, -0.026), v3(b.x, a.y, -0.025), v3(b.x, b.y, -0.025), v3(a.x, b.y, -0.026))
+        for i in 1..5u64 {
+            let x = std.f32.lerp(a.x, b.x, i.to_f32() / 5.0)
+            if near { d.iron.tube([v3(x, a.y - 0.02, 0.006), v3(x, b.y + 0.02, 0.006)], 0.006, 6, math.Vec3.Z) } else { d.iron.facing(v2(x - 0.006, a.y), v2(x + 0.006, b.y), 0.006) }
+        }
+        if near {
+            for y in [a.y - 0.02, b.y + 0.02] { d.iron.block(v3(a.x - 0.01, y - 0.01, 0.0), v3(b.x + 0.01, y + 0.01, 0.010), 0.002) }
+            if side + 1 == count {
+                d.iron.pull_bar(v3(high.x - s * 0.5, 1.16, 0.0), 0.16)
+                d.iron.turned_on(v3(high.x - s * 0.5, 0.98, 0.0), math.Vec3.Z, [(15.0, 0.0), (15.0, 2.5), (0.0, 5.0)], 12)
+            }
+            for y in [0.24f32, high.y - 0.30] { d.iron.block(v3(low.x, y, 0.0), v3(low.x + 0.34, y + 0.036, 0.004), 0.001) }
+        }
+        if count == 2 && side == 0 { d.wood.block(v3(wide - 0.02, low.y, 0.0), v3(wide + 0.02, high.y, 0.012), if near { 0.004 } else { 0.0 }) }
+        let x = width * 0.5 - frame
+        leaves.push((move d).leaf(if side == 0 { -x } else { x }, 0.04, z, side == 0, .None, 0.0))
+    }
+    let wood = Maker.new(PAINT)
+    let b: f32 = if near { 0.003 } else { 0.0 }
+    for s in [-1.0f32, 1.0] { wood.block(v3(std.f32.min(s * width * 0.5, s * (width * 0.5 - frame)), 0.0, z - 0.07), v3(std.f32.max(s * width * 0.5, s * (width * 0.5 - frame)), height, z + 0.012), b) }
+    wood.block(v3(frame - width * 0.5, height - frame, z - 0.07), v3(width * 0.5 - frame, height, z + 0.012), b)
+    let stone = Maker.new(GRANITE)
+    stone.block(v3(-width * 0.5, -0.02, -0.42), v3(width * 0.5, 0.018, 0.06), if near { 0.006 } else { 0.0 })
+    Joinery { fixed: [piece_of(move wood, .Solid, .Painted), piece_of(move stone, .Solid, .Own(NO_TINT))], leaves }
+}

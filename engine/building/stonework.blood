@@ -1,0 +1,403 @@
+namespace building
+
+// The stone front of a house, described by numbers. `stonework_build` turns the numbers into meshes and copies.
+//
+// One front has its own axes: X along the street from its left end, Y up from the pavement, Z out from the wall face.
+// A house on a street corner is three fronts, each standing on its own `Frame`.
+
+/// Rustic: blocks parted by deep grooves. Smooth: blocks that only differ in tone. Render: a plain courtyard wall.
+@derive(Copy, Eq)
+pub enum StoneFinish { Rustic, Smooth, Render }
+
+/// What is carved round a window, from nothing to the richest.
+@derive(Copy, Eq)
+pub enum StoneSurround { Bare, Keystone, Architrave, Keyed, Cornice, Swollen, Pediment }
+
+/// Single: a shallow slab for one window. Long: a walkway past every window.
+@derive(Copy, Eq)
+pub enum StoneBalcony { None, Single, Long }
+
+/// What carries a long balcony: tall scrolled consoles beside the windows, or a row of small brackets.
+@derive(Copy, Eq)
+pub enum StoneSupport { Consoles, Modillions }
+
+@derive(Copy, Eq)
+pub enum StoneCrown { Dentils, Modillions, Cyma, Band }
+
+@derive(Copy, Eq)
+pub enum StoneEnd {
+    /// The house stops at a party wall, after a bare strip of this width.
+    Party(f32)
+    /// The next front starts here and turns away by 45 degrees.
+    Corner
+}
+
+/// The stone dress of one storey.
+@derive(Copy)
+pub struct StoneDress {
+    pub finish: StoneFinish = .Smooth
+    pub surround: StoneSurround = .Architrave
+    /// Width of the frame round the window.
+    pub architrave: f32 = 0.15
+    pub balcony: StoneBalcony = .None
+    pub support: StoneSupport = .Consoles
+    /// How far the balcony stands out from the wall.
+    pub reach: f32 = 0.0
+    /// A moulding whose top is this storey's floor. 0 for none.
+    pub string_height: f32 = 0.0
+    pub string_reach: f32 = 0.0
+}
+
+/// One window axis from the shop to the roof.
+@derive(Copy)
+pub struct StoneBay {
+    pub width: f32 = BAY
+    /// Width of its windows, when they differ from the storey's.
+    pub window: f32 = 0.0
+    /// Size of its street door. 0 when the bay has the storey's shop opening.
+    pub door_width: f32 = 0.0
+    pub door_height: f32 = 0.0
+}
+
+pub struct StoneStyle {
+    /// One for each storey of the facade, in the same order.
+    pub dress: Vec<StoneDress>
+    pub crown: StoneCrown
+    /// Upright joints of the rusticated floors are grooved too, as after about 1890.
+    pub upright_grooves: bool = false
+    /// Flat columns between the bays from this storey up to and including another. Equal numbers: none.
+    pub pilasters_from: u64 = 0
+    pub pilasters_to: u64 = 0
+    /// Every second pediment is a round one.
+    pub mixed_pediments: bool = false
+    /// Strips of long and short blocks beside a street corner.
+    pub quoins: bool = false
+    pub plinth: f32 = 1.0
+}
+
+pub struct Facade {
+    /// Left to right, as seen from the street.
+    pub bays: Vec<StoneBay>
+    /// Bottom to top. An attic is allowed and gets no wall.
+    pub storeys: Vec<Storey>
+    pub style: StoneStyle
+    pub eaves: f32 = EAVES
+    pub left: StoneEnd = .Party(0.4)
+    pub right: StoneEnd = .Party(0.4)
+    pub wall: f32 = STREET_WALL
+    pub seed: u32 = 1
+}
+
+/// A hole in the wall, for whoever makes its window, door or shopfront.
+pub struct StoneOpening {
+    pub storey: Storey
+    pub storey_index: u64
+    pub bay: u64
+    pub door: bool
+    /// Bottom centre of the hole on the wall face; x along the street, z out.
+    pub frame: Frame
+    pub width: f32
+    pub height: f32
+}
+
+/// Where a railing stands: on top of the slab, near its edge.
+pub struct StoneEdge {
+    pub path: Vec<math.Vec3>
+    pub storey_index: u64
+    pub balcony: StoneBalcony
+}
+
+/// How far a railing stands back from the edge of its slab.
+pub const RAIL_INSET: f32 = 0.06
+/// Fall of a balcony slab towards the street, so that rain runs off.
+const SLAB_FALL: f32 = 0.03
+/// Long balconies stop this far from a party line.
+const BALCONY_STOP: f32 = 0.35
+const SINGLE_BALCONY: f32 = 2.03
+/// Tangent of half the turn at a cut corner: how much a mitred moulding grows per metre it stands out.
+pub const CORNER_MITRE: f32 = 0.41421357
+
+pub fn StoneEnd.strip(e: StoneEnd) -> f32 {
+    match e {
+        .Party(w) => w
+        .Corner => 0.0
+    }
+}
+
+pub fn Facade.width(f: Facade) -> f32 {
+    let sum = f.left.strip() + f.right.strip()
+    for b in f.bays { sum += b.width }
+    sum
+}
+
+/// Middle of a bay, measured from the left end.
+pub fn Facade.axis(f: Facade, bay: u64) -> f32 {
+    let x = f.left.strip()
+    for i in 0..bay { x += f.bays[i].width }
+    x + f.bays[bay].width * 0.5
+}
+
+/// Storeys that have a stone wall, which is all but the attic.
+pub fn Facade.walls(f: Facade) -> u64 {
+    let n: u64 = 0
+    for s in f.storeys { if s.level != .Attic { n += 1 } }
+    n
+}
+
+/// Top of a storey's wall. The last one goes up to the roof.
+fn Facade.wall_top(f: Facade, storey: u64) -> f32 {
+    if storey + 1 == f.walls() { f.eaves } else { f.storeys[storey + 1].floor }
+}
+
+/// The hole of one bay on one storey, around the window axis.
+@derive(Copy)
+struct Hole { half: f32, bottom: f32, top: f32 }
+
+fn Facade.hole(f: Facade, storey: u64, bay: u64) -> Hole {
+    let s = f.storeys[storey]
+    let b = f.bays[bay]
+    if storey == 0 && b.door_width > 0.0 { return Hole { half: b.door_width * 0.5, bottom: 0.0, top: b.door_height } }
+    let width = if storey > 0 && b.window > 0.0 { b.window } else { s.opening_width }
+    Hole { half: width * 0.5, bottom: s.opening_bottom(), top: s.opening_top() }
+}
+
+/// Every hole in the wall, storey by storey from the ground up, left to right.
+pub fn opening_frames(f: Facade) -> Vec<StoneOpening> {
+    let out: Vec<StoneOpening> = []
+    for i in 0..f.walls() {
+        for b in 0..f.bays.len() {
+            let h = f.hole(i, b)
+            out.push(StoneOpening {
+                storey: f.storeys[i],
+                storey_index: i,
+                bay: b,
+                door: i == 0 && f.bays[b].door_width > 0.0,
+                frame: Frame.at(v3(f.axis(b), h.bottom, 0.0)),
+                width: h.half * 2.0,
+                height: h.top - h.bottom,
+            })
+        }
+    }
+    out
+}
+
+/// One path for each railing. At a corner a long path ends on the mitre, where the next front goes on.
+pub fn balcony_edges(f: Facade) -> Vec<StoneEdge> {
+    let out: Vec<StoneEdge> = []
+    for i in 0..f.walls() {
+        let d = f.style.dress[i]
+        let floor = f.storeys[i].floor
+        match d.balcony {
+            .None => {}
+            .Long => {
+                let z = d.reach - RAIL_INSET
+                let y = floor - SLAB_FALL * z / d.reach
+                let path: Vec<math.Vec3> = []
+                if f.left is .Corner {
+                    path.push(v3(-z * CORNER_MITRE, y, z))
+                } else {
+                    path.push(v3(BALCONY_STOP + RAIL_INSET, floor, 0.0))
+                    path.push(v3(BALCONY_STOP + RAIL_INSET, y, z))
+                }
+                if f.right is .Corner {
+                    path.push(v3(f.width() + z * CORNER_MITRE, y, z))
+                } else {
+                    path.push(v3(f.width() - BALCONY_STOP - RAIL_INSET, y, z))
+                    path.push(v3(f.width() - BALCONY_STOP - RAIL_INSET, floor, 0.0))
+                }
+                out.push(StoneEdge { path, storey_index: i, balcony: .Long })
+            }
+            .Single => {
+                for b in 0..f.bays.len() {
+                    let h = f.hole(i, b)
+                    let half = h.half + (SINGLE_BALCONY - 1.25) * 0.5 - 0.04
+                    let z = d.reach - 0.04
+                    let x = f.axis(b)
+                    out.push(StoneEdge {
+                        path: [v3(x - half, h.bottom, 0.0), v3(x - half, h.bottom, z), v3(x + half, h.bottom, z), v3(x + half, h.bottom, 0.0)],
+                        storey_index: i,
+                        balcony: .Single,
+                    })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Top outer edge of the main cornice, left to right: where the gutter and the roof start.
+pub fn roof_line(f: Facade) -> Vec<math.Vec3> {
+    let z = crown_section(f.style.crown)[0].x
+    let left = if f.left is .Corner { -z * CORNER_MITRE } else { 0.0 }
+    let right = if f.right is .Corner { z * CORNER_MITRE } else { 0.0 }
+    [v3(left, f.eaves, z), v3(f.width() + right, f.eaves, z)]
+}
+
+/// One front of a house and where it stands. The frame may only be turned about the upright axis.
+pub struct StoneFront {
+    pub facade: Facade
+    pub frame: Frame
+}
+
+/// Openings of all fronts, on the frames of the house.
+pub fn house_openings(fronts: [StoneFront]) -> Vec<StoneOpening> {
+    let out: Vec<StoneOpening> = []
+    for front in fronts {
+        for o in opening_frames(front.facade) {
+            out.push(StoneOpening { frame: Frame { origin: front.frame.point(o.frame.origin), ..front.frame }, ..o })
+        }
+    }
+    out
+}
+
+/// Railing paths of all fronts, with those that meet at a corner joined into one.
+pub fn house_balconies(fronts: [StoneFront]) -> Vec<StoneEdge> {
+    let out: Vec<StoneEdge> = []
+    for front in fronts {
+        for e in balcony_edges(front.facade) {
+            let path = [front.frame.point(p) for p in e.path]
+            let joined = for k in 0..out.len() {
+                let last = out[k].path[out[k].path.len() - 1]
+                if e.balcony == .Long && out[k].balcony == .Long && last.distance(path[0]) < 0.01 {
+                    for j in 1..path.len() { out[k].path.push(path[j]) }
+                    break true
+                }
+            } else { false }
+            if !joined { out.push(StoneEdge { path, storey_index: e.storey_index, balcony: e.balcony }) }
+        }
+    }
+    out
+}
+
+/// The roof line round the whole house.
+pub fn house_roof_line(fronts: [StoneFront]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for front in fronts {
+        for p in roof_line(front.facade) {
+            let q = front.frame.point(p)
+            if out.is_empty() || out[out.len() - 1].distance(q) > 0.01 { out.push(q) }
+        }
+    }
+    out
+}
+
+/// A plain house of about 1865 in a street 12 m wide: four bays, 17.55 m high, one long balcony.
+pub fn plain_house() -> Facade {
+    let storeys: Vec<Storey> = [
+        Storey { level: .Ground, floor: 0.0, height: 3.95, opening_width: 2.15, opening_height: 3.15, sill: 0.0 },
+        Storey { level: .Plain, floor: 3.95, height: 3.5, opening_width: 1.15, opening_height: 2.35, sill: 0.4 },
+        Storey { level: .Noble, floor: 7.45, height: 3.45, opening_width: 1.15, opening_height: 2.7, sill: 0.0 },
+        Storey { level: .Plain, floor: 10.9, height: 3.25, opening_width: 1.15, opening_height: 2.25, sill: 0.4 },
+        Storey { level: .Plain, floor: 14.15, height: 3.1, opening_width: 1.15, opening_height: 2.05, sill: 0.4 },
+        Storey { level: .Attic, floor: 17.25, height: 2.7, opening_width: 1.0, opening_height: 1.7, sill: 0.45 },
+    ]
+    let dress: Vec<StoneDress> = [
+        StoneDress { finish: .Rustic, surround: .Bare },
+        StoneDress { surround: .Cornice, string_height: 0.25, string_reach: 0.1 },
+        StoneDress { surround: .Cornice, balcony: .Long, reach: 0.6 },
+        StoneDress { string_height: 0.18, string_reach: 0.08 },
+        StoneDress { string_height: 0.18, string_reach: 0.08 },
+    ]
+    let door = StoneBay { width: 2.7, door_width: 1.4, door_height: 2.9 }
+    let bay = StoneBay { width: 2.7 }
+    Facade {
+        bays: [door, bay, bay, bay],
+        storeys,
+        style: StoneStyle { dress, crown: .Modillions },
+        eaves: 17.55,
+        left: .Party(0.3),
+        right: .Party(0.3),
+        seed: 11,
+    }
+}
+
+/// A rich house of about 1875 on a wide street: seven bays, a carriage door, pilasters and pediments.
+pub fn rich_house() -> Facade {
+    let bay = StoneBay {}
+    let gate = StoneBay { width: 3.6, window: 1.7, door_width: 2.6, door_height: 3.4 }
+    Facade {
+        bays: [bay, bay, bay, gate, bay, bay, bay],
+        storeys: rich_storeys().to_vec(),
+        style: StoneStyle { dress: rich_dress(), crown: .Dentils, pilasters_from: 3, pilasters_to: 4, mixed_pediments: true },
+        seed: 23,
+    }
+}
+
+fn rich_dress() -> Vec<StoneDress> {
+    [
+        StoneDress { finish: .Rustic, surround: .Bare },
+        StoneDress { finish: .Rustic, surround: .Keystone, string_height: 0.25, string_reach: 0.15 },
+        StoneDress { surround: .Pediment, architrave: 0.175, balcony: .Long, reach: 0.623 },
+        StoneDress { surround: .Swollen, architrave: 0.175, balcony: .Single, reach: 0.22, string_height: 0.2, string_reach: 0.1 },
+        StoneDress { surround: .Keyed, balcony: .Single, reach: 0.22, string_height: 0.2, string_reach: 0.1 },
+        StoneDress { balcony: .Long, support: .Modillions, reach: 0.632 },
+    ]
+}
+
+/// Width of the cut face at a street corner, and what it takes off each front.
+pub const CORNER_FACE: f32 = 3.6
+pub const CORNER_LEG: f32 = 2.5455844
+
+/// A corner house of about 1895: side front, cut corner and main front, left to right. The point where the two street
+/// lines would meet is the origin; the main front runs along +X and the side front along -Z.
+pub fn corner_house() -> Vec<StoneFront> {
+    let style = corner_style()
+    let bay = StoneBay {}
+    let side_bay = StoneBay { width: 2.7 }
+    let side = Facade {
+        bays: [StoneBay { width: 2.7, door_width: 1.5, door_height: 3.0 }, side_bay, side_bay, side_bay],
+        storeys: rich_storeys().to_vec(),
+        style: corner_style(),
+        right: .Corner,
+        seed: 37,
+    }
+    let cut = Facade {
+        bays: [StoneBay { width: CORNER_FACE, window: 1.9 }],
+        storeys: rich_storeys().to_vec(),
+        style: corner_style(),
+        left: .Corner,
+        right: .Corner,
+        seed: 41,
+    }
+    let main = Facade { bays: [bay, bay, bay, bay, bay], storeys: rich_storeys().to_vec(), style, left: .Corner, seed: 43 }
+    let r: f32 = 0.70710677
+    let side_start = -CORNER_LEG - side.width()
+    [
+        StoneFront { facade: side, frame: Frame { origin: v3(0.0, 0.0, side_start), x: v3(0.0, 0.0, 1.0), z: v3(-1.0, 0.0, 0.0) } },
+        StoneFront { facade: cut, frame: Frame { origin: v3(0.0, 0.0, -CORNER_LEG), x: v3(r, 0.0, r), z: v3(-r, 0.0, r) } },
+        StoneFront { facade: main, frame: Frame.at(v3(CORNER_LEG, 0.0, 0.0)) },
+    ]
+}
+
+fn corner_style() -> StoneStyle {
+    StoneStyle { dress: rich_dress(), crown: .Cyma, upright_grooves: true, quoins: true }
+}
+
+/// The plain wall on the courtyard side of a house, as seen from the yard. Stand it at the back, turned half round.
+pub fn courtyard_side(f: Facade) -> Facade {
+    let bays: Vec<StoneBay> = []
+    for i in 0..f.bays.len() {
+        let b = f.bays[f.bays.len() - 1 - i]
+        let door = b.door_width > 0.0
+        bays.push(StoneBay { width: b.width, door_width: if door { 1.3 } else { 0.0 }, door_height: if door { 2.5 } else { 0.0 } })
+    }
+    let storeys: Vec<Storey> = []
+    let dress: Vec<StoneDress> = []
+    for s in f.storeys {
+        // Lower sills than the street side has no use for: these windows have no balcony.
+        let sill: f32 = if s.level == .Ground { 1.0 } else if s.level == .Attic { s.sill } else { 0.45 }
+        let height = if s.level == .Attic { s.opening_height } else { std.f32.min(2.1, s.clear() - sill - 0.25) }
+        storeys.push(Storey { opening_width: if s.level == .Attic { s.opening_width } else { 1.1 }, opening_height: height, sill, ..s })
+        if s.level != .Attic { dress.push(StoneDress { finish: .Render, surround: .Bare }) }
+    }
+    Facade {
+        bays,
+        storeys,
+        style: StoneStyle { dress, crown: .Band, plinth: 0.6 },
+        eaves: f.eaves,
+        left: f.right,
+        right: f.left,
+        wall: 0.45,
+        seed: f.seed + 5,
+    }
+}

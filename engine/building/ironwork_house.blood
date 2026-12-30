@@ -1,0 +1,128 @@
+namespace building
+
+// Railings and window guards for every floor of a house whose stone front is known.
+
+/// Which pattern goes on which floor of a house.
+@derive(Copy)
+pub struct IronDress {
+    /// Long balconies of the lower floors and of the top one.
+    pub noble: IronDesign = .ScrollsAndLyres
+    pub upper: IronDesign = .LongLoops
+    /// Shallow balconies for one window, on the floors above the noble one.
+    pub single: IronDesign = .StrapDiamond
+    /// Guards of windows with a raised sill and no balcony.
+    pub low: IronDesign = .CrossedScrolls
+    pub handrail: IronHandrail = .Iron
+}
+
+/// All railings and window guards of a house whose stonework is given.
+pub fn house_ironwork(fronts: [StoneFront], dress: IronDress, detail: IronDetail) -> Ironwork {
+    let w = Ironwork.new(detail)
+    for e in house_balconies(fronts) {
+        // The storeys of all fronts of a house agree.
+        let storeys = fronts[0].facade.storeys
+        let storey = storeys[e.storey_index]
+        match e.balcony {
+            .None => {}
+            .Long => {
+                let top = storey.level == .Balcony
+                w.balcony(e.path, IronStyle { design: if top { dress.upper } else { dress.noble }, handrail: dress.handrail })
+            }
+            .Single => {
+                w.balcony(e.path, IronStyle { design: dress.single, height: 1.0 - storey.sill, handrail: dress.handrail })
+            }
+        }
+    }
+    for front in fronts {
+        for o in opening_frames(front.facade) {
+            let guarded = front.facade.style.dress[o.storey_index].balcony == .None && o.storey_index > 0 && o.storey.sill > 0.0
+            if !guarded { continue }
+            let f = Frame { origin: front.frame.point(o.frame.origin), ..front.frame }
+            w.window_guard(f, o.width, IronStyle { design: dress.low, height: 1.0 - o.storey.sill, handrail: dress.handrail })
+        }
+    }
+    w
+}
+
+/// Metres from the eye, at a height of view of about 40 degrees. Each is where one level of detail ends and the next begins.
+pub const IRON_NEAR_UNTIL: f32 = 2.2
+pub const IRON_MID_UNTIL: f32 = 8.5
+pub const IRON_STREET_UNTIL: f32 = 40.0
+
+/// The ironwork of a house in all four levels of detail, standing in the world.
+pub struct IronScene {
+    placements: Vec<stage.Placement>
+    paths: Vec<Vec<math.Vec3>>
+    triangles: Vec<u64>
+    /// Distances between which each placement is drawn.
+    from: Vec<f32>
+    to: Vec<f32>
+}
+
+/// Makes all levels and adds them to the model. Ask [[IronScene.seen]] every frame what to draw.
+pub fn iron_scene(fronts: [StoneFront], dress: IronDress, mut model: stage.Model, at: Frame, paint: stage.Color) -> IronScene {
+    let s = IronScene { placements: [], paths: [], triangles: [], from: [], to: [] }
+    for (detail, from, to) in [(IronDetail.Near, 0.0f32, IRON_NEAR_UNTIL), (.Mid, IRON_NEAR_UNTIL, IRON_MID_UNTIL), (.Street, IRON_MID_UNTIL, IRON_STREET_UNTIL), (.Far, IRON_STREET_UNTIL, 1e9)] {
+        let w = house_ironwork(fronts, dress, detail)
+        let placed = w.place(mut model, at, paint)
+        for i in 0..placed.len() {
+            let path = [at.point(p) for p in w.copies[i].path]
+            if path.is_empty() {
+                // Upright things are as near as their nearest point, not as their foot.
+                path = [placed[i].position, placed[i].position.add(v3(0.0, 0.9, 0.0))]
+            }
+            s.placements.push(placed[i])
+            s.paths.push(path)
+            s.triangles.push(w.meshes[w.copies[i].mesh].triangles())
+            s.from.push(from)
+            s.to.push(to)
+        }
+    }
+    s
+}
+
+/// Every casting once, each as finely as its distance from the eye asks for.
+pub fn IronScene.seen(s: IronScene, eye: math.Vec3) -> Vec<stage.Placement> { [s.placements[i] for i in 0..s.placements.len() if s.shows(i, eye)] }
+
+pub fn IronScene.triangles_seen(s: IronScene, eye: math.Vec3) -> u64 {
+    let sum: u64 = 0
+    for i in 0..s.placements.len() { if s.shows(i, eye) { sum += s.triangles[i] } }
+    sum
+}
+
+fn IronScene.shows(s: IronScene, i: u64, eye: math.Vec3) -> bool {
+    let path = s.paths[i]
+    let away = path[0].distance(eye)
+    for k in 1..path.len() {
+        let along = path[k].sub(path[k - 1])
+        let t = std.f32.clamp(eye.sub(path[k - 1]).dot(along) / std.f32.max(along.length_sq(), 1e-6), 0.0, 1.0)
+        away = std.f32.min(away, path[k - 1].add(along.scale(t)).distance(eye))
+    }
+    away >= s.from[i] && away < s.to[i]
+}
+
+/// How far a guard stands in front of the wall, clear of folding shutters.
+pub const GUARD_STAND: f32 = 0.09
+
+/// A guard in front of a window with a raised sill. `sill` is the bottom centre of the opening on the wall face; the
+/// guard is wider than the opening and returns into the stone on both sides.
+pub fn Ironwork.window_guard(mut w: Ironwork, sill: Frame, width: f32, style: IronStyle) {
+    let half = width * 0.5 + 0.045
+    let path = [sill.point(p) for p in [v3(-half, 0.0, 0.0), v3(-half, 0.0, GUARD_STAND), v3(half, 0.0, GUARD_STAND), v3(half, 0.0, 0.0)]]
+    w.balcony(path, IronStyle { stays: false, hangs: true, ..style })
+    // A scroll under each corner carries the weight back to the wall.
+    let detail = w.detail
+    let foot = iron_levels(iron_pattern(style.design), style).bottom_rail
+    for side in [-1.0f32, 1.0f32] {
+        let f = Frame { origin: sill.point(v3(half * side, foot, 0.0)), x: sill.z, y: sill.y, z: sill.x.neg() }
+        w.put("bracket", IronCopy { mesh: 0, frame: f, seed: 5 }) { => iron_bracket(detail) }
+    }
+}
+
+/// A plain rail of square bars for an attic window, between the cheeks of its opening. Origin as in [[Ironwork.window_guard]].
+pub fn Ironwork.attic_guard(mut w: Ironwork, sill: Frame, width: f32, height: f32) {
+    let detail = w.detail
+    w.put("attic ${iron_round(width)} ${iron_round(height)}", IronCopy { mesh: 0, frame: Frame { origin: sill.point(v3(0.0, 0.0, -0.06)), ..sill }, seed: 3 }) { =>
+        iron_module(iron_plain_bars(width * 1000.0, height * 1000.0), width, detail)
+    }
+}

@@ -1,0 +1,332 @@
+namespace building
+
+// The stair carpet: a runner that lies on every tread, bends over the nosing, leans back down the riser and is held in the
+// corner by a brass rod. It cannot bend sideways, so in the turn every step gets its own wedge, as the upholsterer cut it.
+
+/// What the runner does on a landing.
+@derive(Copy, Eq)
+pub enum CarpetLanding {
+    /// It turns two mitred corners past the doors and joins the next flight.
+    Runs
+    /// It ends in a folded edge behind the last nosing.
+    Stops
+}
+
+pub struct Carpet {
+    pub width: f32 = 0.75
+    /// Pile and backing.
+    pub thick: f32 = 0.011
+    /// Felt under it, cut short of both edges.
+    pub felt: f32 = 0.003
+    /// The stripe near each edge, and the thin line that sets it off.
+    pub stripe: f32 = 0.066
+    pub stripe_from: f32 = 0.016
+    pub line: f32 = 0.007
+    /// 0 is new, 1 is trodden down along the walking line.
+    pub worn: f32 = 1.0
+    pub landing: CarpetLanding = .Runs
+    /// Colours as they should look. `base` is the mean colour of the carpet material without tint, which they are divided by.
+    pub field: stage.Color = stage.Color { r: 0.17, g: 0.018, b: 0.024 }
+    pub band: stage.Color = stage.Color { r: 0.32, g: 0.18, b: 0.055 }
+    pub fillet: stage.Color = stage.Color { r: 0.03, g: 0.012, b: 0.012 }
+    pub base: stage.Color = stage.Color { r: 0.14, g: 0.014, b: 0.016 }
+}
+
+priv fn Carpet.tint(c: Carpet, want: stage.Color) -> stage.Color {
+    stage.Color { r: want.r / c.base.r, g: want.g / c.base.g, b: want.b / c.base.b }
+}
+
+/// Everything the runner has at one place along its length: the underside at both edges, the way its pile stands, and how
+/// thick it is there compared with a loose piece.
+@derive(Copy)
+priv struct CarpetRow {
+    a: math.Vec3
+    b: math.Vec3
+    out: math.Vec3
+    press: f32 = 1.0
+    /// How much feet wear it here.
+    trodden: f32 = 0.6
+    /// Openness, for the dark corner at the rod.
+    open: f32 = 1.0
+}
+
+priv struct CarpetMakers {
+    field: Maker
+    stripe: Maker
+    line: Maker
+}
+
+/// The runner of one storey, from the lower floor to the upper landing. `next` is the storey above, whose first riser the
+/// landing carpet meets.
+pub fn stair_carpet(s: Stair, carpet: Carpet, next: Option<Stair>, detail: Detail) -> StairKit {
+    // With no flight to go on to, the runner ends in a clean edge behind the last step.
+    let c = if next.is_none() { Carpet { landing: .Stops, ..carpet } } else { carpet }
+    let k = StairKit.new()
+    let m = CarpetMakers { field: Maker.new(CARPET), stripe: Maker.new(CARPET), line: Maker.new(CARPET) }
+    let rod = k.part(stair_rod(c.width, detail), .Solid, stair_white())
+    for i in 1..=s.risers {
+        let rows: Vec<CarpetRow> = []
+        if i == 1 && s.has_bull() { rows = s.carpet_tongue(c) }
+        for r in s.carpet_climb(c, i, detail) { rows.push(r) }
+        if i < s.risers {
+            for r in s.carpet_tread(c, i, detail) { rows.push(r) }
+        } else {
+            for r in s.carpet_arrival(c) { rows.push(r) }
+        }
+        m.carpet_strip(s, c, rows, detail)
+        // The rod lies in the corner, in front of the carpet.
+        let l = s.line(s.riser_place(i))
+        let middle = l.string.add(l.across.scale(s.width * 0.5)).sub(l.uphill.scale(STAIR_ROD_OUT))
+        k.copies.push(StairCopy { part: rod, position: v3(middle.x, s.step_height(i - 1) + 0.025, middle.z), rotation: stair_turn(l.across), seed: i.to_u32() })
+    }
+    if c.landing == .Runs { if next is .Some(n) { for rows in s.carpet_landing(c, n) { m.carpet_strip(s, c, rows, detail) } } }
+    k.add(move m.field.mesh, .Solid, c.tint(c.field))
+    k.add(move m.stripe.mesh, .Solid, c.tint(c.band))
+    k.add(move m.line.mesh, .Solid, c.tint(c.fillet))
+    k
+}
+
+/// Middle of the rod in front of the riser.
+const STAIR_ROD_OUT: f32 = 0.0148
+
+/// Both edges of the runner on a line across the flight. They keep their distance from the string.
+priv fn Stair.runner(s: Stair, c: Carpet, d: f32) -> (math.Vec3, math.Vec3) {
+    let l = s.line(d)
+    let bare = (s.width - c.width) * 0.5
+    (l.string.add(l.across.scale(bare)), l.string.add(l.across.scale(bare + c.width)))
+}
+
+/// The same two edges, moved `x` up the hill and to height `y`.
+priv fn Stair.runner_row(s: Stair, c: Carpet, d: f32, x: f32, y: f32) -> CarpetRow {
+    let (a, b) = s.runner(c, d)
+    let by = s.line(d).uphill.scale(x).add(v3(0.0, y, 0.0))
+    CarpetRow { a: a.add(by), b: b.add(by), out: math.Vec3.Y }
+}
+
+/// From the corner on the tread below, up the riser and over the nosing.
+priv fn Stair.carpet_climb(s: Stair, c: Carpet, k: u64, detail: Detail) -> Vec<CarpetRow> {
+    let d = s.riser_place(k)
+    let h = s.step_height(k) - s.step_height(k - 1)
+    let top = s.step_height(k)
+    let uphill = s.line(d).uphill
+    // x, y, the direction of the pile as x and y, thickness, wear, openness. y counts from the tread.
+    let rows: Vec<(f32, f32, f32, f32, f32, f32, f32)> = [
+        (-0.017, -h, 0.0, 1.0, 1.0, 0.2, 0.62),
+        (-0.007, -h + 0.001, -0.5, 0.87, 0.85, 0.0, 0.5),
+        (-0.001, -h + 0.013, -1.0, 0.05, 0.64, 0.0, 0.45),
+        (0.0, -h + 0.025, -1.0, 0.0, 0.58, 0.0, 0.5),
+        (-0.001, -h + 0.036, -0.99, 0.12, 0.9, 0.0, 0.62),
+        (-0.0035, -h + 0.05, -1.0, 0.0, 1.06, 0.0, 0.7),
+    ]
+    let (sn, cs) = std.f32.sin_cos(STAIR_PI * 195.0 / 180.0)
+    let end = v2(-0.022 + 0.013 * cs, -0.013 + 0.013 * sn)
+    let start = v2(-0.0035, -h + 0.05)
+    // The carpet is stiff: it leaves the nosing along its curve and only slowly finds the riser.
+    let way = v2(sn, -cs)
+    let lean = bezier(start, start.add(v2(-0.002, 0.035)), end.sub(way.scale(0.045)), end, if detail == .Near { 6 } else { 2 })
+    for i in 1..lean.len() - 1 {
+        let t = lean[i + 1].sub(lean[i - 1]).normalize_or_zero()
+        let share = i.to_f32() / lean.len().to_f32()
+        rows.push((lean[i].x, lean[i].y, -t.y, t.x, 1.0, 0.15, 0.72 + 0.12 * share))
+    }
+    let bends: u64 = if detail == .Near { 9 } else { 3 }
+    for i in 0..=bends {
+        let t = i.to_f32() / bends.to_f32()
+        let (sa, ca) = std.f32.sin_cos(STAIR_PI * (195.0 - 105.0 * t) / 180.0)
+        rows.push((-0.022 + 0.013 * ca, -0.013 + 0.013 * sa, ca, sa, 1.0, 0.4 + 0.6 * t, 0.88 + 0.12 * t))
+    }
+    let out: Vec<CarpetRow> = []
+    for r in rows {
+        let row = s.runner_row(c, d, r.0, top + r.1)
+        out.push(CarpetRow { out: uphill.scale(r.2).add(v3(0.0, r.3, 0.0)).normalize_or_zero(), press: r.4, trodden: r.5, open: r.6, ..row })
+    }
+    out
+}
+
+/// Flat on the tread, from behind the nosing to the foot of the next riser.
+priv fn Stair.carpet_tread(s: Stair, c: Carpet, k: u64, detail: Detail) -> Vec<CarpetRow> {
+    let y = s.step_height(k)
+    let from = s.runner_row(c, s.riser_place(k), -0.022, y)
+    let to = s.runner_row(c, s.riser_place(k + 1), -0.017, y)
+    let n: u64 = if detail == .Near { 7 } else { 2 }
+    let out: Vec<CarpetRow> = []
+    for i in 1..=n {
+        let t = i.to_f32() / n.to_f32()
+        // It never lies dead flat.
+        let wave = (stair_luck(k, i) - 0.4) * 0.12 * std.f32.sin(STAIR_PI * t)
+        out.push(CarpetRow {
+            a: from.a.lerp(to.a, t),
+            b: from.b.lerp(to.b, t),
+            out: math.Vec3.Y,
+            press: 1.0 + wave,
+            trodden: 1.0 - 0.8 * t,
+            open: 1.0 - 0.38 * stair_soft(0.55, 1.0, t),
+        })
+    }
+    out
+}
+
+/// The bottom end: a short tongue on the floor, with its edge folded under.
+priv fn Stair.carpet_tongue(s: Stair, c: Carpet) -> Vec<CarpetRow> {
+    let d = s.riser_place(1)
+    let out: Vec<CarpetRow> = []
+    for (x, press) in [(-0.402f32, 0.0f32), (-0.401f32, 0.8f32), (-0.396f32, 1.3f32), (-0.38f32, 1.4f32), (-0.35f32, 1.32f32), (-0.335f32, 1.05f32), (-0.2f32, 1.0f32), (-0.08f32, 1.0f32)] {
+        out.push(CarpetRow { press, ..s.runner_row(c, d, x, 0.0) })
+    }
+    out
+}
+
+/// Distance from the door wall to the runner on the landing, on both of its sides.
+priv fn Stair.landing_lane(s: Stair, c: Carpet) -> (f32, f32) {
+    let deep = s.landing - s.front_corner - s.string_thick * 0.5
+    let bare = std.f32.max((deep - c.width) * 0.5, 0.05)
+    (-bare, -bare - c.width)
+}
+
+/// Over the last nosing and onto the landing.
+priv fn Stair.carpet_arrival(s: Stair, c: Carpet) -> Vec<CarpetRow> {
+    let (last, y) = (s.walk_length(), s.climb)
+    let out: Vec<CarpetRow> = []
+    if c.landing == .Stops {
+        for (x, press) in [(0.05f32, 1.0f32), (0.16f32, 1.0f32), (0.175f32, 1.3f32), (0.205f32, 1.4f32), (0.221f32, 1.3f32), (0.226f32, 0.8f32), (0.227f32, 0.0f32)] {
+            out.push(CarpetRow { press, ..s.runner_row(c, last, x, y) })
+        }
+        return out
+    }
+    let (near, far) = s.landing_lane(c)
+    let first = s.runner_row(c, last, 0.0, y)
+    for i in 0..=4u64 {
+        let t = i.to_f32() / 4.0
+        // The end is cut on the mitre: the inner edge stops where the cross piece begins, the outer one runs to its far side.
+        out.push(CarpetRow {
+            a: v3(first.a.x, y, stair_mix(first.a.z, far, t)),
+            b: v3(first.b.x, y, stair_mix(first.b.z, near, t)),
+            trodden: 0.8,
+            ..first
+        })
+    }
+    out
+}
+
+/// Across the landing, and up to the first riser of the next storey.
+priv fn Stair.carpet_landing(s: Stair, c: Carpet, next: Stair) -> [Vec<CarpetRow>; 2] {
+    let y = s.climb
+    let (near, far) = s.landing_lane(c)
+    let come = s.runner_row(c, s.walk_length(), 0.0, y)
+    let go = next.runner_row(c, 0.0, 0.0, y)
+    let cross: Vec<CarpetRow> = []
+    for i in 0..=8u64 {
+        let t = i.to_f32() / 8.0
+        cross.push(CarpetRow { a: v3(stair_mix(come.a.x, go.a.x, t), y, far), b: v3(stair_mix(come.b.x, go.b.x, t), y, near), out: math.Vec3.Y, trodden: 0.7 })
+    }
+    let away: Vec<CarpetRow> = []
+    for i in 0..4u64 {
+        let t = i.to_f32() / 4.0
+        away.push(CarpetRow { a: v3(go.a.x, y, stair_mix(far, go.a.z, t)), b: v3(go.b.x, y, stair_mix(near, go.b.z, t)), out: math.Vec3.Y, trodden: 0.8 })
+    }
+    // Where steps are left out, the floor strip already follows the string.
+    let until = next.riser_place(1)
+    let n = std.f32.ceil(until / 0.12).to_u64()
+    for i in 0..n { away.push(CarpetRow { trodden: 0.8, ..next.runner_row(c, until * i.to_f32() / n.to_f32(), 0.0, y) }) }
+    away.push(next.runner_row(c, until, -0.017, y))
+    [cross, away]
+}
+
+/// Draws one cut piece: the pile in its stripes, and the edges that show its thickness.
+priv fn CarpetMakers.carpet_strip(mut m: CarpetMakers, s: Stair, c: Carpet, rows: Vec<CarpetRow>, detail: Detail) {
+    for maker in [0u64, 1, 2] {
+        match maker {
+            0 => m.field.next_piece()
+            1 => m.stripe.next_piece()
+            _ => m.line.next_piece()
+        }
+    }
+    let w = c.width
+    let (a, b) = (c.stripe_from, c.stripe_from + c.stripe)
+    let l = c.line
+    let inner: Vec<f32> = [b + l]
+    let n: u64 = if detail == .Near { 9 } else { 2 }
+    for i in 1..n { inner.push(stair_mix(b + l, w - b - l, i.to_f32() / n.to_f32())) }
+    inner.push(w - b - l)
+    // The outermost columns round the edge off.
+    m.field.carpet_band(s, c, rows, [0.0, 0.0015, 0.005, a])
+    m.field.carpet_band(s, c, rows, [w - a, w - 0.005, w - 0.0015, w])
+    m.field.carpet_band(s, c, rows, inner)
+    m.stripe.carpet_band(s, c, rows, [a, (a + b) * 0.5, b])
+    m.stripe.carpet_band(s, c, rows, [w - b, w - (a + b) * 0.5, w - a])
+    m.line.carpet_band(s, c, rows, [b, b + l])
+    m.line.carpet_band(s, c, rows, [w - b - l, w - b])
+    m.field.carpet_side(c, rows, false)
+    m.field.carpet_side(c, rows, true)
+}
+
+/// Height of the pile at a place across the runner.
+priv fn Carpet.pile(c: Carpet, across: f32) -> f32 {
+    let edge = std.f32.min(across, c.width - across)
+    let round = std.f32.min(edge / 0.005, 1.0)
+    c.thick * (0.72 + 0.28 * std.f32.sqrt(round * (2.0 - round))) + c.felt * stair_soft(0.02, 0.05, edge)
+}
+
+priv fn Maker.carpet_band(mut m: Maker, s: Stair, c: Carpet, rows: Vec<CarpetRow>, places: [f32]) {
+    let g = StairGrid.new(places.len())
+    let track = s.walk - s.string_thick * 0.5 - (s.width - c.width) * 0.5
+    let along: f32 = 0.0
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if i > 0 { along += r.a.lerp(r.b, 0.5).distance(rows[i - 1].a.lerp(rows[i - 1].b, 0.5)) }
+        for w in places {
+            // Feet press the pile flat and pale along one path.
+            let step = 1.0 - stair_soft(0.09, 0.26, (w - track).abs())
+            let worn = step * r.trodden * c.worn
+            let high = c.pile(w) * r.press - 0.0025 * worn
+            g.put(r.a.lerp(r.b, w / c.width).add(r.out.scale(std.f32.max(high, 0.0))), v2(w, along), r.open * (0.64 + 0.36 * worn))
+        }
+    }
+    m.stair_grid(g)
+}
+
+/// The cut edge, from the pile down to the backing.
+priv fn Maker.carpet_side(mut m: Maker, c: Carpet, rows: Vec<CarpetRow>, far: bool) {
+    let g = StairGrid.new(2)
+    let along: f32 = 0.0
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let low = if far { r.b } else { r.a }
+        if i > 0 { along += low.distance(if far { rows[i - 1].b } else { rows[i - 1].a }) }
+        let high = low.add(r.out.scale(c.pile(0.0) * r.press))
+        let (p, q) = if far { (high, low) } else { (low, high) }
+        g.put(p, v2(0.0, along), r.open * 0.8)
+        g.put(q, v2(0.01, along), r.open * 0.8)
+    }
+    m.stair_grid(g)
+}
+
+/// A brass rod with its two eyes. It lies along X, and the riser is on the +Z side.
+pub fn stair_rod(runner: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(BRASS)
+    m.crease = 0.9
+    let half = runner * 0.5 + 0.045
+    let axis = Frame { x: math.Vec3.Y, y: math.Vec3.X, z: math.Vec3.NEG_Z }
+    if detail == .Far {
+        m.lathe(axis, [v2(0.0, -half), v2(0.006, -half), v2(0.006, half), v2(0.0, half)], 5)
+        return move m.mesh
+    }
+    let outline: Vec<math.Vec2> = []
+    let knob = [(0.0f32, 14.0f32), (4.0f32, 13.2f32), (7.6f32, 9.5f32), (9.0f32, 5.0f32), (7.8f32, 0.5f32), (5.0f32, -2.5f32), (5.2f32, -4.0f32), (7.6f32, -5.0f32), (7.6f32, -8.0f32), (6.0f32, -9.0f32)]
+    for p in knob { outline.push(v2(mm(p.0), -half - mm(p.1))) }
+    for i in 0..knob.len() { outline.push(v2(mm(knob[knob.len() - 1 - i].0), half + mm(knob[knob.len() - 1 - i].1))) }
+    m.lathe(axis, outline, 14)
+    for side in [-1.0f32, 1.0f32] {
+        let x = side * (runner * 0.5 + 0.027)
+        // The ring, and the plate it is screwed to.
+        let ring: Vec<math.Vec3> = []
+        for i in 0..16u64 {
+            let (sn, cs) = std.f32.sin_cos(i.to_f32() / 16.0 * STAIR_PI * 2.0)
+            ring.push(v3(x, 0.0085 * sn, 0.0085 * cs))
+        }
+        m.sweep(Sweep { section: circle(math.Vec2.ZERO, 0.0023, 8), path: ring, path_closed: true, up: math.Vec3.X })
+        let out = Frame { origin: v3(x, 0.0, STAIR_ROD_OUT), x: math.Vec3.X, y: math.Vec3.NEG_Z, z: math.Vec3.Y }
+        m.lathe(out, stair_section([(10.0, 0.0), (9.0, 1.4), (5.0, 2.2), (2.6, 3.0), (2.4, 6.0)]), 14)
+    }
+    move m.mesh
+}

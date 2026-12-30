@@ -1,0 +1,130 @@
+namespace building
+
+/// Volume enclosed by a mesh. It is right only when the mesh is closed and every triangle faces out.
+priv fn volume(m: stage.Mesh) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i < m.indices.len() {
+        let a = m.vertices[m.indices[i].to_u64()].position
+        let b = m.vertices[m.indices[i + 1].to_u64()].position
+        let c = m.vertices[m.indices[i + 2].to_u64()].position
+        sum += a.dot(b.cross(c)) / 6.0
+        i += 3
+    }
+    sum
+}
+
+/// Share of corners whose normal agrees with the triangle it is on.
+priv fn agreeing(m: stage.Mesh) -> f32 {
+    let good: u64 = 0
+    let i: u64 = 0
+    while i < m.indices.len() {
+        let (a, b, c) = (
+            m.vertices[m.indices[i].to_u64()],
+            m.vertices[m.indices[i + 1].to_u64()],
+            m.vertices[m.indices[i + 2].to_u64()],
+        )
+        let flat = b.position.sub(a.position).cross(c.position.sub(a.position)).normalize_or_zero()
+        for v in [a, b, c] { if v.normal.dot(flat) > 0.5 { good += 1 } }
+        i += 3
+    }
+    good.to_f32() / m.indices.len().to_f32()
+}
+
+priv fn surface(m: stage.Mesh) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i < m.indices.len() {
+        let a = m.vertices[m.indices[i].to_u64()].position
+        let b = m.vertices[m.indices[i + 1].to_u64()].position
+        let c = m.vertices[m.indices[i + 2].to_u64()].position
+        sum += b.sub(a).cross(c.sub(a)).length() * 0.5
+        i += 3
+    }
+    sum
+}
+
+priv fn close_to(a: f32, b: f32) -> bool { (a - b).abs() < 0.002 * std.f32.max(1.0, b.abs()) }
+
+test "a plain block has its volume and faces out" {
+    let m = Maker.new(0)
+    m.block(v3(1.0, 2.0, 3.0), v3(3.0, 3.0, 6.0), 0.0)
+    assert close_to(volume(m.mesh), 6.0)
+    assert agreeing(m.mesh) == 1.0
+}
+
+test "a bevelled block loses only its edges" {
+    let m = Maker.new(0)
+    m.block(v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), 0.1)
+    // Twelve prisms of 0.8 long, eight corners of five sixths of a small cube.
+    assert close_to(volume(m.mesh), 1.0 - 12.0 * 0.8 * 0.005 - 8.0 * 0.001 * 5.0 / 6.0)
+    assert agreeing(m.mesh) == 1.0
+}
+
+test "a straight sweep is a bar" {
+    let m = Maker.new(0)
+    m.sweep(Sweep { section: rectangle(v2(0.0, 0.0), v2(0.2, 0.1)), path: [v3(0.0, 0.0, 0.0), v3(3.0, 0.0, 0.0)] })
+    assert close_to(volume(m.mesh), 0.06)
+    assert agreeing(m.mesh) == 1.0
+    // Looking along +x with y up, the right-hand side is +z.
+    let (center, _r) = m.mesh.ball()
+    assert close_to(center.z, 0.1)
+}
+
+test "a closed frame keeps its section round the corners" {
+    let m = Maker.new(0)
+    let path: Vec<math.Vec3> = [v3(0.0, 0.0, 0.0), v3(2.0, 0.0, 0.0), v3(2.0, 0.0, 1.0), v3(0.0, 0.0, 1.0)]
+    m.sweep(Sweep { section: rectangle(v2(-0.05, -0.05), v2(0.05, 0.05)), path, path_closed: true })
+    assert close_to(volume(m.mesh), 6.0 * 0.01)
+    assert agreeing(m.mesh) == 1.0
+}
+
+test "a rising sweep stays closed" {
+    let m = Maker.new(0)
+    let path: Vec<math.Vec3> = [v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(2.0, 1.0, 0.0), v3(2.0, 2.0, 1.0)]
+    m.sweep(Sweep { section: circle(v2(0.0, 0.0), 0.05, 12), path })
+    assert volume(m.mesh) > 0.02
+    assert agreeing(m.mesh) > 0.99
+}
+
+test "a lathe makes a cylinder" {
+    let m = Maker.new(0)
+    m.lathe(Frame {}, [v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 2.0), v2(0.0, 2.0)], 96)
+    assert close_to(volume(m.mesh), 6.2787)
+    assert agreeing(m.mesh) == 1.0
+}
+
+test "a plate of any outline has its area" {
+    let m = Maker.new(0)
+    let l = [v2(0.0, 0.0), v2(2.0, 0.0), v2(2.0, 1.0), v2(1.0, 1.0), v2(1.0, 3.0), v2(0.0, 3.0)]
+    m.plate(l, Frame {}, 0.5)
+    assert close_to(volume(m.mesh), 2.0)
+    assert agreeing(m.mesh) == 1.0
+}
+
+test "a wall with windows loses the area of the windows" {
+    let holes = [rectangle(v2(i.to_f32() * 2.0 + 0.5, 1.0), v2(i.to_f32() * 2.0 + 1.5, 3.0)) for i in 0..5u64]
+    let m = Maker.new(0)
+    m.polygon_with_holes(rectangle(v2(0.0, 0.0), v2(10.0, 4.0)), holes, Frame {}, true)
+    let area = surface(m.mesh)
+    assert close_to(area, 30.0)
+}
+
+test "a mirrored copy still faces out" {
+    let part = Maker.new(0)
+    part.block(v3(0.0, 0.0, 0.0), v3(1.0, 2.0, 1.0), 0.05)
+    let m = Maker.new(0)
+    m.append(part.mesh, Frame { x: math.Vec3.X.neg() })
+    assert volume(m.mesh) > 1.9
+    assert agreeing(m.mesh) == 1.0
+}
+
+test "a pierced plate is closed" {
+    let holes = [circle(v2(0.5, 0.5), 0.2, 24), rectangle(v2(1.2, 0.2), v2(1.8, 0.8))]
+    let m = Maker.new(0)
+    m.plate_with_holes(rectangle(v2(0.0, 0.0), v2(2.0, 1.0)), holes, Frame {}, 0.1)
+    // A circle of 24 sides has a little less area than a round one.
+    let round = 12.0 * 0.04 * std.f32.sin(TURN / 24.0)
+    assert close_to(volume(m.mesh), (2.0 - round - 0.36) * 0.1)
+    assert agreeing(m.mesh) == 1.0
+}

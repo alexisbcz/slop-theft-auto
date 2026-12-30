@@ -1,0 +1,241 @@
+namespace building
+
+// Meshes of a roof, their copies, and the few shapes that only roofs need.
+
+/// One copy of a mesh.
+pub struct RoofCopy {
+    pub mesh: u64
+    pub frame: Frame
+    pub tint: stage.Color
+    pub seed: u32
+}
+
+/// A mesh and how light treats it.
+pub struct RoofMesh { pub mesh: stage.Mesh, pub layer: stage.Layer }
+
+/// All meshes of a roof and their copies.
+pub struct RoofWork {
+    pub meshes: Vec<RoofMesh>
+    pub copies: Vec<RoofCopy>
+    known: Map<str, u64>
+}
+
+const ROOF_WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+fn RoofWork.new() -> RoofWork { RoofWork { meshes: [], copies: [], known: Map.new<str, u64>() } }
+
+/// Triangles that are drawn, counting every copy.
+pub fn RoofWork.triangles(w: RoofWork) -> u64 {
+    let sum: u64 = 0
+    for c in w.copies { sum += w.meshes[c.mesh].mesh.triangles() }
+    sum
+}
+
+/// Adds the meshes to a model and returns the copies, with the front of the house standing on `at`.
+pub fn RoofWork.place(w: RoofWork, mut model: stage.Model, at: Frame) -> Vec<stage.Placement> {
+    let parts = [model.add(m.mesh, m.layer) for m in w.meshes]
+    let out: Vec<stage.Placement> = []
+    for c in w.copies {
+        let f = Frame { origin: at.point(c.frame.origin), x: at.direction(c.frame.x), y: at.direction(c.frame.y), z: at.direction(c.frame.z) }
+        out.push(stage.Placement { part: parts[c.mesh], position: f.origin, rotation: roof_turn(f), tint: c.tint, seed: c.seed })
+    }
+    out
+}
+
+/// Adds a mesh that is used once. An empty one is left out.
+fn RoofWork.once(mut w: RoofWork, move mesh: stage.Mesh, tint: stage.Color, seed: u32) {
+    if mesh.indices.is_empty() { return }
+    w.meshes.push(RoofMesh { mesh: move mesh, layer: .Solid })
+    w.copies.push(RoofCopy { mesh: w.meshes.len() - 1, frame: Frame {}, tint, seed })
+}
+
+/// Puts a copy of the mesh called `name`. `make` builds it the first time.
+fn RoofWork.put(mut w: RoofWork, name: str, at: Frame, tint: stage.Color, seed: u32, make: () -> stage.Mesh) {
+    w.put_on(name, .Solid, at, tint, seed, make)
+}
+
+fn RoofWork.put_on(mut w: RoofWork, name: str, layer: stage.Layer, at: Frame, tint: stage.Color, seed: u32, make: () -> stage.Mesh) {
+    let mesh = w.known.lookup(name) ?? w.meshes.len()
+    if mesh == w.meshes.len() {
+        w.meshes.push(RoofMesh { mesh: make(), layer })
+        w.known.insert(name.clone(), mesh)
+    }
+    if w.meshes[mesh].mesh.indices.is_empty() { return }
+    w.copies.push(RoofCopy { mesh, frame: at, tint, seed })
+}
+
+/// Tone of all zinc on the roof; the material itself is already weathered.
+const ROOF_ZINC: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 0.99 }
+
+fn zinc_tone(x: f32) -> stage.Color { stage.Color { r: ROOF_ZINC.r * x, g: ROOF_ZINC.g * x, b: ROOF_ZINC.b * x } }
+
+/// Soot and rain darken a wall towards its top: `open` goes from 1 at `low` to `least` at `high`.
+fn Maker.roof_soot(mut m: Maker, low: f32, high: f32, least: f32) {
+    for i in 0..m.mesh.vertices.len() {
+        let t = std.f32.clamp((m.mesh.vertices[i].position.y - low) / (high - low), 0.0, 1.0)
+        m.mesh.vertices[i].open = std.f32.min(m.mesh.vertices[i].open, std.f32.lerp(1.0, least, t))
+    }
+}
+
+fn roof_grey(x: f32) -> stage.Color { stage.Color { r: x, g: x, b: x } }
+
+/// The turn that takes the world's axes to those of a frame with right angles and a right hand.
+fn roof_turn(f: Frame) -> math.Quat {
+    let (a, b, c) = (f.x.x, f.y.y, f.z.z)
+    let q = if a + b + c > 0.0 {
+        math.Quat { x: f.y.z - f.z.y, y: f.z.x - f.x.z, z: f.x.y - f.y.x, w: 1.0 + a + b + c }
+    } else if a >= b && a >= c {
+        math.Quat { x: 1.0 + a - b - c, y: f.x.y + f.y.x, z: f.z.x + f.x.z, w: f.y.z - f.z.y }
+    } else if b >= c {
+        math.Quat { x: f.x.y + f.y.x, y: 1.0 + b - a - c, z: f.y.z + f.z.y, w: f.z.x - f.x.z }
+    } else {
+        math.Quat { x: f.z.x + f.x.z, y: f.y.z + f.z.y, z: 1.0 + c - a - b, w: f.x.y - f.y.x }
+    }
+    q.normalize_or_identity()
+}
+
+/// 0 to 1, always the same for the same two numbers.
+@overflow(wrap)
+fn roof_luck(seed: u32, n: u32) -> f32 {
+    let h = seed * 2654435761u32 + n * 1597334677u32 + 974711u32
+    h = (h ^ (h >> 15)) * 2246822519u32
+    h = (h ^ (h >> 13)) * 3266489917u32
+    h = h ^ (h >> 16)
+    (h & 65535).to_f32() / 65535.0
+}
+
+/// -1 to 1.
+fn roof_sway(seed: u32, n: u32) -> f32 { roof_luck(seed, n) * 2.0 - 1.0 }
+
+/// Millimetres from a drawing, in metres.
+fn roof_points(list: [(f32, f32)]) -> Vec<math.Vec2> { [v2(mm(p.0), mm(p.1)) for p in list] }
+
+fn roof_turning_left(move outline: Vec<math.Vec2>) -> Vec<math.Vec2> {
+    if signed_area(outline) < 0.0 { outline.reverse() }
+    outline
+}
+
+/// The outline moved inwards by `d`. For shapes without very sharp points.
+fn roof_inset(outline: [math.Vec2], d: f32) -> Vec<math.Vec2> {
+    let n = outline.len()
+    let sign: f32 = if signed_area(outline) > 0.0 { 1.0 } else { -1.0 }
+    let out: Vec<math.Vec2> = []
+    for i in 0..n {
+        let into = outline[i].sub(outline[(i + n - 1) % n]).normalize_or_zero()
+        let leave = outline[(i + 1) % n].sub(outline[i]).normalize_or_zero()
+        let (a, b) = (v2(-into.y, into.x), v2(-leave.y, leave.x))
+        let middle = a.add(b).normalize_or_zero()
+        out.push(outline[i].add(middle.scale(sign * d / std.f32.max(middle.dot(a), 0.4))))
+    }
+    out
+}
+
+/// A cut slab: its face on the frame's xy plane, its body behind it, edges bevelled, back left open.
+fn Maker.roof_slab(mut m: Maker, outline: [math.Vec2], holes: [Vec<math.Vec2>], f: Frame, depth: f32, bevel: f32) {
+    let shape = roof_turning_left(outline.to_vec())
+    let cuts = [roof_turning_left(h.clone()) for h in holes]
+    let face = roof_inset(shape, bevel)
+    let wide = [roof_inset(h, -bevel) for h in cuts]
+    if wide.is_empty() { m.polygon(face, f, true) } else { m.polygon_with_holes(face, wide, f, true) }
+    let rim = Frame { origin: f.origin.sub(f.z.scale(bevel)), ..f }
+    if bevel > 0.0 { m.roof_strip(shape, rim, face, f) }
+    m.wall(shape, f, -depth, -bevel)
+    for i in 0..cuts.len() {
+        let hole: Vec<math.Vec2> = cuts[i].clone()
+        let edge: Vec<math.Vec2> = wide[i].clone()
+        hole.reverse()
+        edge.reverse()
+        if bevel > 0.0 { m.roof_strip(hole, rim, edge, f) }
+        m.wall(hole, f, -depth, -bevel)
+    }
+}
+
+/// The surface between two outlines with the same number of points.
+fn Maker.roof_strip(mut m: Maker, low: [math.Vec2], on: Frame, high: [math.Vec2], above: Frame) {
+    let n = low.len()
+    for i in 0..n {
+        let k = (i + 1) % n
+        m.quad(on.point(low[i].extend(0.0)), on.point(low[k].extend(0.0)), above.point(high[k].extend(0.0)), above.point(high[i].extend(0.0)))
+    }
+}
+
+/// A frame or band that lies on the xy plane. Walk the path with the inside on the right; section x goes inwards and
+/// y out of the plane.
+fn Maker.roof_band(mut m: Maker, move section: Vec<math.Vec2>, path: [math.Vec2], z: f32, closed: bool) {
+    m.sweep(Sweep { section: roof_turning_left(move section), path: [v3(p.x, p.y, z) for p in path], path_closed: closed, up: math.Vec3.Z })
+}
+
+/// Smooth surface through rows of points, seen from the side where rows go up and points go right.
+fn Maker.roof_skin(mut m: Maker, rows: [Vec<math.Vec3>]) {
+    let count = rows[0].len()
+    let first = m.mesh.vertices.len().to_u32()
+    for j in 0..rows.len() {
+        let below = if j > 0 { j - 1 } else { j }
+        let above = if j + 1 < rows.len() { j + 1 } else { j }
+        let v = if j > 0 { m.mesh.vertices[m.mesh.vertices.len() - count].uv.y + rows[j][0].distance(rows[j - 1][0]) } else { 0.0 }
+        let u: f32 = 0.0
+        for i in 0..count {
+            let left = if i > 0 { i - 1 } else { i }
+            let right = if i + 1 < count { i + 1 } else { i }
+            let across = rows[j][right].sub(rows[j][left])
+            // A row that shrinks to one point takes its direction from the row beside it.
+            if across.length_sq() < 1e-10 { across = rows[below][right].sub(rows[below][left]).add(rows[above][right].sub(rows[above][left])) }
+            let up = rows[above][i].sub(rows[below][i])
+            if i > 0 { u += rows[j][i].distance(rows[j][i - 1]) }
+            let _ = m.vertex(rows[j][i], across.cross(up).normalize_or_zero(), v2(u, v))
+        }
+    }
+    for j in 0..rows.len() - 1 {
+        for i in 0..count - 1 {
+            let a = first + (j * count + i).to_u32()
+            let c = a + count.to_u32()
+            if rows[j][i].distance_sq(rows[j][i + 1]) > 1e-10 { m.triangle(a, a + 1, c + 1) }
+            if rows[j + 1][i].distance_sq(rows[j + 1][i + 1]) > 1e-10 { m.triangle(a, c + 1, c) }
+        }
+    }
+}
+
+/// Pulls a section along the whole side. Section points are (setback, height), listed from the street inwards or from
+/// low to high. Every point runs to the end of the side at its own setback, so that corners meet in a mitre.
+/// `piece` is the length of one sheet; joints show as a small step, and long lines sag a little.
+fn RoofSide.run(s: RoofSide, mut m: Maker, section: [math.Vec2], low: f32, high: f32, piece: f32, sag: f32) {
+    let far = std.f32.max(0.0, high - low)
+    let count = std.num.max((far / piece + 0.5).to_u64(), 1)
+    for k in 0..count {
+        let lap: f32 = if k % 2 == 1 { 0.0015 } else { 0.0 }
+        let ends: [Vec<math.Vec3>; 2] = [[], []]
+        for e in 0..2u64 {
+            let t = (k + e).to_f32() / count.to_f32()
+            let drop = if k + e == 0 || k + e == count { 0.0 } else { roof_sway(s.seed + 41, (k + e).to_u32()) * sag }
+            for p in section {
+                let a = std.f32.max(low, s.from(p.x))
+                let b = std.f32.max(a, std.f32.min(high, s.to(p.x)))
+                let x = if k + e == 0 { a } else if k + e == count { b } else { std.f32.clamp(low + far * t, a, b) }
+                ends[e].push(s.point(x, p.x - lap, p.y + lap + drop))
+            }
+        }
+        m.next_piece()
+        m.roof_ruled(ends[0], ends[1])
+    }
+}
+
+/// Flat strips between two lines of points, seen with `a` on the left and later points further up.
+fn Maker.roof_ruled(mut m: Maker, a: [math.Vec3], b: [math.Vec3]) {
+    let v: f32 = 0.0
+    let normals = [b[j].sub(a[j]).cross(a[j + 1].sub(a[j])).normalize_or_zero() for j in 0..a.len() - 1]
+    let limit = std.f32.cos(m.crease)
+    for j in 0..a.len() - 1 {
+        let own = normals[j]
+        let start = if j > 0 && normals[j - 1].dot(own) > limit { own.add(normals[j - 1]).normalize_or_zero() } else { own }
+        let end = if j + 1 < normals.len() && normals[j + 1].dot(own) > limit { own.add(normals[j + 1]).normalize_or_zero() } else { own }
+        let next = v + a[j].distance(a[j + 1])
+        let wide = a[j].distance(b[j])
+        let p = m.vertex(a[j], start, v2(0.0, v))
+        let _ = m.vertex(b[j], start, v2(wide, v))
+        let _ = m.vertex(b[j + 1], end, v2(wide, next))
+        let _ = m.vertex(a[j + 1], end, v2(0.0, next))
+        m.triangle(p, p + 1, p + 2)
+        m.triangle(p, p + 2, p + 3)
+        v = next
+    }
+}

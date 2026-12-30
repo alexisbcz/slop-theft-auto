@@ -1,0 +1,190 @@
+namespace building
+
+// Raised letters and numerals for shop signs and house numbers, drawn with a pen: thick where the stroke goes up or
+// down, thin where it goes across.
+
+/// One letter in a square one unit high: how wide it is, and its strokes.
+struct Glyph { width: f32, strokes: Vec<Vec<math.Vec2>> }
+
+fn pen_oval(cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32) -> Vec<math.Vec2> {
+    let n = std.f32.max(4.0, std.f32.ceil((to - from).abs() / 22.5)).to_u64()
+    let out: Vec<math.Vec2> = []
+    for i in 0..=n {
+        let (s, c) = std.f32.sin_cos(std.f32.lerp(from, to, i.to_f32() / n.to_f32()) / 360.0 * TURN)
+        out.push(v2(cx + rx * c, cy + ry * s))
+    }
+    out
+}
+
+/// Straight strokes, given as corner points.
+fn pen_lines(lines: [[(f32, f32); 2]]) -> Vec<Vec<math.Vec2>> { [[v2(l[0].0, l[0].1), v2(l[1].0, l[1].1)] for l in lines] }
+
+const LOW: f32 = 0.03
+const TOP: f32 = 0.97
+
+/// Feet and heads of upright strokes.
+fn Glyph.serifs(mut g: Glyph, at: [(f32, f32)]) {
+    for p in at { g.strokes.push([v2(p.0 - 0.10, p.1), v2(p.0 + 0.10, p.1)]) }
+}
+
+fn glyph(c: u8) -> Glyph {
+    let g = Glyph { width: 0.66, strokes: [] }
+    match c {
+        '0' => { g.strokes = [pen_oval(0.31, 0.5, 0.21, TOP - 0.5, 0.0, 360.0)] }
+        '1' => {
+            g.width = 0.46
+            g.strokes = pen_lines([[(0.25, LOW), (0.25, TOP)], [(0.24, TOP), (0.07, 0.80)]])
+            g.serifs([(0.25, LOW)])
+        }
+        '2' => {
+            let s = pen_oval(0.29, 0.72, 0.20, 0.25, 165.0, -25.0)
+            for p in bezier(v2(0.47, 0.60), v2(0.40, 0.40), v2(0.16, 0.24), v2(0.07, 0.04), 5) { s.push(p) }
+            g.strokes = [s, [v2(0.06, 0.05), v2(0.54, 0.05)], [v2(0.52, 0.04), v2(0.55, 0.22)]]
+        }
+        '3' => { g.strokes = [pen_oval(0.28, 0.745, 0.18, 0.225, 155.0, -85.0), pen_oval(0.28, 0.28, 0.23, 0.25, 85.0, -155.0)] }
+        '4' => {
+            g.strokes = pen_lines([[(0.42, LOW), (0.42, TOP)], [(0.42, TOP), (0.05, 0.29)], [(0.04, 0.29), (0.60, 0.29)]])
+            g.serifs([(0.42, LOW)])
+        }
+        '5' => { g.strokes = [[v2(0.12, 0.95), v2(0.50, 0.95)], [v2(0.13, 0.95), v2(0.11, 0.53)], pen_oval(0.27, 0.32, 0.23, 0.29, 135.0, -150.0)] }
+        '6' => { g.strokes = [pen_oval(0.31, 0.31, 0.22, 0.28, 0.0, 360.0), bezier(v2(0.50, 0.93), v2(0.26, 0.93), v2(0.09, 0.70), v2(0.09, 0.33), 7)] }
+        '7' => { g.strokes = [[v2(0.06, 0.95), v2(0.55, 0.95)], [v2(0.07, 0.96), v2(0.06, 0.76)], bezier(v2(0.54, 0.95), v2(0.38, 0.62), v2(0.26, 0.40), v2(0.24, 0.02), 6)] }
+        '8' => { g.strokes = [pen_oval(0.31, 0.74, 0.17, 0.23, 0.0, 360.0), pen_oval(0.31, 0.27, 0.22, 0.24, 0.0, 360.0)] }
+        '9' => { g.strokes = [pen_oval(0.31, 0.69, 0.22, 0.28, 0.0, 360.0), bezier(v2(0.12, 0.07), v2(0.36, 0.07), v2(0.53, 0.30), v2(0.53, 0.67), 7)] }
+        'A' => {
+            g.width = 0.78
+            g.strokes = pen_lines([[(0.10, LOW), (0.38, TOP)], [(0.38, TOP), (0.66, LOW)], [(0.20, 0.33), (0.57, 0.33)]])
+            g.serifs([(0.10, LOW), (0.66, LOW)])
+        }
+        'B' => { g.strokes = [[v2(0.14, LOW), v2(0.14, TOP)], [v2(0.04, TOP), v2(0.32, TOP)], [v2(0.04, LOW), v2(0.34, LOW)], [v2(0.14, 0.52), v2(0.32, 0.52)], pen_oval(0.32, 0.745, 0.19, 0.225, 90.0, -90.0), pen_oval(0.33, 0.275, 0.24, 0.245, 90.0, -90.0)] }
+        'C' => {
+            g.width = 0.76
+            g.strokes = [pen_oval(0.40, 0.5, 0.30, 0.47, 42.0, 318.0), [v2(0.63, 0.98), v2(0.63, 0.74)]]
+        }
+        'D' => {
+            g.width = 0.78
+            g.strokes = [[v2(0.14, LOW), v2(0.14, TOP)], [v2(0.04, TOP), v2(0.34, TOP)], [v2(0.04, LOW), v2(0.34, LOW)], pen_oval(0.34, 0.5, 0.31, 0.47, 90.0, -90.0)]
+        }
+        'E' | 'F' => {
+            g.strokes = pen_lines([[(0.14, LOW), (0.14, TOP)], [(0.04, TOP), (0.54, TOP)], [(0.14, 0.52), (0.42, 0.52)], [(0.54, TOP), (0.54, 0.76)], [(0.42, 0.62), (0.42, 0.42)]])
+            if c == 'E' {
+                g.strokes.push([v2(0.04, LOW), v2(0.56, LOW)])
+                g.strokes.push([v2(0.56, LOW), v2(0.56, 0.26)])
+            } else {
+                g.serifs([(0.14, LOW)])
+            }
+        }
+        'G' => {
+            g.width = 0.80
+            g.strokes = [pen_oval(0.40, 0.5, 0.30, 0.47, 42.0, 300.0), [v2(0.62, 0.98), v2(0.62, 0.76)], [v2(0.62, 0.10), v2(0.62, 0.44)], [v2(0.48, 0.44), v2(0.74, 0.44)]]
+        }
+        'H' => {
+            g.width = 0.80
+            g.strokes = pen_lines([[(0.14, LOW), (0.14, TOP)], [(0.64, LOW), (0.64, TOP)], [(0.14, 0.52), (0.64, 0.52)]])
+            g.serifs([(0.14, LOW), (0.14, TOP), (0.64, LOW), (0.64, TOP)])
+        }
+        'I' => {
+            g.width = 0.34
+            g.strokes = [[v2(0.17, LOW), v2(0.17, TOP)]]
+            g.serifs([(0.17, LOW), (0.17, TOP)])
+        }
+        'L' => {
+            g.width = 0.62
+            g.strokes = pen_lines([[(0.14, LOW), (0.14, TOP)], [(0.04, LOW), (0.54, LOW)], [(0.54, LOW), (0.54, 0.28)]])
+            g.serifs([(0.14, TOP)])
+        }
+        'M' => {
+            g.width = 0.94
+            g.strokes = pen_lines([[(0.13, LOW), (0.13, TOP)], [(0.13, TOP), (0.45, 0.10)], [(0.45, 0.10), (0.77, TOP)], [(0.77, LOW), (0.77, TOP)]])
+            g.serifs([(0.13, LOW), (0.77, LOW)])
+        }
+        'N' => {
+            g.width = 0.82
+            g.strokes = pen_lines([[(0.13, LOW), (0.13, TOP)], [(0.13, TOP), (0.65, LOW)], [(0.65, LOW), (0.65, TOP)]])
+            g.serifs([(0.13, LOW), (0.65, TOP)])
+        }
+        'O' => {
+            g.width = 0.80
+            g.strokes = [pen_oval(0.39, 0.5, 0.31, 0.47, 0.0, 360.0)]
+        }
+        'P' => {
+            g.strokes = [[v2(0.14, LOW), v2(0.14, TOP)], [v2(0.04, TOP), v2(0.32, TOP)], [v2(0.14, 0.46), v2(0.32, 0.46)], pen_oval(0.32, 0.715, 0.23, 0.255, 90.0, -90.0)]
+            g.serifs([(0.14, LOW)])
+        }
+        'R' => {
+            g.width = 0.74
+            g.strokes = [[v2(0.14, LOW), v2(0.14, TOP)], [v2(0.04, TOP), v2(0.32, TOP)], [v2(0.14, 0.49), v2(0.32, 0.49)], pen_oval(0.32, 0.73, 0.21, 0.24, 90.0, -90.0), bezier(v2(0.34, 0.49), v2(0.50, 0.44), v2(0.46, 0.06), v2(0.68, LOW), 6)]
+            g.serifs([(0.14, LOW)])
+        }
+        'S' => {
+            let s = pen_oval(0.31, 0.735, 0.20, 0.235, 40.0, 200.0)
+            for p in bezier(v2(0.13, 0.64), v2(0.18, 0.50), v2(0.52, 0.52), v2(0.53, 0.28), 5) { s.push(p) }
+            for p in pen_oval(0.31, 0.28, 0.22, 0.25, -5.0, -145.0) { s.push(p) }
+            g.strokes = [s, [v2(0.49, 0.98), v2(0.49, 0.78)], [v2(0.10, 0.02), v2(0.10, 0.24)]]
+        }
+        'T' => {
+            g.width = 0.68
+            g.strokes = pen_lines([[(0.33, LOW), (0.33, TOP)], [(0.05, TOP), (0.61, TOP)], [(0.05, TOP), (0.05, 0.76)], [(0.61, TOP), (0.61, 0.76)]])
+            g.serifs([(0.33, LOW)])
+        }
+        'U' => {
+            g.width = 0.80
+            let s: Vec<math.Vec2> = [v2(0.14, TOP)]
+            for p in pen_oval(0.39, 0.31, 0.25, 0.28, 180.0, 360.0) { s.push(p) }
+            s.push(v2(0.64, TOP))
+            g.strokes = [s]
+            g.serifs([(0.14, TOP), (0.64, TOP)])
+        }
+        'V' => {
+            g.width = 0.76
+            g.strokes = pen_lines([[(0.10, TOP), (0.38, LOW)], [(0.38, LOW), (0.66, TOP)]])
+            g.serifs([(0.10, TOP), (0.66, TOP)])
+        }
+        _ => { g.width = 0.42 }
+    }
+    g
+}
+
+const LETTER_GAP: f32 = 0.10
+
+/// Length of a line of letters of the given height.
+fn letters_width(text: str, height: f32) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..text.len() { w += (glyph(text.byte(i)).width + LETTER_GAP) * height }
+    std.f32.max(0.0, w - LETTER_GAP * height)
+}
+
+/// Capitals A to V and numerals, standing out by `depth` from a board that faces the street. `at` is the middle of
+/// the line's foot.
+fn Maker.letters(mut m: Maker, text: str, at: math.Vec3, height: f32, depth: f32) {
+    let x = at.x - letters_width(text, height) * 0.5
+    for i in 0..text.len() {
+        let g = glyph(text.byte(i))
+        m.next_piece()
+        for s in g.strokes { m.pen_stroke([v2(x + p.x * height, at.y + p.y * height) for p in s], at.z, height, depth) }
+        x += (g.width + LETTER_GAP) * height
+    }
+}
+
+fn Maker.pen_stroke(mut m: Maker, line: [math.Vec2], z: f32, height: f32, depth: f32) {
+    let n = line.len()
+    if n < 2 { return }
+    let left: Vec<math.Vec2> = []
+    let right: Vec<math.Vec2> = []
+    for i in 0..n {
+        let d = line[std.num.min(i + 1, n - 1)].sub(line[if i > 0 { i - 1 } else { 0 }]).normalize_or_zero()
+        let half = height * (0.028 + 0.050 * std.f32.pow(d.y.abs(), 1.4))
+        left.push(line[i].add(v2(-d.y, d.x).scale(half)))
+        right.push(line[i].sub(v2(-d.y, d.x).scale(half)))
+    }
+    for i in 0..n - 1 {
+        let (a, b, c, d) = (right[i], right[i + 1], left[i + 1], left[i])
+        let front = z + depth
+        m.quad(v3(a.x, a.y, front), v3(b.x, b.y, front), v3(c.x, c.y, front), v3(d.x, d.y, front))
+        m.quad(v3(a.x, a.y, z), v3(b.x, b.y, z), v3(b.x, b.y, front), v3(a.x, a.y, front))
+        m.quad(v3(c.x, c.y, z), v3(d.x, d.y, z), v3(d.x, d.y, front), v3(c.x, c.y, front))
+    }
+    for (p, q) in [(left[0], right[0]), (right[n - 1], left[n - 1])] {
+        m.quad(v3(p.x, p.y, z), v3(q.x, q.y, z), v3(q.x, q.y, z + depth), v3(p.x, p.y, z + depth))
+    }
+}

@@ -1,0 +1,7 @@
+/// `building`: detailed buildings made by code. Every size is in metres. See `docs/buildings.md`.
+Package {
+    name: "building"
+    src: "."
+    deps: [Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+}

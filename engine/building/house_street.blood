@@ -1,0 +1,183 @@
+namespace building
+
+// The street before the house and the yard behind it, with neighbours seen from far away. Plain slabs: the real street is
+// made elsewhere.
+
+/// Facts of the cross section, in metres from the wall face.
+pub const HOUSE_KERB: f32 = 3.0
+pub const HOUSE_ROAD: f32 = 7.0
+/// Wall face of the houses opposite.
+pub const HOUSE_OPPOSITE: f32 = 13.0
+const HOUSE_YARD_END: f32 = -20.0
+
+/// Height of the ground at a distance from the wall face of the house.
+pub fn house_ground_height(z: f32) -> f32 {
+    let from = std.f32.min(z, HOUSE_OPPOSITE - z)
+    if from <= HOUSE_KERB { return -0.02 * std.f32.max(from, 0.0) }
+    let across = (z - HOUSE_KERB) / HOUSE_ROAD * 2.0 - 1.0
+    -0.21 + HOUSE_ROAD * 0.5 * 0.025 * (1.0 - across * across)
+}
+
+/// Street between two ends along X.
+pub fn house_street(from: f32, to: f32) -> stage.Mesh {
+    let m = Maker.new(ASPHALT)
+    let long = to - from
+    for far in [false, true] {
+        let f = if far { Frame { origin: v3(to, 0.0, HOUSE_OPPOSITE), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z } } else { Frame.at(v3(from, 0.0, 0.0)) }
+        m.paint(ASPHALT)
+        m.quad(f.point(v3(0.0, -0.057, HOUSE_KERB - 0.2)), f.point(v3(long, -0.057, HOUSE_KERB - 0.2)), f.point(v3(long, 0.0, -0.05)), f.point(v3(0.0, 0.0, -0.05)))
+        m.paint(GRANITE)
+        let stones = std.f32.round(long / 1.1).to_u64()
+        for i in 0..stones {
+            m.next_piece()
+            m.block_on(f, v3(i.to_f32() * long / stones.to_f32() + 0.002, -0.4, HOUSE_KERB - 0.2), v3((i + 1).to_f32() * long / stones.to_f32() - 0.002, -0.058, HOUSE_KERB), 0.012)
+        }
+    }
+    // Setts, in rows across the street.
+    m.paint(GRANITE)
+    let (rows, columns) = (std.f32.round(long / 0.17).to_u64(), 42u64)
+    for i in 0..rows {
+        let x0 = from + i.to_f32() * long / rows.to_f32()
+        let x1 = x0 + long / rows.to_f32()
+        let shift: f32 = if i % 2 == 0 { 0.0 } else { -0.5 }
+        for k in 0..=columns {
+            let a = std.f32.clamp((k.to_f32() + shift) / columns.to_f32(), 0.0, 1.0) * HOUSE_ROAD + HOUSE_KERB
+            let b = std.f32.clamp((k.to_f32() + shift + 1.0) / columns.to_f32(), 0.0, 1.0) * HOUSE_ROAD + HOUSE_KERB
+            if b - a < 0.01 { continue }
+            let (ya, yb) = (house_road_height(a), house_road_height(b))
+            m.next_piece()
+            let e: f32 = 0.006
+            m.quad(v3(x0 + e, yb, b - e), v3(x1 - e, yb, b - e), v3(x1 - e, ya, a + e), v3(x0 + e, ya, a + e))
+        }
+    }
+    // Sand between the setts.
+    m.paint(ASPHALT)
+    for k in 0..12u64 {
+        let (a, b) = (HOUSE_KERB + HOUSE_ROAD * k.to_f32() / 12.0, HOUSE_KERB + HOUSE_ROAD * (k + 1).to_f32() / 12.0)
+        let (ya, yb) = (house_road_height(a) - 0.012, house_road_height(b) - 0.012)
+        m.quad(v3(from, yb, b), v3(to, yb, b), v3(to, ya, a), v3(from, ya, a))
+    }
+    m.mesh
+}
+
+fn house_road_height(z: f32) -> f32 {
+    let across = (z - HOUSE_KERB) / HOUSE_ROAD * 2.0 - 1.0
+    -0.21 + HOUSE_ROAD * 0.5 * 0.025 * (1.0 - across * across)
+}
+
+/// The paved yard, with the blank walls of the neighbours on both sides.
+fn house_yard_ground(wide: f32) -> stage.Mesh {
+    let m = Maker.new(GRANITE)
+    m.append(house_paving(Room { name: "yard", kind: .Court, x0: 0.0, x1: wide, front: -HOUSE_DEPTH, back: HOUSE_YARD_END, floor: .Bare }, -0.004), Frame {})
+    m.paint(RENDER)
+    let (a, b) = (-HOUSE_DEPTH, HOUSE_YARD_END)
+    m.block(v3(-0.35, 0.0, b), v3(0.0, 15.0, a), 0.0)
+    m.block(v3(wide, 0.0, b), v3(wide + 0.35, 15.0, a), 0.0)
+    m.mesh
+}
+
+/// Everything round the house. Shades behind windows are dark by day, and some of them burn at night.
+pub struct HouseAround {
+    pub copies: Vec<stage.Placement>
+    pub day: Vec<stage.Placement>
+    pub night: Vec<stage.Placement>
+}
+
+/// Houses beside, opposite and behind, all from two patterns seen from afar.
+pub fn house_around(mut model: stage.Model, h: House) -> HouseAround {
+    let a = HouseAround { copies: [], day: [], night: [] }
+    let wide = h.front.width()
+    house_put(mut model, house_street(-24.0, wide + 24.0), .Solid, Frame {}, HOUSE_WHITE, mut a.copies)
+    house_put(mut model, house_yard_ground(wide), .Solid, Frame {}, HOUSE_WHITE, mut a.copies)
+    let shelf = HouseShelf.new()
+    let plain = plain_house()
+    let plain_top = plain_roof(4)
+    let rich = Facade { eaves: 20.0, seed: h.seed + 9, ..rich_house() }
+    let seven = rich_roof(7)
+    let rich_top = Roof { bays: [RoofBay { width: rich.bays[i].width, ..seven.bays[i] } for i in 0..7u64], court: [], ..rich_roof(7) }
+    let (p, r) = (plain.width(), rich.width())
+    let one = house_body(mut model, plain, plain_top)
+    let two = house_body(mut model, rich, rich_top)
+    let seed: u32 = 1
+    // The house at the end of the yard shows its plain front too.
+    for (x, z) in [(-p, 0.0f32), (wide, 0.0f32), (wide + p, 0.0f32), (-2.0 * p, 0.0f32), (wide * 0.5 - p, HOUSE_YARD_END), (wide * 0.5, HOUSE_YARD_END)] {
+        a.neighbour(mut model, mut shelf, plain, plain_top, one, Frame.at(v3(x, 0.0, z)), seed)
+        seed += 1
+    }
+    let middle = wide * 0.5 + r * 0.5
+    a.neighbour(mut model, mut shelf, rich, rich_top, two, house_opposite(middle), 11)
+    a.neighbour(mut model, mut shelf, plain, plain_top, one, house_opposite(middle - r), 12)
+    a.neighbour(mut model, mut shelf, plain, plain_top, one, house_opposite(middle + p), 13)
+    a
+}
+
+/// The frame of a house across the street whose left end is at `x`.
+fn house_opposite(x: f32) -> Frame { Frame { origin: v3(x, 0.0, HOUSE_OPPOSITE), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z } }
+
+/// Stone, roof and the dark block behind them.
+fn house_body(mut model: stage.Model, front: Facade, top: Roof) -> Vec<stage.Placement> {
+    let out: Vec<stage.Placement> = []
+    for c in stonework(front, .Far).place(mut model, Frame {}) { out.push(c) }
+    for c in roof(top, .Far).place(mut model, Frame {}) { out.push(c) }
+    for c in house_ironwork([StoneFront { facade: front.clone(), frame: Frame {} }], IronDress { noble: .LongLoops, upper: .InterlacedBars }, .Far).place(mut model, Frame {}, IRON_BLACK) { out.push(c) }
+    let m = Maker.new(RENDER)
+    let (w, e) = (front.width(), front.eaves)
+    m.block(v3(0.0, 0.0, -top.depth), v3(w, e, -4.2), 0.0)
+    for (x0, x1) in [(0.0f32, 0.12f32), (w - 0.12, w)] { m.block(v3(x0, 0.0, -4.25), v3(x1, e, -0.24), 0.0) }
+    m.block(v3(0.05, e - 0.15, -4.25), v3(w - 0.05, e, -0.24), 0.0)
+    house_put(mut model, m.mesh, .Solid, Frame {}, HOUSE_WHITE, mut out)
+    out
+}
+
+/// One more house: a body, and windows with cheap rooms behind them.
+fn HouseAround.neighbour(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseShelf, front: Facade, top: Roof, body: [stage.Placement], at: Frame, seed: u32) {
+    let turn = turn_to(at.z)
+    for c in body { a.copies.push(stage.Placement { position: at.point(c.position), rotation: turn.mul(c.rotation), seed: c.seed + seed, ..c }) }
+    let paint = if seed % 3 == 0 { pale_green() } else { old_white() }
+    for o in opening_frames(front) {
+        let here = window_on(at, o.frame)
+        let one = seed * 101 + (o.storey_index * 11 + o.bay).to_u32()
+        let size = house_size(o.width, o.height)
+        let i = o.storey_index
+        if i == 0 {
+            if o.door {
+                shelf.put(mut model, "door $size", here, door_brown(), one, mut a.copies) { if o.width > 2.0 { carriage_door(o.width, o.height, .Far) } else { house_door(o.width, o.height, .Far) } }
+                continue
+            }
+            let kind = one % 4
+            let signs: [str; 4] = ["PAIN", "TISSUS", "CAFE", "MODES"]
+            let paints = [door_blue(), door_green(), door_brown(), door_red()]
+            shelf.put(mut model, "shop $kind", here, paints[kind.to_u64()], one, mut a.copies) { shopfront(Shopfront { width: 2.5, sign: signs[kind.to_u64()].clone(), seed: kind }, .Far) }
+            let k = shelf.get(mut model, "shop room $kind") { window_room(WindowRoom { width: 2.4, kind: .Shop, sill: -DOOR_STEP, height: 3.3, seed: kind + 40, ..WindowRoom {} }, .Far) }
+            a.room(shelf, k, here, one, false)
+            if one % 3 == 0 { a.blind(mut model, mut shelf, here, 2.3, 2.6, one) }
+            continue
+        }
+        let lit = one % 5 < 2
+        let made = window_for(o.storey, o.width, o.height)
+        shelf.put(mut model, "window $size ${o.storey.sill}", here, paint, one, mut a.copies) { window_joinery(made, .Far) }
+        let flat = (seed * 7 + i.to_u32()) % 6
+        let dress = shelf.get(mut model, "dress $size $flat") { window_dress(made, flat_dress(flat), false, flat, .Far) }
+        for c in shelf.stocks[dress].copies(here, [], NO_TINT, one) { a.copies.push(c) }
+        let kind = one % 6
+        let k = shelf.get(mut model, "room $i $size $kind") { window_room(WindowRoom { width: 2.5, seed: kind, ..room_for(o.storey, kind) }, .Far) }
+        a.room(shelf, k, here, one, lit)
+        if lit { a.blind(mut model, mut shelf, here, o.width - 0.1, o.height - 0.1, one) }
+    }
+    for o in top.opening_frames() {
+        if o.court || o.hole != .Square { continue }
+        shelf.put(mut model, "dormer ${house_size(o.width, o.height)}", window_on(at, o.frame), paint, seed, mut a.copies) { window_joinery(dormer_window(o.width, o.height), .Far) }
+    }
+}
+
+/// A pale blind behind the glass, with the lamp of the room behind it: every window lights it differently.
+fn HouseAround.blind(mut a: HouseAround, mut model: stage.Model, mut shelf: HouseShelf, at: Frame, width: f32, height: f32, seed: u32) {
+    let i = shelf.sheet(mut model, width, height)
+    let power = 0.0012 + 0.0024 * (seed * 37 % 10).to_f32() * 0.1
+    a.night.push(stage.Placement { part: i, position: at.point(v3(0.0, 0.05, -0.62)), rotation: turn_to(at.z), tint: stage.Color { r: power * 1.5, g: power * 0.85, b: power * 0.36 } })
+}
+
+fn HouseAround.room(mut a: HouseAround, shelf: HouseShelf, stock: u64, at: Frame, seed: u32, lit: bool) {
+    for c in shelf.stocks[stock].copies(at, [], shade_colour(false), seed) { a.day.push(c) }
+    for c in shelf.stocks[stock].copies(at, [], shade_colour(lit), seed) { a.night.push(c) }
+}

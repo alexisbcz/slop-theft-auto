@@ -1,0 +1,29 @@
+namespace building
+
+// Rows of the material table in `engine/render/shaders/materials.wgsl`.
+
+pub const STONE: u32 = 0
+pub const WORN_STONE: u32 = 1
+pub const PLASTER: u32 = 2
+pub const RENDER: u32 = 3
+pub const ZINC: u32 = 4
+pub const SLATE: u32 = 5
+pub const OAK: u32 = 6
+pub const WALNUT: u32 = 7
+pub const WHITE_MARBLE: u32 = 8
+pub const DARK_MARBLE: u32 = 9
+pub const CARPET: u32 = 10
+pub const CLOTH: u32 = 11
+/// White paint. Tint the placement for other colours.
+pub const PAINT: u32 = 12
+pub const IRON: u32 = 13
+pub const BRASS: u32 = 14
+pub const TERRACOTTA: u32 = 15
+pub const BRICK: u32 = 16
+pub const ASPHALT: u32 = 17
+pub const GRANITE: u32 = 18
+pub const FLOOR_STONE: u32 = 19
+pub const GILDING: u32 = 20
+pub const GLASS: u32 = 21
+pub const GLOW: u32 = 22
+pub const LEAD: u32 = 23

@@ -1,0 +1,281 @@
+namespace building
+
+// Inner doors. A leaf is drawn around its hinge axis: origin on the floor, X along the leaf, the side it opens to is +Z.
+
+/// Sizes of a door leaf. The heights of the panels follow a period drawing.
+@derive(Copy)
+pub struct LeafSizes {
+    pub width: f32
+    pub height: f32
+    pub kind: DoorKind
+    pub thickness: f32 = 0.041
+    pub stile: f32 = 0.11
+    /// The leaf hangs on the right as seen from the side it opens to, so it reaches towards -X.
+    pub right: bool = false
+    /// Carries the strip that covers the joint of a pair, and the handle.
+    pub cover: bool = false
+    pub handle: bool = true
+    /// Mouldings that stand proud of the frame, for the best rooms.
+    pub rich: bool = true
+}
+
+/// The meshes of one leaf: painted wood, metal and china, and glass if it has any.
+pub struct DoorLeaf {
+    pub wood: stage.Mesh
+    pub metal: stage.Mesh
+    pub glass: Option<stage.Mesh>
+}
+
+/// The hinge axis stands this far in front of the leaf.
+const HINGE_OUT: f32 = 0.008
+const HANDLE_HEIGHT: f32 = 1.04
+
+/// Bottom and top of each opening in the leaf, from low to high, and whether it holds glass.
+priv fn leaf_openings(s: LeafSizes) -> Vec<(f32, f32, bool)> {
+    let top = s.height - 0.12
+    match s.kind {
+        .DoubleGlazed => [(0.18, 0.70, false), (0.80, top, true)]
+        .Service => [(0.18, 0.86, false), (0.98, top, false)]
+        .SingleGlazed => [(0.18, 0.74, false), (0.84, 0.99, false), (1.09, top, true)]
+        _ => [(0.18, 0.74, false), (0.84, 0.99, false), (1.09, top, false)]
+    }
+}
+
+pub fn door_leaf(s: LeafSizes, detail: Detail) -> DoorLeaf {
+    let m = Maker.new(PAINT)
+    let metal = Maker.new(BRASS)
+    let glass = Maker.new(GLASS)
+    // Everything is drawn for a leaf hung on the left; the other hand is its mirror image.
+    let (x0, x1) = (0.002f32, s.width)
+    let (y0, y1) = (0.006f32, s.height - 0.003)
+    let (front, back) = (-HINGE_OUT, -HINGE_OUT - s.thickness)
+    let openings = leaf_openings(s)
+    let outline = rectangle(v2(x0, y0), v2(x1, y1))
+    let (a, b) = (x0 + s.stile, x1 - s.stile)
+    let near = detail == .Near
+    for side in 0..2u64 {
+        // The far side is the same drawing, seen from behind.
+        let f = if side == 0 {
+            Frame.at(v3(0.0, 0.0, front))
+        } else {
+            Frame { origin: v3(x0 + x1, 0.0, back), x: math.Vec3.X.neg(), y: math.Vec3.Y, z: math.Vec3.Z.neg() }
+        }
+        if !near {
+            m.polygon(outline, f, true)
+            continue
+        }
+        // Two upright stiles, cut where the rails meet them, and the rails between.
+        let low = y0
+        for i in 0..=openings.len() {
+            let high = if i < openings.len() { openings[i].0 } else { y1 }
+            m.next_piece()
+            face_box(mut m, f, v2(a, low), v2(b, high))
+            for (from, to) in [(low, high), (high, if i < openings.len() { openings[i].1 } else { high })] {
+                if to - from < 0.0005 { continue }
+                face_box(mut m, f, v2(x0, from), v2(a, to))
+                face_box(mut m, f, v2(b, from), v2(x1, to))
+            }
+            if i < openings.len() { low = openings[i].1 }
+        }
+        for (low, high, glazed) in openings {
+            if glazed { continue }
+            door_panel(mut m, f, v2(a, low), v2(b, high), s.rich)
+        }
+    }
+    // The four edges.
+    m.wall(outline, Frame.at(v3(0.0, 0.0, back)), 0.0, s.thickness)
+    for (low, high, glazed) in openings {
+        if !glazed { continue }
+        if near {
+            let hole = rectangle(v2(a, low), v2(b, high))
+            hole.reverse()
+            m.wall(hole, Frame.at(v3(0.0, 0.0, back)), 0.0, s.thickness)
+        }
+        glazing(mut m, mut glass, v2(a, low), v2(b, high), (front + back) * 0.5, near)
+    }
+    if s.cover && near {
+        // Half-round strips over the joint, one on each side.
+        let round = arc(v2(0.0, 0.0), 0.015, 0.0, std.f32.PI, 8)
+        let section = [v2(q.x, q.y * 0.8) for q in round]
+        section.reverse()
+        if signed_area(section) < 0.0 { section.reverse() }
+        m.next_piece()
+        m.sweep(Sweep { section, path: [v3(x1 + 0.0015, y0, front), v3(x1 + 0.0015, y1, front)], up: math.Vec3.Z })
+    }
+    if near { leaf_metal(mut metal, s, x1, front, back) }
+    let has_glass = !glass.mesh.indices.is_empty()
+    if s.right {
+        DoorLeaf { wood: mirrored(m.mesh), metal: mirrored(metal.mesh), glass: if has_glass { .Some(mirrored(glass.mesh)) } else { .None } }
+    } else {
+        DoorLeaf { wood: m.mesh.clone(), metal: metal.mesh.clone(), glass: if has_glass { .Some(glass.mesh.clone()) } else { .None } }
+    }
+}
+
+priv fn face_box(mut m: Maker, f: Frame, low: math.Vec2, high: math.Vec2) {
+    m.quad(f.point(v3(low.x, low.y, 0.0)), f.point(v3(high.x, low.y, 0.0)), f.point(v3(high.x, high.y, 0.0)), f.point(v3(low.x, high.y, 0.0)))
+}
+
+priv fn mirrored(mesh: stage.Mesh) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    m.append(mesh, Frame { x: math.Vec3.X.neg(), ..Frame {} })
+    m.mesh
+}
+
+/// Moulding and field of one panel on the plane of a frame.
+priv fn door_panel(mut m: Maker, f: Frame, low: math.Vec2, high: math.Vec2, rich: bool) {
+    let line = if rich { door_mould_proud() } else { door_mould_sunk() }
+    // A narrow lying panel has no room for the raised field.
+    if rich && std.f32.min(high.x - low.x, high.y - low.y) < 0.26 {
+        let short: Vec<math.Vec2> = []
+        for i in 2..line.len() { short.push(line[i]) }
+        line = short
+    }
+    let path = [v3(low.x, low.y, 0.0), v3(low.x, high.y, 0.0), v3(high.x, high.y, 0.0), v3(high.x, low.y, 0.0)]
+    m.next_piece()
+    m.sweep(Sweep { section: line.clone(), section_closed: false, path: [f.point(q) for q in path], path_closed: true, up: f.z })
+    let (d, z) = (line[0].x, line[0].y)
+    m.next_piece()
+    m.quad(f.point(v3(low.x + d, low.y + d, z)), f.point(v3(high.x - d, low.y + d, z)), f.point(v3(high.x - d, high.y - d, z)), f.point(v3(low.x + d, high.y - d, z)))
+    m.next_piece()
+}
+
+/// Panes one above the other between flat bars, and a bead round them.
+priv fn glazing(mut m: Maker, mut glass: Maker, low: math.Vec2, high: math.Vec2, z: f32, near: bool) {
+    let panes = std.f32.max(1.0, std.f32.round((high.y - low.y) / 0.27)).to_u64()
+    let bar: f32 = 0.025
+    let pitch = (high.y - low.y) / panes.to_f32()
+    let bead = profile_mm([0.0, -16.0, 5.0, -16.0, 10.0, -11.0, 14.0, -4.0, 14.0, 4.0, 10.0, 11.0, 5.0, 16.0, 0.0, 16.0])
+    if near {
+        m.next_piece()
+        m.sweep(Sweep { section: bead, path: [v3(low.x, low.y, z), v3(low.x, high.y, z), v3(high.x, high.y, z), v3(high.x, low.y, z)], path_closed: true, up: math.Vec3.Z })
+    }
+    for i in 0..panes {
+        let y = low.y + i.to_f32() * pitch
+        if i > 0 {
+            m.next_piece()
+            m.block(v3(low.x, y - bar * 0.5, z - 0.016), v3(high.x, y + bar * 0.5, z + 0.016), if near { 0.007 } else { 0.0 })
+        }
+        glass.next_piece()
+        glass.quad(v3(low.x, y, z), v3(high.x, y, z), v3(high.x, y + pitch, z), v3(low.x, y + pitch, z))
+    }
+}
+
+priv fn leaf_metal(mut m: Maker, s: LeafSizes, edge: f32, front: f32, back: f32) {
+    let last = s.height - 0.25
+    // Visible hinges with a knob at each end.
+    for y in [0.25f32, (0.25 + last) * 0.5, last] {
+        let knuckle = line_mm([0.0, -82.0, 3.0, -81.0, 5.0, -78.0, 4.0, -74.0, 8.0, -70.0, 8.0, -1.0, 7.0, -0.5, 7.0, 0.5, 8.0, 1.0, 8.0, 70.0, 4.0, 74.0, 5.0, 78.0, 3.0, 81.0, 0.0, 82.0])
+        m.lathe(Frame.at(v3(0.0, y, 0.0)), knuckle, 12)
+        m.block(v3(0.004, y - 0.07, front - 0.001), v3(0.034, y + 0.07, front + 0.002), 0.0008)
+        m.next_piece()
+    }
+    if s.handle {
+        let x = edge - s.stile * 0.5
+        for (z, out) in [(front, math.Vec3.Z), (back, math.Vec3.Z.neg())] {
+            let f = Frame { origin: v3(x, HANDLE_HEIGHT, z), x: math.Vec3.Y.cross(out), y: math.Vec3.Y, z: out }
+            m.paint(BRASS)
+            // Long plate with round ends.
+            let plate = arc(v2(0.0, 0.09), 0.02, 0.0, std.f32.PI, 10)
+            for q in arc(v2(0.0, -0.09), 0.02, std.f32.PI, TURN, 10) { plate.push(q) }
+            m.plate(plate, f, 0.003)
+            let axis = Frame { origin: f.origin.add(out.scale(0.003)), x: f.x, y: out, z: f.x.cross(out) }
+            m.lathe(axis, line_mm([15.0, 0.0, 15.0, 3.0, 12.0, 6.0, 8.0, 8.0, 7.0, 20.0, 9.0, 24.0]), 14)
+            // An egg of white china, or brass on service doors.
+            m.paint(if s.rich { WHITE_MARBLE } else { BRASS })
+            m.lathe(axis, line_mm([8.0, 23.0, 14.0, 26.0, 20.0, 32.0, 24.5, 40.0, 25.0, 46.0, 22.0, 53.0, 16.0, 59.0, 8.0, 62.0, 0.0, 62.7]), 20)
+            m.paint(IRON)
+            m.block_on(Frame { origin: f.origin.add(v3(0.0, -0.075, 0.0)), ..f }, v3(-0.003, -0.009, 0.0025), v3(0.003, 0.009, 0.0034), 0.0)
+        }
+        if s.kind == .Service || s.kind == .Entrance {
+            m.paint(IRON)
+            m.block(v3(edge - 0.135, HANDLE_HEIGHT - 0.045, back - 0.022), v3(edge - 0.004, HANDLE_HEIGHT + 0.045, back), 0.002)
+        }
+    } else {
+        // The leaf that stays shut has a bolt at each end.
+        for (low, high) in [(0.02f32, 0.20f32), (s.height - 0.30, s.height - 0.02)] {
+            m.paint(BRASS)
+            m.block(v3(edge - 0.069, low, front), v3(edge - 0.049, high, front + 0.003), 0.001)
+            m.block(v3(edge - 0.065, low + 0.01, front + 0.002), v3(edge - 0.053, high - 0.01, front + 0.011), 0.003)
+            m.lathe(Frame { origin: v3(edge - 0.059, (low + high) * 0.5, front + 0.010), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }, line_mm([4.0, 0.0, 4.0, 5.0, 8.0, 8.0, 8.0, 12.0, 4.0, 15.0, 0.0, 15.5]), 10)
+        }
+    }
+}
+
+/// The meshes of leaf `leaf` of a door in a plan. Put them on [[door_leaf_frame]].
+pub fn RoomDoor.leaf(d: RoomDoor, leaf: u64, detail: Detail) -> DoorLeaf {
+    let pair = d.leaves() == 2
+    let service = d.kind == .Service
+    door_leaf(LeafSizes {
+        width: d.width / d.leaves().to_f32() - 0.0025,
+        height: d.height,
+        kind: d.kind,
+        stile: if pair { 0.11 } else { 0.1 },
+        right: d.leaf_on_right(leaf),
+        cover: pair && leaf == 0,
+        handle: !pair || leaf == 0,
+        rich: !service && d.width > 0.72,
+    }, detail)
+}
+
+/// Lining, stops and architraves of a door, on [[door_frame]]: what stays when the leaves swing. `cap_here` and
+/// `cap_there` add a cap over the door on the side of the room it opens into, and on the other side.
+priv fn door_case(d: RoomDoor, clear: (f32, f32), caps: (bool, bool), detail: Detail) -> stage.Mesh {
+    let m = Maker.new(PAINT)
+    let th = d.thickness()
+    let (w, h) = (d.width * 0.5, d.height)
+    let edge = w + LINING + 0.003
+    let foot = -0.04
+    m.block(v3(-edge, foot, -th - 0.001), v3(-w, h, 0.001), 0.0015)
+    m.next_piece()
+    m.block(v3(w, foot, -th - 0.001), v3(edge, h, 0.001), 0.0015)
+    m.next_piece()
+    m.block(v3(-edge, h, -th - 0.001), v3(edge, h + LINING + 0.003, 0.001), 0.0015)
+    // The leaf shuts against these.
+    let (s0, s1) = (-HINGE_OUT - 0.041 - 0.034, -0.043f32)
+    for (a, b) in [(-w, -w + 0.012), (w - 0.012, w)] {
+        m.next_piece()
+        m.block(v3(a, foot, s0), v3(b, h, s1), 0.002)
+    }
+    m.next_piece()
+    m.block(v3(-w, h - 0.012, s0), v3(w, h, s1), 0.002)
+    if th > 0.3 && detail == .Near {
+        // A deep lining is panelled, in line with the panels of the door.
+        let left = Frame { origin: v3(-w, 0.0, 0.0), x: math.Vec3.Z.neg(), y: math.Vec3.Y, z: math.Vec3.X }
+        let right = Frame { origin: v3(w, 0.0, -th), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X.neg() }
+        let mould = [v2(q.x * 0.7, q.y * 0.7) for q in panel_mould()]
+        for (low, high) in [(0.18f32, 0.74f32), (0.84f32, 0.99f32), (1.09f32, h - 0.10)] {
+            panel_frame(mut m, left, 0.125, low, th - 0.165, high - low, 0.0, mould)
+            panel_frame(mut m, right, 0.04, low, th - 0.165, high - low, 0.0, mould)
+        }
+    }
+    let sides = [
+        (Frame {}, clear.0, caps.0),
+        (Frame { origin: v3(0.0, 0.0, -th), x: math.Vec3.X.neg(), y: math.Vec3.Y, z: math.Vec3.Z.neg() }, clear.1, caps.1),
+    ]
+    for (f, room, cap) in sides { surround(mut m, f, w + LINING, h + LINING, room, cap) }
+    m.mesh
+}
+
+/// Architrave on plain blocks round a hole of half width `half` and height `head`, with an optional cap. `room` is the
+/// height up to the cornice.
+priv fn surround(mut m: Maker, f: Frame, half: f32, head: f32, room: f32, cap: bool) {
+    let (o, top) = (half + ARCHITRAVE_OUT, head + ARCHITRAVE_OUT)
+    let foot: f32 = 0.24
+    m.next_piece()
+    m.sweep(Sweep { section: room_architrave(), path: [f.point(v3(-o, foot, 0.0)), f.point(v3(-o, top, 0.0)), f.point(v3(o, top, 0.0)), f.point(v3(o, foot, 0.0))], up: f.z })
+    for (a, b) in [(-o - 0.003, -o + 0.112), (o - 0.112, o + 0.003)] {
+        m.next_piece()
+        m.block_on(f, v3(a, -0.02, -0.001), v3(b, foot, 0.039), 0.002)
+    }
+    if !cap { return }
+    let frieze = if top + 0.18 + 0.09 + 0.06 < room { 0.18 } else { 0.0 }
+    if top + frieze + 0.09 > room { return }
+    let (y, e) = (top + frieze, o - 0.012)
+    if frieze > 0.0 {
+        m.next_piece()
+        m.block_on(f, v3(-e, top - 0.004, -0.001), v3(e, y + 0.002, 0.014), 0.001)
+        panel_frame(mut m, Frame { origin: f.point(v3(0.0, 0.0, 0.014)), ..f }, -e + 0.05, top + 0.04, 2.0 * e - 0.1, frieze - 0.075, 0.0, panel_rod())
+    }
+    m.next_piece()
+    m.sweep(Sweep { section: door_cap(), path: [f.point(v3(-e, y, -0.01)), f.point(v3(-e, y, 0.013)), f.point(v3(e, y, 0.013)), f.point(v3(e, y, -0.01))] })
+}

@@ -1,0 +1,90 @@
+namespace house
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    steps: Vec<Step>
+    /// Where the player looked, on top of what the walk shows.
+    turn: f32
+    tilt: f32
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo {
+    let scene = Scene.new()
+    let steps = steps(scene.house)
+    Demo { ticks: 0, scene: move scene, steps: move steps, turn: 0.0, tilt: 0.0 }
+}
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    d.turn += input.look_x * 0.03 + input.mouse_x * 0.004
+    d.tilt = std.num.clamp(d.tilt - input.look_y * 0.02 - input.mouse_y * 0.003, -1.2, 1.2)
+}
+
+/// Seconds into the walk, and whether it is the evening one.
+pub fn Demo.hour(d: Demo) -> (f32, bool) {
+    let time = d.ticks.to_f32() / 60.0
+    let round = (time / WALK).to_u64()
+    (time - round.to_f32() * WALK, round % 2 == 1)
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let (time, dusk) = d.hour()
+    let step = at_time(d.steps, time)
+    let turned = math.Quat.from_rotation_y(d.turn).mul_vec3(step.look.sub(step.eye).normalize_or_zero()).add(v(0.0, d.tilt, 0.0)).normalize_or_zero()
+    f.camera = stage.Camera { eye: step.eye, target: step.eye.add(turned.scale(4.0)), fov: FIELD }
+    f.mood = stage.Mood {
+        sun: SUN,
+        sun_strength: if dusk { 0.0 } else { 1.12 },
+        sky_strength: if dusk { 0.0005 } else { 0.45 },
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 20.0,
+        far_shadow_area: 90.0,
+        exposure: if dusk { 0.72 } else { 1.0 },
+        adapt: 1.0,
+        ..stage.Mood.studio()
+    }
+    f.place(d.scene.model, d.scene.seen(step.eye, dusk))
+    f.light(d.scene.lighting, if dusk { [1.6, 1.6, 1.0, 0.0] } else { [0.0, 0.0, 14.0, 1.0] })
+    // Every pixel asks every lamp, so leave out those that light nothing in the picture.
+    let indoors = step.eye.z < -0.35
+    let lamps: Vec<stage.Lamp> = []
+    for l in f.lamps {
+        if indoors && (l.position.y - step.eye.y).abs() > 6.5 { continue }
+        if in_view(step.eye, turned, l.position, l.reach) { lamps.push(l) }
+    }
+    f.lamps = move lamps
+    // One true mirror for each picture: the hall's, or the best of the flat.
+    let hall = d.scene.house.hall_at()
+    if step.eye.y < 3.0 && step.eye.z < -0.5 {
+        if d.scene.work.hall.best_mirror(step.eye.sub(hall), turned) is .Some(g) {
+            let plane = g.plane()
+            f.mirror = .Some(stage.MirrorPlane { point: plane.point.add(hall), ..plane })
+            f.place(d.scene.model, [stage.Placement { part: d.scene.work.hall_glass[0], position: hall }])
+        }
+    }
+    let best: f32 = 0.0
+    for m in d.scene.work.mirrors {
+        if m.storey != FLAT { continue }
+        let w = m.mirror.weight(m.glass.position, m.glass.rotation, step.eye, turned)
+        if w > best && step.eye.y > 5.0 {
+            best = w
+            f.mirror = .Some(building.mirror_plane(m.glass.position, m.glass.rotation))
+        }
+    }
+}
+
+/// Degrees from the top of the picture to the bottom.
+const FIELD: f32 = 56.0
+
+/// Whether a ball may be in a picture of 16 to 9.
+pub fn in_view(eye: math.Vec3, ahead: math.Vec3, middle: math.Vec3, radius: f32) -> bool {
+    let right = ahead.cross(math.Vec3.Y).normalize_or_zero()
+    let up = right.cross(ahead)
+    let tall = std.f32.tan(FIELD * 0.5 * std.f32.PI / 180.0)
+    let wide = tall * 16.0 / 9.0
+    let at = middle.sub(eye)
+    let (x, y, z) = (at.dot(right).abs(), at.dot(up).abs(), at.dot(ahead))
+    z > -radius && x - z * wide < radius * std.f32.sqrt(1.0 + wide * wide) && y - z * tall < radius * std.f32.sqrt(1.0 + tall * tall)
+}

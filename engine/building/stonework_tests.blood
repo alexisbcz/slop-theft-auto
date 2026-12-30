@@ -1,0 +1,96 @@
+namespace building
+
+/// Every example front by itself.
+fn stone_houses(detail: Detail) -> Vec<Stonework> {
+    let out = [stonework(plain_house(), detail), stonework(rich_house(), detail)]
+    for front in corner_house() { out.push(stonework(front.facade, detail)) }
+    out
+}
+
+/// Lowest and highest corner of everything that is drawn.
+fn stone_bounds(w: Stonework) -> (math.Vec3, math.Vec3) {
+    let low = v3(1e9, 1e9, 1e9)
+    let high = v3(-1e9, -1e9, -1e9)
+    for c in w.copies {
+        for v in w.meshes[c.mesh].vertices {
+            let p = c.frame.point(v.position)
+            low = low.min(p)
+            high = high.max(p)
+        }
+    }
+    (low, high)
+}
+
+test "near fronts stay within their budget and face outwards" {
+    for w in stone_houses(.Near) {
+        assert w.triangles() < 400000
+        for m in w.meshes { assert agreeing(m) > 0.93 }
+    }
+}
+
+test "far fronts stay within their budget" {
+    for w in stone_houses(.Far) { assert w.triangles() < 30000 }
+}
+
+test "the example fronts have the sizes of the research" {
+    assert close_to(plain_house().width(), 11.4)
+    assert close_to(rich_house().width(), 21.2)
+    let corner = corner_house()
+    assert close_to(corner[2].facade.width() + CORNER_LEG, 16.946)
+    assert close_to(corner[0].facade.width() + CORNER_LEG, 13.746)
+    let (low, high) = stone_bounds(stonework(rich_house(), .Far))
+    assert low.y.abs() < 0.001 && low.x > -0.001
+    assert close_to(high.x, 21.2) && close_to(high.y, 20.0)
+    // The balcony of the upper floor stands out furthest.
+    assert high.z < 0.66 && high.z > 0.6
+}
+
+test "nothing stands in a hole behind the wall face" {
+    for f in [plain_house(), rich_house(), courtyard_side(plain_house())] {
+        let holes = opening_frames(f)
+        let w = stonework(f, .Far)
+        for c in w.copies {
+            let (center, radius) = w.meshes[c.mesh].ball()
+            let middle = c.frame.point(center)
+            for o in holes {
+                if middle.distance(o.frame.origin) > radius + o.height { continue }
+                for v in w.meshes[c.mesh].vertices {
+                    let p = c.frame.point(v.position).sub(o.frame.origin)
+                    let inside = p.x.abs() < o.width * 0.5 - 0.026 && p.y > 0.03 && p.y < o.height - 0.026 && p.z < -0.001 && p.z > -f.wall + 0.001
+                    assert !inside
+                }
+            }
+        }
+    }
+}
+
+test "openings follow the storeys, axis above axis" {
+    let f = rich_house()
+    let all = opening_frames(f)
+    assert all.len() == 42
+    for o in all {
+        assert close_to(o.frame.origin.x, f.axis(o.bay))
+        if !o.door { assert close_to(o.height, o.storey.opening_height) }
+    }
+}
+
+test "railings and roof line go round a corner in one piece" {
+    let corner = corner_house()
+    let long: u64 = 0
+    for e in house_balconies(corner) {
+        if e.balcony == .Long {
+            long += 1
+            assert e.path.len() == 6
+        }
+    }
+    assert long == 2
+    assert house_roof_line(corner).len() == 4
+}
+
+test "a stone with grooves keeps its outline" {
+    let m = Maker.new(0)
+    m.stone([v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.4), v2(0.0, 0.4)], [.Groove, .Open, .Groove, .Joint], 0.0, 0.5, .Near)
+    let (center, _r) = m.mesh.ball()
+    assert close_to(center.x, 0.5) && close_to(center.y, 0.2) && close_to(center.z, -0.25)
+    assert agreeing(m.mesh) > 0.9
+}

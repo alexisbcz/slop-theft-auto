@@ -1,0 +1,461 @@
+namespace building
+
+// Zinc and slate: what covers the slopes of a roof.
+
+/// Batten to batten. Sheets are 650 mm wide with 10 mm turned up on each side.
+const BATTEN_STEP: f32 = 0.63
+/// Seam to seam, going up the slope.
+const SEAM_STEP: f32 = 1.95
+const SLATE_WIDTH: f32 = 0.222
+/// The part of a slate that the next one leaves in sight.
+const SLATE_COURSE: f32 = 0.105
+/// Height left free of slates for the metal band under the roll.
+const BAND: f32 = 0.125
+
+// The slate texture shows a whole roof, and the shader shifts it by a number made from the seed of the copy and the
+// piece. These seeds (for piece 0) and pieces (for seed 0) land inside one slate, clear of joints and moss.
+const SLATE_SEEDS: [u32; 64] = [
+    4, 8, 28, 34, 87, 122, 268, 283, 288, 306, 331, 344, 348, 359, 368, 406,
+    435, 491, 508, 524, 530, 532, 575, 578, 579, 580, 583, 586, 622, 643, 644, 657,
+    663, 700, 701, 708, 726, 760, 793, 797, 799, 848, 860, 877, 886, 928, 1000, 1050,
+    1068, 1120, 1136, 1150, 1158, 1199, 1234, 1276, 1293, 1304, 1334, 1340, 1391, 1405, 1465, 1484,
+]
+const SLATE_PIECES: [u32; 64] = [
+    16, 35, 67, 74, 77, 118, 138, 139, 146, 154, 165, 166, 171, 226, 233, 235,
+    293, 303, 307, 316, 331, 339, 367, 385, 433, 461, 477, 483, 549, 572, 574, 612,
+    637, 650, 658, 675, 688, 715, 739, 785, 813, 816, 839, 841, 929, 936, 1032, 1041,
+    1043, 1050, 1078, 1160, 1166, 1169, 1175, 1177, 1214, 1285, 1294, 1341, 1369, 1377, 1410, 1418,
+]
+
+/// One flat stretch of a side. `a` and `b` are (setback, height) at its lower and upper edge.
+@derive(Copy)
+struct RoofFacet {
+    a: math.Vec2
+    b: math.Vec2
+    /// Distance along the profile from the foot of the roof to `a`.
+    start: f32
+    length: f32
+    /// True below the roll.
+    lower: bool
+    first: bool
+    /// It ends at the roll or the ridge.
+    last: bool
+    /// Direction out of the roof at the lower and upper edge, as (towards the street, up). Shared on a curved slope.
+    low_out: math.Vec2
+    high_out: math.Vec2
+}
+
+/// Where a slope is interrupted. Heights are measured along the profile from its foot.
+@derive(Copy)
+struct RoofGap {
+    left: f32
+    right: f32
+    low: f32
+    high: f32
+    /// Dormers cut the sheets as well as the battens.
+    through: bool
+}
+
+fn RoofProfile.facets(p: RoofProfile) -> Vec<RoofFacet> {
+    let out: Vec<RoofFacet> = []
+    let start: f32 = 0.0
+    let outs: Vec<math.Vec2> = []
+    for i in 1..p.points.len() {
+        let up = p.points[i].sub(p.points[i - 1]).normalize_or_zero()
+        outs.push(v2(up.y, up.x))
+    }
+    for i in 1..p.points.len() {
+        let (a, b) = (p.points[i - 1], p.points[i])
+        let length = a.distance(b)
+        let first = i == 1 || i == p.crease + 1
+        let last = i == p.crease || i + 1 == p.points.len()
+        let own = outs[i - 1]
+        let low_out = if first { own } else { own.add(outs[i - 2]).normalize_or_zero() }
+        let high_out = if last { own } else { own.add(outs[i]).normalize_or_zero() }
+        out.push(RoofFacet { a, b, start, length, lower: i <= p.crease, first, last, low_out, high_out })
+        start += length
+    }
+    out
+}
+
+/// Distance along the profile up to a height.
+fn RoofProfile.along(p: RoofProfile, height: f32) -> f32 {
+    let sum: f32 = 0.0
+    for f in p.facets() {
+        if height <= f.b.y { return sum + std.f32.max(0.0, (height - f.a.y) / (f.b.y - f.a.y)) * f.length }
+        sum += f.length
+    }
+    sum
+}
+
+fn RoofFacet.up(f: RoofFacet) -> math.Vec2 { f.b.sub(f.a).normalize_or_zero() }
+
+/// `y` runs up the slope from the lower edge, `z` stands out of it.
+fn RoofFacet.point(f: RoofFacet, s: RoofSide, x: f32, y: f32, z: f32) -> math.Vec3 {
+    let up = f.up()
+    s.point(x, f.a.x + up.x * y - up.y * z, f.a.y + up.y * y + up.x * z)
+}
+
+fn RoofFacet.frame(f: RoofFacet, s: RoofSide, x: f32, y: f32, z: f32) -> Frame {
+    let up = f.up()
+    Frame {
+        origin: f.point(s, x, y, z),
+        x: s.frame.x,
+        y: s.frame.direction(v3(0.0, up.y, -up.x)),
+        z: s.frame.direction(v3(0.0, up.x, up.y)),
+    }
+}
+
+fn RoofFacet.setback(f: RoofFacet, y: f32) -> f32 { f.a.x + f.up().x * y }
+
+/// Parts of `low..high` where `free` holds.
+fn roof_runs(low: f32, high: f32, free: f32 -> bool) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let steps = std.num.max(((high - low) / 0.02).to_u64(), 2)
+    let from: f32 = low
+    let inside = false
+    for i in 0..=steps {
+        let y = low + (high - low) * i.to_f32() / steps.to_f32()
+        let now = free(y)
+        if now && !inside { from = y }
+        if inside && !now && y - from > 0.05 { out.push((from, y)) }
+        inside = now
+    }
+    if inside && high - from > 0.05 { out.push((from, high)) }
+    out
+}
+
+/// Zinc in three tones: most sheets, a few freshly replaced ones, and a few old dark ones.
+struct ZincWork {
+    tones: Vec<Maker>
+    detail: Detail
+}
+
+fn ZincWork.new(detail: Detail) -> ZincWork {
+    ZincWork { tones: [Maker.new(ZINC), Maker.new(ZINC), Maker.new(ZINC)], detail }
+}
+
+/// Sheets, battens and seams on one flat stretch.
+fn ZincWork.cover(mut z: ZincWork, s: RoofSide, f: RoofFacet, gaps: [RoofGap]) {
+    let middle = s.width * 0.5
+    let lanes = (middle / BATTEN_STEP).to_u64() + 1
+    // Seams run on from the foot of each slope, whatever its bends.
+    let base = if f.lower { 0.0 } else { f.start }
+    let lines: Vec<f32> = [0.0]
+    for k in 1..12u64 {
+        let y = base + k.to_f32() * SEAM_STEP - f.start
+        if y > 0.06 && y < f.length - 0.06 { lines.push(y) }
+    }
+    lines.push(f.length)
+    for i in 0..lanes * 2 {
+        let xa = middle + (i.to_f32() - lanes.to_f32()) * BATTEN_STEP
+        let xb = xa + BATTEN_STEP
+        for j in 0..lines.len() - 1 {
+            let row = ((f.start + lines[j] - base) / SEAM_STEP + 0.02).to_u32()
+            let piece = i.to_u32() * 16 + row + if f.lower { 0 } else { 8 } + s.seed * 4096
+            let seam = j > 0 || (f.first && f.lower)
+            for r in roof_cut_away((xa + 0.02, xb - 0.02, lines[j], lines[j + 1]), f, gaps) {
+                z.sheet(s, f, r, piece, seam)
+            }
+        }
+    }
+    for i in 0..=lanes * 2 {
+        let x = middle + (i.to_f32() - lanes.to_f32()) * BATTEN_STEP
+        let runs = roof_runs(0.0, f.length) { y =>
+            let back = f.setback(y)
+            if x < s.from(back) + 0.05 || x > s.to(back) - 0.05 { return false }
+            for g in gaps {
+                if x > g.left - 0.05 && x < g.right + 0.05 && f.start + y > g.low - 0.02 && f.start + y < g.high + 0.02 { return false }
+            }
+            true
+        }
+        for r in runs { z.batten(s, f, x, r.0, r.1, i.to_u32()) }
+    }
+}
+
+/// What is left of a sheet beside the gaps that go right through the roof.
+priv fn roof_cut_away(whole: (f32, f32, f32, f32), f: RoofFacet, gaps: [RoofGap]) -> Vec<(f32, f32, f32, f32)> {
+    let left: Vec<(f32, f32, f32, f32)> = [whole]
+    for g in gaps {
+        if !g.through { continue }
+        let (low, high) = (g.low - f.start, g.high - f.start)
+        let next: Vec<(f32, f32, f32, f32)> = []
+        for r in left {
+            if g.left >= r.1 || g.right <= r.0 || low >= r.3 || high <= r.2 {
+                next.push(r)
+                continue
+            }
+            if g.left > r.0 { next.push((r.0, g.left, r.2, r.3)) }
+            if g.right < r.1 { next.push((g.right, r.1, r.2, r.3)) }
+            let (a, b) = (std.f32.max(r.0, g.left), std.f32.min(r.1, g.right))
+            if low > r.2 { next.push((a, b, r.2, low)) }
+            if high < r.3 { next.push((a, b, high, r.3)) }
+        }
+        left = next
+    }
+    [r for r in left if r.1 - r.0 > 0.015 && r.3 - r.2 > 0.015]
+}
+
+/// One sheet. It never lies quite flat: that is what makes reflections wander over a real roof.
+fn ZincWork.sheet(mut z: ZincWork, s: RoofSide, f: RoofFacet, r: (f32, f32, f32, f32), piece: u32, seam: bool) {
+    let (xa, xb, ya) = (r.0, r.1, r.2)
+    // On a bend the stretches overlap a little, so that no light comes through.
+    let yb = if !f.last && r.3 > f.length - 0.001 { r.3 + 0.002 } else { r.3 }
+    let near = z.detail == .Near
+    let seed = piece * 31 + s.seed
+    let columns: u64 = if near && xb - xa > 0.2 { 4 } else { 1 }
+    let rows = if near { std.num.max(((yb - ya) / 0.24).to_u64(), 2) } else if s.left == .Upright && s.right == .Upright { 1 } else { 4 }
+    let ys = [ya + (yb - ya) * j.to_f32() / rows.to_f32() for j in 0..=rows]
+    // Hips cut sheets on a slant, so a row is needed where the cut enters and leaves.
+    for x in [xa, xb] {
+        let before = 0.0f32
+        for j in 0..=40u64 {
+            let y = ya + (yb - ya) * j.to_f32() / 40.0
+            let back = f.setback(y)
+            let gap = std.f32.min(x - s.from(back), s.to(back) - x)
+            if j > 0 && gap * before < 0.0 { ys.push(y) }
+            before = gap
+        }
+    }
+    ys.sort_by { (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let luck = roof_luck(seed, 1)
+    // Where the whole sheet starts, which may be on the stretch below.
+    let base = if f.lower { 0.0 } else { f.start }
+    let from = base + std.f32.floor((f.start + ya - base + 0.01) / SEAM_STEP) * SEAM_STEP
+    let grid: Vec<Vec<math.Vec3>> = []
+    let some = false
+    for y in ys {
+        let back = f.setback(y)
+        let a = std.f32.min(std.f32.max(xa, s.from(back)), xb)
+        let b = std.f32.max(a, std.f32.min(xb, s.to(back)))
+        if b - a > 0.01 { some = true }
+        let line: Vec<math.Vec3> = []
+        for i in 0..=columns {
+            let x = a + (b - a) * i.to_f32() / columns.to_f32()
+            let lift = if near { zinc_bulge(seed, (x - xa) / BATTEN_STEP, (f.start + y - from) / SEAM_STEP, std.f32.min(xb - xa, 0.6)) } else { 0.0 }
+            line.push(f.point(s, x, y, 0.004 + lift))
+        }
+        grid.push(line)
+    }
+    if !some { return }
+    let tone: u64 = if luck < 0.04 { 1 } else if luck > 0.95 { 2 } else { 0 }
+    z.tones[tone].piece = piece
+    let first = z.tones[tone].mesh.vertices.len()
+    z.tones[tone].roof_skin(grid)
+    // Sheets on a curved slope are bent, not folded, and their stains run on.
+    let count = z.tones[tone].mesh.vertices.len()
+    for i in first..count { z.tones[tone].mesh.vertices[i].uv.y += f.start + ya }
+    for i in 0..=columns {
+        if !f.first && ya < 0.001 { z.tones[tone].mesh.vertices[first + i].normal = s.frame.direction(v3(0.0, f.low_out.y, f.low_out.x)) }
+        if !f.last && yb > f.length { z.tones[tone].mesh.vertices[count - 1 - i].normal = s.frame.direction(v3(0.0, f.high_out.y, f.high_out.x)) }
+    }
+    if near {
+        // Dirt gathers beside the battens and above the seams.
+        for i in first..z.tones[tone].mesh.vertices.len() {
+            let n = (i - first) % (columns + 1)
+            if n == 0 || n == columns { z.tones[tone].mesh.vertices[i].open = 0.62 } else if seam && i - first <= columns { z.tones[tone].mesh.vertices[i].open = 0.8 }
+        }
+    }
+    if seam && near {
+        // The sheet above hooks over the one below: a flat fold 45 mm wide.
+        let back = f.setback(ya)
+        let a = std.f32.max(xa, s.from(back))
+        let b = std.f32.min(xb, s.to(back))
+        if b - a > 0.03 {
+            let fold = [(0.0f32, -0.002f32), (0.0f32, 0.0085f32), (0.042f32, 0.0085f32), (0.05f32, 0.003f32)]
+            z.tones[tone].roof_ruled([f.point(s, a, ya + p.0 - 0.012, p.1) for p in fold], [f.point(s, b, ya + p.0 - 0.012, p.1) for p in fold])
+        }
+    }
+}
+
+/// How far a sheet stands off the boards. u and v go from 0 to 1 over the sheet; the edges are held down.
+priv fn zinc_bulge(seed: u32, u: f32, v: f32, size: f32) -> f32 {
+    let held = std.f32.sin(std.f32.clamp(u, 0.0, 1.0) * 3.14159) * std.f32.min(1.0, std.f32.min(v, 1.0 - v) * 8.0)
+    let a = std.f32.sin(v * (3.0 + roof_luck(seed, 11) * 5.0) + roof_luck(seed, 12) * TURN)
+    let b = std.f32.sin(u * 4.0 + v * (7.0 + roof_luck(seed, 13) * 6.0) + roof_luck(seed, 14) * TURN)
+    held * std.f32.min(size, 0.6) * (0.0035 + 0.0045 * a + 0.0025 * b)
+}
+
+/// A wooden batten under its zinc caps, each a metre long and lapped over the one below.
+fn ZincWork.batten(mut z: ZincWork, s: RoofSide, f: RoofFacet, x: f32, low: f32, high: f32, lane: u32) {
+    let near = z.detail == .Near
+    let shape = if near {
+        [v2(0.034, 0.003), v2(0.028, 0.009), v2(0.017, 0.045), v2(-0.017, 0.045), v2(-0.028, 0.009), v2(-0.034, 0.003)].to_vec()
+    } else {
+        [v2(0.027, 0.0), v2(0.018, 0.045), v2(-0.018, 0.045), v2(-0.027, 0.0)].to_vec()
+    }
+    let count = if near { std.num.max((high - low + 0.5).to_u64(), 1) } else { 1 }
+    let bend = if near { roof_sway(s.seed, lane + 900) * 0.004 } else { 0.0 }
+    for k in 0..count {
+        let ya = low + (high - low) * k.to_f32() / count.to_f32()
+        let yb = low + (high - low) * (k + 1).to_f32() / count.to_f32()
+        z.tones[0].piece = lane * 16 + k.to_u32() + s.seed * 977 + if f.lower { 0 } else { 8 }
+        // The lower end of a cap is a little wider than the upper end of the one it covers. On a curved slope a cap
+        // runs over the bends and only ends about every metre.
+        let joint = k > 0 || f.first || low > 0.01 || std.f32.floor(f.start) != std.f32.floor(f.start - f.length)
+        let wider: f32 = if joint { 1.05 } else { 1.0 }
+        let bottom = [f.point(s, x + p.x * wider + if k > 0 || !f.first { bend } else { 0.0 }, ya - if k > 0 { 0.02 } else { 0.0 }, p.y * wider + if joint { 0.001 } else { 0.0 }) for p in shape]
+        let top = [f.point(s, x + p.x + bend, yb, p.y) for p in shape]
+        z.tones[0].roof_side_skin(bottom, top)
+        if joint {
+            let at = f.frame(s, x, ya - if k > 0 { 0.02 } else { 0.0 }, 0.0)
+            z.tones[0].polygon([v2(p.x * 1.05, p.y * 1.05) for p in shape], Frame { origin: at.origin, x: at.x, y: at.z, z: at.y.neg() }, true)
+        }
+    }
+    if !near { return }
+    if f.first && low < 0.05 {
+        // A cap end widens into a small foot over the edge below.
+        let foot = f.frame(s, x, low, 0.0)
+        z.tones[0].next_piece()
+        let wide = [foot.point(v3(p.x * 1.5, -0.05, p.y * 0.35 - 0.004)) for p in shape]
+        let tight = [foot.point(v3(p.x * 1.12, 0.03, p.y * 1.12 + 0.002)) for p in shape]
+        z.tones[0].roof_side_skin(wide, tight)
+    }
+    if f.lower && f.last && high > f.length - 0.03 {
+        // Under the roll the cap opens into two ears.
+        let head = f.frame(s, x, high, 0.0)
+        for side in [-1.0f32, 1.0f32] {
+            let ear = [v2(0.02, -0.19), v2(0.034, -0.17), v2(0.05, -0.125), v2(0.095, -0.10), v2(0.10, -0.06), v2(0.02, -0.06)]
+            z.tones[0].roof_slab([v2(p.x * side, p.y) for p in ear], [], Frame { origin: head.point(v3(0.0, 0.0, 0.016)), ..head }, 0.012, 0.0)
+        }
+    }
+}
+
+/// Joins two rings of points that go from right to left over a batten.
+fn Maker.roof_side_skin(mut m: Maker, bottom: [math.Vec3], top: [math.Vec3]) {
+    for i in 0..bottom.len() - 1 { m.quad(bottom[i + 1], bottom[i], top[i], top[i + 1]) }
+}
+
+/// Rows of slates on one flat stretch. Whole slates are copies; those cut at an edge are made to measure.
+fn RoofWork.slates(mut w: RoofWork, s: RoofSide, f: RoofFacet, gaps: [RoofGap], detail: Detail) {
+    let top = if f.last { f.length - BAND + 0.03 } else { f.length }
+    let cut = Maker.new(SLATE)
+    // Courses run on past the bends of a curved roof.
+    let first = (f.start / SLATE_COURSE + 0.999).to_u64()
+    let last = ((f.start + top) / SLATE_COURSE).to_u64()
+    for course in first..=last {
+        let y = course.to_f32() * SLATE_COURSE - f.start
+        let back = f.setback(y)
+        let runs = roof_runs(s.from(back), s.to(back)) { x =>
+            for g in gaps {
+                if g.through && x > g.left && x < g.right && f.start + y + SLATE_COURSE > g.low && f.start + y < g.high - 0.03 { return false }
+            }
+            true
+        }
+        let wander = roof_sway(s.seed + 77, course.to_u32())
+        let shift = wander * 0.006 + if course % 2 == 0 { 0.0 } else { SLATE_WIDTH * 0.5 }
+        for r in runs {
+            if detail == .Far {
+                cut.next_piece()
+                cut.quad(f.point(s, r.0, y, 0.014), f.point(s, r.1, y, 0.014), f.point(s, r.1, y + SLATE_COURSE, 0.004), f.point(s, r.0, y + SLATE_COURSE, 0.004))
+                continue
+            }
+            let k = std.f32.floor((r.0 - shift) / SLATE_WIDTH).to_i32()
+            loop (n: i32 = k) {
+                let xa = n.to_f32() * SLATE_WIDTH + shift
+                let xb = xa + SLATE_WIDTH
+                if xa >= r.1 - 0.012 { break }
+                let id = (n + 4096).to_u32() * 131 + course.to_u32()
+                if xa >= r.0 - 0.004 && xb <= r.1 + 0.004 {
+                    let kind = (roof_luck(id, 1) * 3.99).to_u32()
+                    let at = f.frame(s, xa + SLATE_WIDTH * 0.5 + roof_sway(id, 2) * 0.0015, y + roof_sway(id, 3) * 0.0035, 0.0)
+                    let (sn, cs) = std.f32.sin_cos(roof_sway(id, 4) * 0.009)
+                    let turned = Frame { x: at.x.scale(cs).add(at.y.scale(sn)), y: at.y.scale(cs).sub(at.x.scale(sn)), ..at }
+                    w.put("slate $kind", turned, slate_tone(id), SLATE_SEEDS[(roof_luck(id, 7) * 63.9).to_u64()]) { roof_slate(kind) }
+                } else {
+                    let (a, b) = (std.f32.max(xa, r.0) + 0.001, std.f32.min(xb, r.1) - 0.001)
+                    if b - a > 0.012 {
+                        cut.piece = SLATE_PIECES[(roof_luck(id, 7) * 63.9).to_u64()]
+                        cut.slate(f.frame(s, (a + b) * 0.5, y, 0.0), (b - a) * 0.5, 0.0, 0.0)
+                    }
+                }
+                continue(n + 1)
+            }
+        }
+    }
+    w.once(cut.mesh, if detail == .Near { stage.Color { r: 0.66, g: 0.67, b: 0.68 } } else { stage.Color { r: 0.72, g: 0.73, b: 0.74 } }, 0)
+}
+
+/// Mostly blue-grey, with a few pale or brown ones.
+priv fn slate_tone(id: u32) -> stage.Color {
+    let luck = roof_luck(id, 5)
+    let grey = (0.3 + roof_luck(id, 6) * 0.2) * 1.7
+    if luck < 0.03 { return stage.Color { r: grey * 1.4, g: grey * 1.36, b: grey * 1.3 } }
+    if luck < 0.07 { return stage.Color { r: grey * 1.12, g: grey * 0.98, b: grey * 0.86 } }
+    stage.Color { r: grey, g: grey, b: grey }
+}
+
+/// The visible part of a slate, hung from the middle of its lower edge. Four kinds of worn corner.
+fn roof_slate(kind: u32) -> stage.Mesh {
+    let m = Maker.new(SLATE)
+    let (left, right) = match kind {
+        0 => (0.0f32, 0.0f32)
+        1 => (0.006f32, 0.002f32)
+        2 => (0.001f32, 0.011f32)
+        _ => (0.003f32, 0.004f32)
+    }
+    m.slate(Frame {}, SLATE_WIDTH * 0.5 - 0.0012, left, right)
+    m.mesh
+}
+
+/// `left` and `right` are how much of the lower corners broke off.
+fn Maker.slate(mut m: Maker, f: Frame, half: f32, left: f32, right: f32) {
+    let first = m.mesh.vertices.len()
+    // It lies on two others, so its lower edge stands 11 mm off the boards.
+    let slant = 0.05f32
+    let z = 0.0125f32
+    let outline = [v2(-half + left, 0.0), v2(half - right, 0.0), v2(half, right * 1.3), v2(half, 0.13), v2(-half, 0.13), v2(-half, left * 1.3)]
+    let face = Frame { origin: f.point(v3(0.0, 0.0, z)), x: f.x, y: f.y.sub(f.z.scale(slant)).normalize_or_zero(), z: f.z.add(f.y.scale(slant)).normalize_or_zero() }
+    m.polygon(outline, face, true)
+    let deep = face.z.scale(-0.011)
+    for i in [5u64, 0, 1, 2] {
+        let (a, b) = (face.point(outline[i].extend(0.0)), face.point(outline[(i + 1) % 6].extend(0.0)))
+        m.quad(a.add(deep), b.add(deep), b, a)
+    }
+    // Enlarged, so that a whole slate fits inside one of the texture's: see SLATE_SEEDS.
+    for i in first..m.mesh.vertices.len() { m.mesh.vertices[i].uv = m.mesh.vertices[i].uv.scale(0.5) }
+}
+
+/// The boards seen between slates, just enough to stop the view.
+fn Maker.roof_backing(mut m: Maker, s: RoofSide, f: RoofFacet, gaps: [RoofGap]) {
+    m.open = 0.2
+    let edges: Vec<f32> = [0.0, s.width]
+    for g in gaps {
+        if g.through {
+            edges.push(g.left)
+            edges.push(g.right)
+        }
+    }
+    edges.sort_by { (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    for i in 0..edges.len() - 1 {
+        for r in roof_cut_away((edges[i], edges[i + 1], 0.0, f.length), f, gaps) {
+            let (la, lb) = (f.setback(r.2), f.setback(r.3))
+            let xa = std.f32.max(r.0, s.from(la))
+            let xb = std.f32.max(r.0, s.from(lb))
+            let xc = std.f32.min(r.1, s.to(lb))
+            let xd = std.f32.min(r.1, s.to(la))
+            if xd > xa || xc > xb { m.quad(f.point(s, xa, r.2, 0.0), f.point(s, xd, r.2, 0.0), f.point(s, xc, r.3, 0.0), f.point(s, xb, r.3, 0.0)) }
+        }
+    }
+}
+
+/// Zinc over a hip between two fronts, from the foot to the ridge.
+fn ZincWork.hip(mut z: ZincWork, s: RoofSide) {
+    let path: Vec<math.Vec3> = []
+    let marks = [p.x for p in s.profile.points]
+    if s.left is .Hip(leg) && leg > 0.0 { marks.push(leg / (1.0 - ROOF_MITRE)) }
+    marks.sort_by { (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    for back in marks {
+        // On the cut face both hips meet; nothing is left above that.
+        if s.from(back) > s.to(back) + 0.001 {
+            let end = s.width * 0.5 / ROOF_MITRE
+            path.push(s.point(s.width * 0.5, end, s.profile.height(end) + 0.01))
+            break
+        }
+        let out = back - 0.022
+        path.push(s.point(s.from(out), out, s.profile.height(back) + 0.014))
+    }
+    let section = [v2(-0.13, -0.045), v2(-0.128, -0.052), v2(0.128, -0.052), v2(0.13, -0.045), v2(0.035, 0.0), v2(0.03, 0.02), v2(0.018, 0.056), v2(-0.018, 0.056), v2(-0.03, 0.02), v2(-0.035, 0.0)]
+    z.tones[0].next_piece()
+    z.tones[0].sweep(Sweep { section: section.to_vec(), path })
+}

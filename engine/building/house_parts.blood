@@ -1,0 +1,42 @@
+namespace building
+
+// Small helpers of the house: a shelf of joinery that alike openings share.
+
+/// Remembers every window and door that was made, so that openings of one size share a mesh.
+pub struct HouseShelf {
+    known: Map<str, u64>
+    pub stocks: Vec<JoineryStock>
+    /// Shining sheets, one for each size.
+    sheets: Map<str, stage.PartId>
+}
+
+fn HouseShelf.new() -> HouseShelf { HouseShelf { known: Map.new<str, u64>(), stocks: [], sheets: Map.new<str, stage.PartId>() } }
+
+fn HouseShelf.get(mut s: HouseShelf, mut model: stage.Model, name: str, make: () -> Joinery) -> u64 {
+    if s.known.lookup(name) is .Some(i) { return i }
+    s.stocks.push(make().stock(mut model))
+    s.known.insert(name.clone(), s.stocks.len() - 1)
+    s.stocks.len() - 1
+}
+
+/// Puts one copy on a frame, with its leaves shut.
+fn HouseShelf.put(mut s: HouseShelf, mut model: stage.Model, name: str, at: Frame, paint: stage.Color, seed: u32, mut out: Vec<stage.Placement>, make: () -> Joinery) {
+    let i = s.get(mut model, name) { make() }
+    for c in s.stocks[i].copies(at, [], paint, seed) { out.push(c) }
+}
+
+/// Size of an opening in millimetres, as a name for its mesh.
+fn house_size(w: f32, h: f32) -> str { "${(w * 1000.0 + 0.5).to_u64()}x${(h * 1000.0 + 0.5).to_u64()}" }
+
+fn house_beside(o: Frame, x: f32, y: f32, z: f32) -> Frame { Frame { origin: o.point(v3(x, y, z)), ..o } }
+
+/// A sheet that shines, standing on its bottom edge and facing the street.
+fn HouseShelf.sheet(mut s: HouseShelf, mut model: stage.Model, w: f32, h: f32) -> stage.PartId {
+    let name = house_size(w, h)
+    if s.sheets.lookup(name) is .Some(i) { return i }
+    let m = Maker.new(GLOW)
+    m.quad(v3(-w * 0.5, 0.0, 0.0), v3(w * 0.5, 0.0, 0.0), v3(w * 0.5, h, 0.0), v3(-w * 0.5, h, 0.0))
+    let part = model.add(m.mesh, .Solid)
+    s.sheets.insert(name, part)
+    part
+}

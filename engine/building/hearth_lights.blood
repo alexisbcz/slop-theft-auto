@@ -1,0 +1,581 @@
+namespace building
+
+// Lamps: metal and wax in one mesh, glass or crystal in another, and the light each bulb gives.
+
+/// A finished lamp. Put `crystal` in the model as `.Glass`, unless it is empty.
+pub struct Fitting {
+    pub mesh: stage.Mesh
+    pub crystal: stage.Mesh
+    /// Around the fitting's own origin. [[Fitting.lamps_at]] moves them into the room.
+    pub lamps: Vec<stage.Lamp>
+}
+
+/// Bulbs of an old fitting: 2700 K, seen with a camera set between lamp light and daylight.
+pub const WARM: stage.Color = stage.Color { r: 1.0, g: 0.66, b: 0.34 }
+/// A candle: 1900 K.
+pub const CANDLE: stage.Color = stage.Color { r: 1.0, g: 0.52, b: 0.19 }
+
+/// The lamps of a fitting that hangs or stands at `position`.
+pub fn Fitting.lamps_at(f: Fitting, position: math.Vec3, rotation: math.Quat) -> Vec<stage.Lamp> {
+    [stage.Lamp { position: position.add(rotation.mul_vec3(l.position)), ..l } for l in f.lamps]
+}
+
+/// One lamp as strong as all of them, in their middle. For rooms that are far away or seen through a window.
+pub fn Fitting.one_lamp_at(f: Fitting, position: math.Vec3, rotation: math.Quat) -> stage.Lamp {
+    let middle = math.Vec3.ZERO
+    let (r, g, b, reach, spread) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.05f32)
+    for l in f.lamps { middle = middle.add(l.position.scale(1.0 / f.lamps.len().to_f32())) }
+    for l in f.lamps {
+        r += l.color.r
+        g += l.color.g
+        b += l.color.b
+        reach = std.f32.max(reach, l.reach)
+        spread = std.f32.max(spread, l.position.distance(middle))
+    }
+    stage.Lamp { position: position.add(rotation.mul_vec3(middle)), reach, color: stage.Color { r, g, b }, size: spread }
+}
+
+priv fn hearth_lamp(position: math.Vec3, color: stage.Color, strength: f32, reach: f32) -> stage.Lamp {
+    stage.Lamp { position, reach, color: stage.Color { r: color.r * strength, g: color.g * strength, b: color.b * strength }, size: 0.022 }
+}
+
+// ---- Chandeliers
+
+/// `Brass`: turned balls and plain curved arms with candle bulbs. `Crystal`: gilt arms hung with chains and drops.
+@derive(Copy, Eq)
+pub enum ChandelierStyle { Brass, Crystal }
+
+/// Hangs from the ceiling: the origin is on the ceiling, everything else is below it.
+@derive(Copy)
+pub struct Chandelier {
+    pub style: ChandelierStyle = .Brass
+    pub arms: u64 = 8
+    /// Widest size across, drip pan to drip pan.
+    pub across: f32 = 0.78
+    /// From the ceiling to the lowest point. Keep that point 2.1 m above the floor, or 1.65 m over a table.
+    pub drop: f32 = 1.1
+    /// Light of one bulb on a white surface a metre away.
+    pub strength: f32 = 0.30
+    pub detail: Detail = .Near
+}
+
+pub fn chandelier(c: Chandelier) -> Fitting {
+    match c.style {
+        .Brass => c.hearth_brass()
+        .Crystal => c.hearth_crystal()
+    }
+}
+
+/// A turned outline in millimetres, moved up and scaled to metres.
+priv fn hearth_turned(outline: [(f32, f32)], up: f32) -> Vec<math.Vec2> { [v2(mm(q.0), mm(q.1) + up) for q in outline] }
+
+/// Rounds the soft parts of a turned outline and leaves its sharp steps alone.
+priv fn hearth_smooth(outline: [math.Vec2]) -> Vec<math.Vec2> {
+    let round = hearth_curve(outline, 2)
+    let out: Vec<math.Vec2> = []
+    for i in 0..outline.len() - 1 {
+        out.push(outline[i])
+        if i == 0 || i + 2 >= outline.len() { continue }
+        let before = outline[i].sub(outline[i - 1]).normalize_or_zero()
+        let here = outline[i + 1].sub(outline[i]).normalize_or_zero()
+        let after = outline[i + 2].sub(outline[i + 1]).normalize_or_zero()
+        if before.dot(here) > 0.72 && here.dot(after) > 0.72 { out.push(round[i * 2 + 1]) }
+    }
+    out.push(outline[outline.len() - 1])
+    out
+}
+
+/// Ceiling cup and chain down to `bottom`, which is negative.
+priv fn Maker.hearth_chain(mut m: Maker, bottom: f32, detail: Detail) {
+    let sides = hearth_pick(detail, 20, 8)
+    m.lathe(Frame {}, hearth_turned([(0.0, -52.0), (6.0, -51.0), (9.0, -46.0), (7.0, -40.0), (12.0, -36.0), (20.0, -31.0), (34.0, -24.0), (50.0, -14.0), (58.0, -8.0), (61.0, -5.0), (61.0, 0.0)], 0.0), sides)
+    let long = -0.045 - bottom
+    if detail == .Far {
+        m.block(v3(-0.004, bottom, -0.004), v3(0.004, -0.045, 0.004), 0.0)
+        return
+    }
+    // Each link overlaps its neighbours by twice the wire.
+    let step: f32 = 0.031
+    let count = std.num.max((long / step + 0.5).to_u64(), 1)
+    for i in 0..count {
+        let y = -0.045 - long * (i.to_f32() + 0.5) / count.to_f32()
+        let turned = i % 2 == 0
+        let f = Frame { origin: v3(0.0, y, 0.0), x: if turned { math.Vec3.X } else { math.Vec3.Z }, y: math.Vec3.Y, z: if turned { math.Vec3.Z } else { math.Vec3.NEG_X } }
+        m.next_piece()
+        m.hearth_ring(f, long / count.to_f32() * 0.5 + 0.0045, 0.0095, 0.0026, 14, 6)
+    }
+}
+
+/// Drip pan, wax tube and a flame-shaped bulb, standing on `at`. Returns the middle of the bulb.
+priv fn Maker.hearth_candle(mut m: Maker, at: math.Vec3, metal: u32, pan: f32, lit: bool, detail: Detail) -> math.Vec3 {
+    let sides = hearth_pick(detail, 16, 6)
+    let f = Frame.at(at)
+    let k = pan / 0.034
+    m.paint(metal)
+    if detail == .Near {
+        m.lathe(f, hearth_turned([(0.0, -10.0), (4.0, -9.0), (7.0, -5.0), (6.0, -1.0), (14.0 * k, 1.0), (26.0 * k, 5.0), (33.0 * k, 10.0), (34.0 * k, 11.5), (33.0 * k, 12.0), (25.0 * k, 7.5), (13.0, 4.5), (12.5, 12.0), (14.0, 15.0), (14.0, 18.0), (12.5, 20.0), (0.0, 20.0)], 0.0), sides)
+    } else { m.lathe(f, [v2(0.0, -0.004), v2(pan, 0.010), v2(0.012, 0.012), v2(0.0, 0.02)], sides) }
+    m.paint(PAINT)
+    m.lathe(f, if detail == .Near { hearth_turned([(10.8, 19.0), (10.8, 84.0), (10.2, 87.0), (8.5, 88.5), (7.0, 87.0), (0.0, 86.0)], 0.0) } else { hearth_turned([(10.8, 19.0), (10.8, 87.0), (0.0, 88.0)], 0.0) }, hearth_pick(detail, 12, 5))
+    if detail == .Near {
+        // Wax that ran down and set.
+        m.hearth_dome(hearth_growing(at.add(v3(0.0085, 0.070, 0.006)), math.Vec3.Y, v3(0.8, 0.0, 0.6)), 0.0035, 0.0032, 7, 2)
+        m.hearth_horn([at.add(v3(0.0088, 0.087, 0.0062)), at.add(v3(0.0090, 0.078, 0.0064)), at.add(v3(0.0090, 0.068, 0.0064)), at.add(v3(0.0086, 0.058, 0.0060))], [0.0022, 0.0024, 0.0030, 0.0008], 6, false)
+    }
+    m.paint(if lit { GLOW } else { PAINT })
+    let bulb = if detail == .Near { hearth_turned([(6.5, 87.0), (9.0, 91.0), (13.5, 98.0), (16.0, 106.0), (16.2, 113.0), (14.0, 122.0), (10.0, 131.0), (5.5, 139.0), (2.0, 145.0), (0.0, 148.0)], 0.0) } else { hearth_turned([(6.5, 87.0), (16.0, 108.0), (8.0, 134.0), (0.0, 148.0)], 0.0) }
+    m.lathe(f, bulb, hearth_pick(detail, 14, 5))
+    m.paint(metal)
+    at.add(v3(0.0, 0.112, 0.0))
+}
+
+/// A bar in the upright plane through the axis, from points (distance from the axis, height).
+priv fn Maker.hearth_arm(mut m: Maker, line: [math.Vec2], turn: f32, radii: [f32], sides: u64) {
+    let (s, c) = std.f32.sin_cos(turn)
+    m.hearth_horn([v3(q.x * s, q.y, q.x * c) for q in line], radii, sides, false)
+}
+
+priv fn Chandelier.hearth_brass(c: Chandelier) -> Fitting {
+    let m = Maker.new(BRASS)
+    let d = c.detail
+    let lamps: Vec<stage.Lamp> = []
+    let base = -c.drop
+    let k = c.across / 0.78
+    // Body, from the ring at the bottom to the hook of the chain, 560 mm.
+    let sides = hearth_pick(d, 28, 10)
+    m.hearth_ring(Frame.at(v3(0.0, base + 0.026, 0.0)), 0.022, 0.022, 0.0042, hearth_pick(d, 24, 8), hearth_pick(d, 8, 3))
+    if d == .Near {
+        m.lathe(Frame {}, hearth_smooth(hearth_turned([
+            (0.0, 44.0), (6.0, 46.0), (9.0, 51.0), (7.0, 56.0), (6.0, 60.0), (13.0, 65.0), (16.0, 69.0), (28.0, 74.0), (43.0, 84.0), (54.0, 98.0), (60.0, 115.0), (61.0, 128.0), (59.0, 142.0), (52.0, 158.0), (41.0, 171.0), (30.0, 179.0), (24.0, 182.0),
+            (24.0, 187.0), (29.0, 189.0), (31.0, 194.0), (28.0, 199.0), (18.0, 203.0), (14.0, 212.0), (14.0, 222.0), (20.0, 230.0), (40.0, 236.0), (45.0, 240.0), (45.0, 249.0), (40.0, 253.0), (22.0, 258.0), (15.0, 268.0), (15.0, 282.0), (24.0, 292.0),
+            (34.0, 305.0), (37.0, 320.0), (34.0, 335.0), (24.0, 348.0), (14.0, 356.0), (12.0, 366.0), (18.0, 372.0), (20.0, 378.0), (17.0, 384.0), (11.0, 390.0), (10.0, 408.0), (16.0, 420.0), (24.0, 430.0), (26.0, 442.0), (23.0, 454.0), (14.0, 463.0),
+            (8.0, 470.0), (8.0, 480.0), (13.0, 485.0), (14.0, 490.0), (10.0, 496.0), (5.0, 500.0), (4.0, 508.0), (0.0, 510.0),
+        ], base)), sides)
+    } else {
+        m.lathe(Frame {}, hearth_turned([(0.0, 44.0), (16.0, 69.0), (54.0, 98.0), (59.0, 142.0), (24.0, 182.0), (14.0, 215.0), (45.0, 245.0), (15.0, 275.0), (37.0, 320.0), (12.0, 366.0), (10.0, 400.0), (26.0, 442.0), (8.0, 475.0), (0.0, 510.0)], base), sides)
+    }
+    m.hearth_chain(base + 0.500, d)
+    let steps = hearth_pick(d, 7, 2)
+    for i in 0..c.arms {
+        let turn = (i.to_f32() + 0.5) / c.arms.to_f32() * TURN
+        let (s, z) = std.f32.sin_cos(turn)
+        m.next_piece()
+        // Out of the disc, over a hump, down below it and up again under the pan.
+        let r = c.across * 0.5
+        let line = hearth_curve([v2(0.042, base + 0.245), v2(0.085 * k, base + 0.268), v2(0.150 * k, base + 0.235), v2(0.205 * k, base + 0.150), v2(0.275 * k, base + 0.105), v2(r - 0.032, base + 0.125), v2(r - 0.004, base + 0.180), v2(r, base + 0.232)], steps)
+        m.hearth_arm(line, turn, [0.0062], hearth_pick(d, 8, 4))
+        if d == .Near {
+            // Small scrolls under and over the hump, and a collar where the arm meets the pan.
+            let curl = bezier(v2(0.150 * k, base + 0.235), v2(0.115 * k, base + 0.215), v2(0.078, base + 0.190), v2(0.090, base + 0.158), 8)
+            for q in hearth_spiral(v2(0.102, base + 0.166), v2(0.090, base + 0.158), 1.15, 0.005, 14) { curl.push(q) }
+            m.hearth_arm(curl, turn, [0.0040], 7)
+            let high = bezier(v2(0.040, base + 0.246), v2(0.075, base + 0.300), v2(0.125, base + 0.330), v2(0.128, base + 0.292), 8)
+            for q in hearth_spiral(v2(0.114, base + 0.294), v2(0.128, base + 0.292), -1.0, 0.004, 12) { high.push(q) }
+            m.hearth_arm(high, turn, [0.0034], 7)
+            m.lathe(Frame.at(v3(r * s, base + 0.212, r * z)), hearth_turned([(6.0, -4.0), (9.0, 0.0), (10.0, 4.0), (9.0, 8.0), (6.0, 12.0)], 0.0), 12)
+        }
+        let at = m.hearth_candle(v3(r * s, base + 0.238, r * z), BRASS, 0.040, true, d)
+        lamps.push(hearth_lamp(at, WARM, c.strength, 7.0))
+    }
+    Fitting { mesh: move m.mesh, crystal: stage.Mesh.new(), lamps: move lamps }
+}
+
+/// A cut glass drop hanging from `top`: small neck, pear shape, flat facets.
+priv fn Maker.hearth_drop(mut m: Maker, top: math.Vec3, long: f32, wide: f32, turn: f32) {
+    let (s, c) = std.f32.sin_cos(turn)
+    let f = Frame { origin: top, x: v3(c, 0.0, -s), y: math.Vec3.Y, z: v3(s, 0.0, c) }
+    m.next_piece()
+    let crease = m.crease
+    m.crease = 0.05
+    let r = wide * 0.5
+    let outline: Vec<math.Vec2> = [v2(0.0, -long), v2(r * 0.55, -long * 0.90), v2(r, -long * 0.68), v2(r * 0.78, -long * 0.42), v2(r * 0.25, -long * 0.10), v2(0.0, 0.0)]
+    // Facets keep their own flat normals, which is what makes cut glass sparkle.
+    let sides: u64 = 6
+    for j in 0..outline.len() - 1 {
+        for i in 0..sides {
+            let (sa, ca) = std.f32.sin_cos(i.to_f32() / sides.to_f32() * TURN)
+            let (sb, cb) = std.f32.sin_cos((i + 1).to_f32() / sides.to_f32() * TURN)
+            let (p, q) = (outline[j], outline[j + 1])
+            // Flattened from front to back, as drops are.
+            let (a, b) = (f.point(v3(p.x * sa, p.y, p.x * ca * 0.6)), f.point(v3(p.x * sb, p.y, p.x * cb * 0.6)))
+            let (e, g) = (f.point(v3(q.x * sb, q.y, q.x * cb * 0.6)), f.point(v3(q.x * sa, q.y, q.x * ca * 0.6)))
+            if p.x > 0.0 { m.flat(a, b, e) }
+            if q.x > 0.0 { m.flat(a, e, g) }
+        }
+    }
+    m.crease = crease
+}
+
+/// A cut bead: eight flat faces.
+priv fn Maker.hearth_gem(mut m: Maker, at: math.Vec3, r: f32) {
+    m.next_piece()
+    let ring = [v3(r, 0.0, 0.0), v3(0.0, 0.0, -r), v3(-r, 0.0, 0.0), v3(0.0, 0.0, r)]
+    for i in 0..4u64 {
+        let (a, b) = (at.add(ring[i]), at.add(ring[(i + 1) % 4]))
+        m.flat(a, b, at.add(v3(0.0, r, 0.0)))
+        m.flat(b, a, at.add(v3(0.0, -r, 0.0)))
+    }
+}
+
+/// Beads on a hanging chain between two points.
+priv fn Maker.hearth_garland(mut m: Maker, a: math.Vec3, b: math.Vec3, sag: f32, r: f32) {
+    let path: Vec<math.Vec3> = []
+    for i in 0..=16u64 {
+        let t = i.to_f32() / 16.0
+        path.push(a.lerp(b, t).sub(v3(0.0, sag * 4.0 * t * (1.0 - t), 0.0)))
+    }
+    let line = HearthLine.new(path)
+    let count = (line.length() / (r * 2.15)).to_u64()
+    for i in 0..=count { m.hearth_gem(line.after(line.length() * i.to_f32() / count.to_f32()).0, r) }
+}
+
+priv fn Chandelier.hearth_crystal(c: Chandelier) -> Fitting {
+    let m = Maker.new(GILDING)
+    let g = Maker.new(GLASS)
+    let d = c.detail
+    let near = d == .Near
+    let lamps: Vec<stage.Lamp> = []
+    let base = -c.drop
+    let sides = hearth_pick(d, 20, 8)
+    let r = c.across * 0.5
+    // Gilt stem with a glass ball at the foot, a dish that carries the arms, and a crown at the top.
+    m.lathe(Frame {}, hearth_turned([(0.0, 118.0), (10.0, 120.0), (18.0, 128.0), (14.0, 138.0), (30.0, 150.0), (62.0, 168.0), (74.0, 184.0), (76.0, 196.0), (70.0, 200.0), (30.0, 204.0), (14.0, 214.0), (11.0, 240.0), (17.0, 262.0), (24.0, 288.0), (22.0, 306.0), (11.0, 326.0), (9.0, 372.0), (18.0, 386.0), (18.0, 394.0), (9.0, 404.0), (8.0, 520.0), (16.0, 534.0), (20.0, 552.0), (12.0, 570.0), (7.0, 580.0), (7.0, 640.0), (13.0, 650.0), (13.0, 658.0), (5.0, 668.0), (0.0, 672.0)], base), sides)
+    m.hearth_chain(base + 0.662, d)
+    let crown = base + 0.600
+    let (cr, tier) = (0.105f32, base + 0.395)
+    m.hearth_ring(Frame { origin: v3(0.0, crown, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, cr, cr, 0.0045, hearth_pick(d, 32, 10), hearth_pick(d, 7, 3))
+    m.hearth_ring(Frame { origin: v3(0.0, base + 0.196, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, 0.110, 0.110, 0.0050, hearth_pick(d, 32, 10), hearth_pick(d, 7, 3))
+    if near {
+        g.lathe(Frame {}, hearth_turned([(0.0, 40.0), (12.0, 42.0), (26.0, 50.0), (35.0, 64.0), (38.0, 80.0), (34.0, 97.0), (24.0, 110.0), (10.0, 118.0)], base), 14)
+        g.hearth_drop(v3(0.0, base + 0.044, 0.0), 0.044, 0.026, 0.0)
+    }
+    // Points around the axis: `turn` counted in arms.
+    let one = TURN / c.arms.to_f32()
+    let steps = hearth_pick(d, 7, 2)
+    let low = base + 0.262
+    for i in 0..c.arms {
+        let turn = i.to_f32() * one
+        let (s, z) = std.f32.sin_cos(turn)
+        m.next_piece()
+        let line = hearth_curve([v2(0.060, base + 0.180), v2(r * 0.38, base + 0.150), v2(r * 0.68, base + 0.160), v2(r * 0.92, base + 0.205), v2(r, low - 0.006)], steps)
+        m.hearth_arm(line, turn, [0.0068], hearth_pick(d, 8, 4))
+        if near {
+            // A collar where the arm leaves the dish.
+            m.hearth_arm([v2(0.056, base + 0.181), v2(0.082, base + 0.172), v2(0.088, base + 0.170)], turn, [0.0105, 0.0105, 0.0075], 12)
+            let curl = bezier(v2(r * 0.45, base + 0.150), v2(r * 0.55, base + 0.215), v2(r * 0.84, base + 0.285), v2(r * 0.80, base + 0.222), 12)
+            for q in hearth_spiral(v2(r * 0.71, base + 0.232), v2(r * 0.80, base + 0.222), -1.2, 0.007, 36) { curl.push(q) }
+            m.hearth_arm(curl, turn, [0.0040], 7)
+        }
+        let end = v3(r * s, low, r * z)
+        lamps.push(hearth_lamp(m.hearth_candle(end, GILDING, 0.026, true, d), WARM, c.strength, 7.0))
+        g.hearth_hung(end, 0.043, hearth_pick(d, 7, 0), 0.050, 0.017)
+        // Chains fall from the crown to every arm, and swing from arm to arm with a large drop in the middle.
+        let bead: f32 = if near { 0.0052 } else { 0.016 }
+        let (sn, zn) = std.f32.sin_cos(turn + one)
+        let after = v3(r * sn, low, r * zn)
+        g.hearth_garland(v3(cr * s, crown, cr * z), end.add(v3(-s * 0.030, 0.012, -z * 0.030)), 0.050, bead)
+        g.hearth_garland(end, after, 0.075, bead)
+        if near {
+            let (sm, zm) = std.f32.sin_cos(turn + one * 0.5)
+            let dip = end.lerp(after, 0.5)
+            g.hearth_drop(v3(dip.x, dip.y - 0.078, dip.z), 0.072, 0.030, turn + one * 0.5)
+            g.hearth_drop(v3(cr * sm, crown - 0.004, cr * zm), 0.056, 0.022, turn + one * 0.5)
+            g.hearth_drop(v3(0.110 * sm, base + 0.192, 0.110 * zm), 0.070, 0.026, turn + one * 0.5)
+            g.hearth_drop(v3(0.110 * s, base + 0.192, 0.110 * z), 0.054, 0.020, turn)
+            // A second row of beads closes the basket below.
+            g.hearth_garland(v3(r * 0.68 * s, base + 0.152, r * 0.68 * z), v3(0.020 * s, base + 0.105, 0.020 * z), 0.030, bead)
+            g.hearth_garland(v3(cr * s, crown + 0.004, cr * z), v3(0.012 * s, base + 0.655, 0.012 * z), 0.012, 0.0042)
+        }
+        // Every second arm has a smaller one above it.
+        if i % 2 == 0 {
+            let small = turn + one * 0.5
+            let (ss, zs) = std.f32.sin_cos(small)
+            let q = r * 0.50
+            m.next_piece()
+            m.hearth_arm(hearth_curve([v2(0.010, tier - 0.010), v2(q * 0.40, tier - 0.045), v2(q * 0.80, tier - 0.030), v2(q, tier + 0.030)], steps), small, [0.0052], hearth_pick(d, 7, 4))
+            let top = v3(q * ss, tier + 0.036, q * zs)
+            lamps.push(hearth_lamp(m.hearth_candle(top, GILDING, 0.024, true, d), WARM, c.strength, 7.0))
+            g.hearth_hung(top, 0.038, hearth_pick(d, 6, 0), 0.044, 0.015)
+        }
+    }
+    Fitting { mesh: move m.mesh, crystal: move g.mesh, lamps: move lamps }
+}
+
+/// A small glass dish with drops round its rim.
+priv fn Maker.hearth_hung(mut g: Maker, at: math.Vec3, radius: f32, drops: u64, long: f32, wide: f32) {
+    if drops == 0 { return }
+    g.next_piece()
+    g.lathe(Frame.at(at), [v2(0.006, -0.012), v2(radius * 0.6, -0.007), v2(radius, 0.003), v2(radius * 0.97, 0.005), v2(radius * 0.55, -0.003), v2(0.010, -0.007)], 14)
+    for i in 0..drops {
+        let turn = (i.to_f32() + 0.5) / drops.to_f32() * TURN
+        let (s, c) = std.f32.sin_cos(turn)
+        g.hearth_gem(at.add(v3(radius * s, -0.001, radius * c)), 0.0045)
+        g.hearth_drop(at.add(v3(radius * s, -0.006, radius * c)), long, wide, turn)
+    }
+}
+
+// ---- Wall lights
+
+/// A gilt arm on the wall. The origin is the middle of the back plate, z points into the room. Hang pairs 200 to 350 mm
+/// beside a mirror, 1.75 to 1.90 m above the floor.
+@derive(Copy)
+pub struct WallLight {
+    /// 1 to 3.
+    pub arms: u64 = 2
+    pub reach: f32 = 0.20
+    pub metal: u32 = GILDING
+    pub strength: f32 = 0.12
+    pub detail: Detail = .Near
+}
+
+pub fn wall_light(w: WallLight) -> Fitting {
+    let m = Maker.new(w.metal)
+    let near = w.detail == .Near
+    let lamps: Vec<stage.Lamp> = []
+    // Back plate: a long leaf up, one down, side leaves and a flower where the arms start.
+    for (up, long, wide) in [(1.0f32, 0.190f32, 0.080f32), (-1.0f32, 0.150f32, 0.066f32)] {
+        m.hearth_leaf(HearthLeaf { length: long, width: wide, belly: 0.40, lobes: 3.0, cut: 0.36, points: 4.0, swell: 0.012, curl: 0.020, rib: 0.006, edge: 0.006, rows: hearth_pick(w.detail, 60, 5), cols: hearth_pick(w.detail, 8, 2) }, hearth_growing(v3(0.0, up * 0.010, 0.004), v3(0.0, up, 0.0), math.Vec3.Z))
+    }
+    if near {
+        for side in [-1.0f32, 1.0f32] {
+            for up in [0.75f32, -0.75f32] {
+                m.hearth_leaf(HearthLeaf { length: 0.070, width: 0.034, lobes: 3.0, cut: 0.4, swell: 0.007, curl: 0.010, rib: 0.004, edge: 0.004, rows: 15, cols: 6 }, hearth_growing(v3(side * 0.008, up * 0.014, 0.004), v3(side, up, 0.0), math.Vec3.Z))
+            }
+        }
+        m.hearth_dome(Frame.at(v3(0.0, -0.140, 0.014)), 0.010, 0.014, 12, 3)
+    }
+    m.hearth_dome(Frame.at(v3(0.0, 0.0, 0.004)), 0.036, 0.022, hearth_pick(w.detail, 20, 8), hearth_pick(w.detail, 4, 2))
+    m.hearth_rosette(Frame.at(v3(0.0, 0.0, 0.020)), 0.058, 8, w.detail)
+    for i in 0..w.arms {
+        let turn = if w.arms == 1 { 0.0 } else { std.f32.lerp(-0.85, 0.85, i.to_f32() / (w.arms - 1).to_f32()) }
+        // The middle one of three stands higher and further out.
+        let middle = w.arms == 3 && i == 1
+        let r = if middle { w.reach * 1.12 } else { w.reach }
+        let lift: f32 = if middle { 0.055 } else { 0.0 }
+        m.next_piece()
+        let line = hearth_curve([v2(0.022, 0.0), v2(r * 0.35, -0.030), v2(r * 0.66, -0.055), v2(r * 0.92, -0.030), v2(r, 0.030 + lift)], hearth_pick(w.detail, 7, 2))
+        m.hearth_arm(line, turn, [0.0060], hearth_pick(w.detail, 8, 4))
+        if near {
+            let curl = bezier(v2(r * 0.40, -0.036), v2(r * 0.45, 0.010), v2(r * 0.72, 0.030), v2(r * 0.72, -0.002), 8)
+            for q in hearth_spiral(v2(r * 0.64, 0.0), v2(r * 0.72, -0.002), -1.15, 0.004, 14) { curl.push(q) }
+            m.hearth_arm(curl, turn, [0.0038], 7)
+        }
+        let (s, c) = std.f32.sin_cos(turn)
+        let at = m.hearth_candle(v3(r * s, 0.036 + lift, r * c), w.metal, 0.032, true, w.detail)
+        lamps.push(hearth_lamp(at, WARM, w.strength, 5.0))
+    }
+    Fitting { mesh: move m.mesh, crystal: stage.Mesh.new(), lamps: move lamps }
+}
+
+// ---- Lamps that stand and lanterns
+
+/// Brass foot and a cloth shade. The origin is on the table under its middle.
+@derive(Copy)
+pub struct TableLamp {
+    pub height: f32 = 0.50
+    pub shade: f32 = 0.30
+    pub strength: f32 = 0.45
+    pub detail: Detail = .Near
+}
+
+pub fn table_lamp(t: TableLamp) -> Fitting {
+    let m = Maker.new(BRASS)
+    let sides = hearth_pick(t.detail, 32, 10)
+    let foot = t.height - 0.20
+    let k = foot / 0.30
+    let turned: Vec<math.Vec2> = [
+        v2(q.x, q.y * k) for q in hearth_turned([
+            (0.0, 0.0), (68.0, 0.0), (70.0, 4.0), (69.0, 9.0), (64.0, 13.0), (60.0, 15.0), (56.0, 22.0), (44.0, 30.0), (28.0, 36.0), (18.0, 42.0), (14.0, 50.0), (20.0, 56.0), (22.0, 61.0), (19.0, 67.0), (11.0, 72.0), (10.0, 82.0), (14.0, 98.0), (21.0, 122.0), (27.0, 146.0),
+            (29.0, 162.0), (26.0, 178.0), (18.0, 190.0), (11.0, 197.0), (10.0, 205.0), (17.0, 211.0), (18.0, 217.0), (13.0, 223.0), (9.0, 232.0), (9.0, 262.0), (15.0, 270.0), (15.0, 290.0), (12.0, 300.0), (0.0, 300.0),
+        ], 0.0)
+    ]
+    m.lathe(Frame {}, if t.detail == .Near { hearth_smooth(turned) } else { turned }, sides)
+    m.paint(GLOW)
+    m.lathe(Frame {}, [v2(0.009, foot), v2(0.014, foot + 0.018), v2(0.026, foot + 0.045), v2(0.030, foot + 0.062), v2(0.027, foot + 0.080), v2(0.016, foot + 0.092), v2(0.0, foot + 0.096)], hearth_pick(t.detail, 18, 6))
+    // The shade is a cone with an inside, held by a ring on three wires.
+    let (low, high) = (t.height - 0.185, t.height)
+    let (wide, narrow) = (t.shade * 0.5, t.shade * 0.29)
+    m.paint(CLOTH)
+    m.lathe(Frame {}, [v2(wide - 0.0015, low), v2(wide, low), v2(narrow, high), v2(narrow - 0.0015, high), v2(wide - 0.0015, low)], hearth_pick(t.detail, 48, 12))
+    m.paint(BRASS)
+    if t.detail == .Near {
+        for (r, y) in [(wide, low), (narrow, high)] { m.hearth_ring(Frame { origin: v3(0.0, y, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, r, r, 0.0024, 48, 6) }
+        let ring = low + 0.12
+        for i in 0..3u64 { m.hearth_arm([v2(0.012, foot + 0.010), v2(0.040, foot + 0.030), v2(0.048, ring), v2(narrow - 0.001, high - 0.002)], i.to_f32() / 3.0 * TURN, [0.0012], 5) }
+        m.hearth_ring(Frame { origin: v3(0.0, ring, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, 0.048, 0.048, 0.0014, 24, 5)
+    }
+    Fitting { mesh: move m.mesh, crystal: stage.Mesh.new(), lamps: [hearth_lamp(v3(0.0, foot + 0.055, 0.0), WARM, t.strength, 5.0)] }
+}
+
+/// One of six corners around the axis.
+priv fn hearth_sixth(i: u64, y: f32, reach: f32) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(i.to_f32() / 6.0 * TURN)
+    v3(s * reach, y, c * reach)
+}
+
+/// A six-sided brass lantern with plain glass for the entrance and the stairs. The origin is on the ceiling.
+@derive(Copy)
+pub struct Lantern {
+    /// From the ceiling to the lowest point.
+    pub drop: f32 = 1.0
+    pub across: f32 = 0.27
+    pub strength: f32 = 0.6
+    pub detail: Detail = .Near
+}
+
+pub fn lantern(l: Lantern) -> Fitting {
+    let m = Maker.new(BRASS)
+    let g = Maker.new(GLASS)
+    let near = l.detail == .Near
+    let base = -l.drop
+    let (low, high) = (base + 0.045, base + 0.385)
+    let r = l.across * 0.5
+    // Narrower at the foot than at the shoulder.
+    let small = r * 0.80
+    for (y, reach, tall, proud) in [(low, small, 0.018f32, 0.007f32), (high, r, 0.024f32, 0.010f32)] {
+        let ring: Vec<math.Vec3> = [hearth_sixth(i, y, reach) for i in 0..6u64]
+        m.next_piece()
+        m.sweep(Sweep { section: [v2(-0.008, 0.0), v2(proud * 0.6, 0.0), v2(proud, tall * 0.2), v2(proud, tall * 0.45), v2(proud * 0.4, tall * 0.6), v2(proud * 0.4, tall), v2(-0.008, tall)], path: ring, path_closed: true })
+    }
+    for i in 0..6u64 {
+        m.next_piece()
+        let (a, b) = (hearth_sixth(i, low + 0.010, small), hearth_sixth(i, high + 0.010, r))
+        m.hearth_horn([a, b], [0.0052], hearth_pick(l.detail, 8, 4), false)
+        // Glass between the posts, a little inside them.
+        g.next_piece()
+        let inset = 0.985f32
+        g.quad(hearth_sixth(i, low + 0.014, small * inset), hearth_sixth(i + 1, low + 0.014, small * inset), hearth_sixth(i + 1, high + 0.004, r * inset), hearth_sixth(i, high + 0.004, r * inset))
+        // Curved ribs carry the lantern.
+        let turn = i.to_f32() / 6.0 * TURN
+        let rib = hearth_curve([v2(r, high + 0.020), v2(r * 1.10, high + 0.050), v2(r * 0.80, high + 0.085), v2(r * 0.34, high + 0.120), v2(0.012, high + 0.190)], hearth_pick(l.detail, 6, 2))
+        m.hearth_arm(rib, turn, [0.0042], hearth_pick(l.detail, 7, 4))
+        if near { m.hearth_dome(Frame { origin: hearth_sixth(i, high + 0.024, r + 0.001), x: math.Vec3.X, y: math.Vec3.NEG_Z, z: math.Vec3.Y }, 0.008, 0.020, 10, 4) }
+    }
+    m.lathe(Frame {}, hearth_turned([(0.0, 0.0), (5.0, 3.0), (9.0, 10.0), (6.0, 18.0), (10.0, 24.0), (30.0, 34.0), (60.0, 42.0), (101.0, 47.0), (101.0, 52.0), (0.0, 54.0)], base), hearth_pick(l.detail, 24, 6))
+    m.lathe(Frame {}, hearth_turned([(0.0, 170.0), (14.0, 176.0), (18.0, 186.0), (12.0, 198.0), (6.0, 206.0), (0.0, 210.0)], high), hearth_pick(l.detail, 16, 6))
+    m.hearth_chain(high + 0.200, l.detail)
+    // Three candle bulbs on a small cross.
+    let lamps: Vec<stage.Lamp> = []
+    for i in 0..3u64 {
+        let turn = (i.to_f32() + 0.5) / 3.0 * TURN
+        let (s, c) = std.f32.sin_cos(turn)
+        m.hearth_arm([v2(0.0, base + 0.075), v2(0.022, base + 0.070), v2(0.040, base + 0.078), v2(0.045, base + 0.100)], turn, [0.0045], 6)
+        let at = m.hearth_candle(v3(0.045 * s, base + 0.105, 0.045 * c), BRASS, 0.020, true, l.detail)
+        lamps.push(hearth_lamp(at, WARM, l.strength / 3.0, 7.0))
+    }
+    m.hearth_horn([v3(0.0, base + 0.050, 0.0), v3(0.0, base + 0.080, 0.0)], [0.006], 8, false)
+    Fitting { mesh: move m.mesh, crystal: move g.mesh, lamps: move lamps }
+}
+
+// ---- Things that stand on the shelf
+
+/// A brass candlestick with a wax candle. The origin is under its middle.
+@derive(Copy)
+pub struct Candlestick {
+    pub height: f32 = 0.24
+    pub lit: bool = false
+    pub detail: Detail = .Near
+}
+
+pub fn candlestick(c: Candlestick) -> Fitting {
+    let m = Maker.new(BRASS)
+    let k = c.height / 0.24
+    let sides = hearth_pick(c.detail, 24, 8)
+    let turned: Vec<math.Vec2> = [
+        v2(q.x, q.y * k) for q in hearth_turned([
+            (0.0, 0.0), (58.0, 0.0), (60.0, 3.0), (59.0, 8.0), (54.0, 11.0), (50.0, 12.0), (46.0, 18.0), (34.0, 24.0), (20.0, 29.0), (13.0, 36.0), (11.0, 44.0), (17.0, 50.0), (18.0, 55.0), (15.0, 60.0), (9.0, 65.0), (8.0, 76.0), (12.0, 96.0), (17.0, 118.0), (19.0, 132.0), (16.0, 146.0),
+            (10.0, 156.0), (8.0, 164.0), (13.0, 170.0), (14.0, 175.0), (11.0, 180.0), (8.0, 188.0), (10.0, 200.0), (15.0, 212.0), (16.0, 224.0), (24.0, 230.0), (26.0, 233.0), (25.0, 236.0), (14.0, 236.0), (13.0, 240.0), (0.0, 240.0),
+        ], 0.0)
+    ]
+    m.lathe(Frame {}, if c.detail == .Near { hearth_smooth(turned) } else { turned }, sides)
+    m.paint(PAINT)
+    let top = c.height + 0.150
+    m.lathe(Frame {}, [v2(0.0112, c.height - 0.004), v2(0.0105, top - 0.004), v2(0.0095, top), v2(0.006, top - 0.003), v2(0.0, top - 0.005)], hearth_pick(c.detail, 14, 6))
+    m.paint(IRON)
+    m.hearth_horn([v3(0.0, top - 0.006, 0.0), v3(0.0005, top + 0.004, 0.0), v3(0.002, top + 0.010, 0.0)], [0.0010], 5, false)
+    let lamps: Vec<stage.Lamp> = []
+    if c.lit {
+        m.paint(GLOW)
+        m.lathe(Frame.at(v3(0.0, top + 0.004, 0.0)), [v2(0.0, 0.0), v2(0.0040, 0.004), v2(0.0056, 0.011), v2(0.0046, 0.020), v2(0.0020, 0.030), v2(0.0, 0.037)], 10)
+        lamps.push(hearth_lamp(v3(0.0, top + 0.018, 0.0), CANDLE, 0.05, 4.0))
+    }
+    Fitting { mesh: move m.mesh, crystal: stage.Mesh.new(), lamps: move lamps }
+}
+
+/// A black marble clock with four gilt-capped columns, finished on the back too, because the mirror shows it. The origin
+/// is under its middle; it is 0.30 wide, 0.40 high and 0.16 deep. `hour` is the time shown, 0 to 12.
+pub fn mantel_clock(hour: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(IRON)
+    let near = detail == .Near
+    let sides = hearth_pick(detail, 20, 6)
+    let bevel: f32 = 0.0015
+    // Steps, base and top.
+    m.block(v3(-0.150, 0.0, -0.080), v3(0.150, 0.016, 0.080), bevel)
+    m.next_piece()
+    m.block(v3(-0.142, 0.016, -0.072), v3(0.142, 0.064, 0.072), bevel)
+    m.next_piece()
+    m.block(v3(-0.146, 0.064, -0.076), v3(0.146, 0.074, 0.076), 0.003)
+    m.next_piece()
+    m.block(v3(-0.132, 0.318, -0.062), v3(0.132, 0.356, 0.062), bevel)
+    m.next_piece()
+    m.block(v3(-0.146, 0.356, -0.076), v3(0.146, 0.366, 0.076), 0.003)
+    m.next_piece()
+    m.block(v3(-0.126, 0.366, -0.056), v3(0.126, 0.380, 0.056), bevel)
+    for (x, z) in [(-0.112f32, 0.044f32), (0.112f32, 0.044f32), (-0.112f32, -0.044f32), (0.112f32, -0.044f32)] {
+        let f = Frame.at(v3(x, 0.074, z))
+        m.paint(IRON)
+        m.lathe(f, [v2(0.0135, 0.016), v2(0.0135, 0.080), v2(0.0120, 0.224)], sides)
+        m.paint(GILDING)
+        m.block(v3(x - 0.019, 0.074, z - 0.019), v3(x + 0.019, 0.080, z + 0.019), 0.001)
+        m.lathe(f, hearth_turned([(18.0, 6.0), (18.5, 9.0), (17.0, 12.0), (14.5, 13.0), (15.5, 15.0), (15.0, 18.0), (13.0, 19.0)], 0.0), sides)
+        m.lathe(f, hearth_turned([(12.0, 218.0), (14.0, 220.0), (12.5, 222.0), (13.0, 229.0), (18.0, 238.0), (0.0, 238.0)], 0.0), sides)
+        m.block(v3(x - 0.019, 0.312, z - 0.019), v3(x + 0.019, 0.3185, z + 0.019), 0.001)
+        if near {
+            for i in 0..8u64 {
+                let (s, c) = std.f32.sin_cos(i.to_f32() / 8.0 * TURN)
+                m.hearth_leaf(HearthLeaf { length: 0.016, width: 0.010, swell: 0.0015, curl: 0.004, rib: 0.001, edge: 0.0005, rows: 4, cols: 2 }, hearth_growing(f.point(v3(0.0125 * s, 0.221, 0.0125 * c)), v3(s * 0.25, 1.0, c * 0.25), v3(s, 0.0, c)))
+            }
+        }
+    }
+    // The works: a drum between the columns, with a gilt ring front and back.
+    let middle = v3(0.0, 0.245, 0.0)
+    let drum = Frame { origin: middle, x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }
+    m.paint(GILDING)
+    let round = hearth_pick(detail, 48, 14)
+    m.lathe(drum, hearth_turned([(0.0, -48.0), (50.0, -48.0), (57.0, -46.0), (62.0, -42.0), (63.0, -38.0), (60.0, -34.0), (58.0, -30.0), (58.0, 30.0), (60.0, 34.0), (63.0, 38.0), (62.0, 43.0), (58.0, 47.0), (54.0, 48.0), (52.0, 46.0), (51.0, 43.5)], 0.0), round)
+    m.paint(PAINT)
+    m.lathe(drum, hearth_turned([(51.5, 43.5), (0.0, 45.0)], 0.0), round)
+    m.hearth_dial(middle.add(v3(0.0, 0.0, 0.0438)), hour, near)
+    // Pendulum, seen between the columns.
+    m.paint(GILDING)
+    m.block(v3(-0.0015, 0.115, -0.0015), v3(0.0015, 0.190, 0.0015), 0.0004)
+    m.lathe(Frame { origin: v3(0.0, 0.112, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, hearth_turned([(0.0, -4.0), (15.0, -3.0), (19.0, 0.0), (15.0, 3.0), (0.0, 4.0)], 0.0), hearth_pick(detail, 24, 8))
+    if near {
+        m.hearth_rosette(Frame.at(v3(0.0, 0.040, 0.072)), 0.036, 8, .Near)
+        for side in [-1.0f32, 1.0f32] {
+            for i in 0..4u64 { m.hearth_leaf(HearthLeaf { length: 0.030, width: 0.012, swell: 0.003, curl: 0.002, rib: 0.001, edge: 0.0008, rows: 5, cols: 2 }, hearth_growing(v3(side * (0.022 + 0.020 * i.to_f32()), 0.040, 0.072), v3(side, if i % 2 == 0 { 0.35 } else { -0.35 }, 0.0), math.Vec3.Z)) }
+        }
+        m.hearth_beads(HearthLine.new([v3(-0.128, 0.337, 0.0615), v3(0.128, 0.337, 0.0615)]), math.Vec3.Z, 0.0035, 0.0085, 7)
+    }
+    m.mesh
+}
+
+/// Twelve marks, a minute ring and two hands on a white face.
+priv fn Maker.hearth_dial(mut m: Maker, at: math.Vec3, hour: f32, near: bool) {
+    m.paint(IRON)
+    if near {
+        for i in 0..60u64 {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / 60.0 * TURN)
+            let strong = i % 5 == 0
+            let f = Frame { origin: at.add(v3(s * 0.0, c * 0.0, 0.0)), x: v3(c, -s, 0.0), y: v3(s, c, 0.0), z: math.Vec3.Z }
+            let (w, a, b) = if strong { (0.0017f32, 0.034f32, 0.0455f32) } else { (0.0004f32, 0.0445f32, 0.0470f32) }
+            m.block_on(f, v3(-w, a, 0.0002), v3(w, b, 0.0010), 0.0)
+        }
+    }
+    for (turn, long, wide, lift) in [(hour / 12.0, 0.027f32, 0.0021f32, 0.0016f32), (std.f32.fract(hour), 0.042f32, 0.0014f32, 0.0026f32)] {
+        let (s, c) = std.f32.sin_cos(turn * TURN)
+        let f = Frame { origin: at.add(v3(0.0, 0.0, lift)), x: v3(c, -s, 0.0), y: v3(s, c, 0.0), z: math.Vec3.Z }
+        m.plate([v2(-wide * 0.5, -0.006), v2(wide * 0.5, -0.006), v2(wide * 0.6, long * 0.6), v2(wide * 1.4, long * 0.72), v2(0.0, long), v2(-wide * 1.4, long * 0.72), v2(-wide * 0.6, long * 0.6)], f, 0.0006)
+    }
+    m.hearth_dome(Frame.at(at.add(v3(0.0, 0.0, 0.0016))), 0.0030, 0.0030, 10, 2)
+}

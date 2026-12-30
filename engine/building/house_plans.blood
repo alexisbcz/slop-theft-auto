@@ -1,0 +1,167 @@
+namespace building
+
+// The rooms of each storey, placed on the window axes of the front.
+
+/// Size of a courtyard window on a storey: sill and height.
+fn yard_window(s: Storey) -> (f32, f32) {
+    if s.level == .Ground { return (1.0, 1.9) }
+    (0.45, std.f32.min(2.1, s.clear() - 0.7))
+}
+
+fn house_plan(f: Facade, storey: u64) -> Plan {
+    let s = f.storeys[storey]
+    if s.level == .Ground { return house_ground_plan(f) }
+    let attic = s.level == .Attic
+    let wide = f.width()
+    // Under the roof the rooms stand back behind the slope, and a dormer bridges the way to its window.
+    let (line, inner, back) = if attic { (-0.75f32, -1.05f32, -HOUSE_DEPTH + 0.8) } else { (HOUSE_LINE, HOUSE_INNER, -HOUSE_DEPTH) }
+    let clear = if attic { 2.45 } else { s.clear() }
+    let p = Plan.empty("storey $storey", (0.0, wide, line, back), clear)
+    let (left, right) = (HOUSE_SIDE, wide - HOUSE_SIDE)
+    let (a, b) = (f.axis(1) + f.bays[1].width * 0.5, f.axis(2) + f.bays[2].width * 0.5)
+    let (cage, cage_end) = (HOUSE_CAGE_LEFT, HOUSE_CAGE_LEFT + Stair {}.cage_width)
+    let yard = -HOUSE_DEPTH + if attic { 1.2 } else { HOUSE_YARD_WALL }
+    let (spine, behind) = HOUSE_SPINE
+    let small = HOUSE_GALLERY - 0.1
+    let service = f.axis(HOUSE_GATE + 1) + Stair.service().cage_width * 0.5
+    let cage_two = std.f32.min(service, right) - Stair.service().cage_width
+    p.room("grand_salon", .GrandSalon, (left, a - 0.075, inner, spine), .Chevron)
+    p.room("petit_salon", .PetitSalon, (a + 0.075, b - 0.075, inner, spine), .Chevron)
+    p.room("dining", .Dining, (b + 0.075, right, inner, spine), .Woven)
+    p.room("gallery", .Gallery, (left, right, behind, HOUSE_GALLERY), .Boards)
+    p.room("bedroom", .Bedroom, (left, 3.75, small, yard), .Herringbone)
+    p.room("bath", .Bath, (3.85, cage - 0.25, small, yard), .SmallTiles)
+    p.room("main_stair", .Stair, (cage, cage_end, HOUSE_CAGE, HOUSE_CAGE - Stair {}.cage_depth), .Bare)
+    p.room("kitchen", .Kitchen, (cage_end + 0.25, cage_two - 0.35, small, yard), .ClayTiles)
+    p.room("pantry", .Pantry, (cage_two - 0.25, right, small, -9.15), .Boards)
+    p.room("service_stair", .Stair, (cage_two, cage_two + Stair.service().cage_width, -9.4, -12.0), .Bare)
+    // The wall behind the main stair is cut by windows that belong to two storeys, so the house builds it in one piece.
+    if !attic { p.room("stair_wall", .Court, (cage, cage_end, HOUSE_CAGE - Stair {}.cage_depth, -HOUSE_DEPTH), .Bare) }
+
+    let kinds = ["grand_salon", "grand_salon", "petit_salon", "dining", "dining"]
+    for i in 0..f.bays.len() {
+        let w = if f.bays[i].window > 0.0 { f.bays[i].window } else { s.opening_width }
+        p.window("F${i + 1}", true, f.axis(i), (w, s.opening_height), s.sill, (line, inner), kinds[i])
+    }
+    let band = (-HOUSE_DEPTH, yard)
+    if !attic {
+        let (sill, tall) = yard_window(s)
+        p.window("C1", true, f.axis(0), (1.1, tall), sill, band, "bedroom")
+        p.window("C2", true, f.axis(1), (0.7, tall - 0.75), sill + 0.75, band, "bath")
+        p.window("C3", true, f.axis(HOUSE_GATE), (1.1, tall), sill, band, "kitchen")
+        p.window("C4", true, f.axis(HOUSE_GATE + 1), (0.7, 1.1), 0.95, band, "service_stair")
+    }
+
+    let head = std.f32.min(2.5, clear - 0.5)
+    let low = std.f32.min(2.3, clear - 0.5)
+    let glazed = (inner + spine) * 0.5
+    let party = v3(1.0, 0.0, 0.0)
+    p.door("D1", .DoubleGlazed, false, glazed, (1.4, head), (a - 0.075, a + 0.075), "grand_salon", "petit_salon")
+    p.door("D2", .DoubleGlazed, false, glazed, (1.4, head), (b - 0.075, b + 0.075), "petit_salon", "dining")
+    p.door("D3", .Double, true, f.axis(1), (1.4, head), (spine, behind), "grand_salon", "gallery")
+    p.door("D4", .Double, true, f.axis(HOUSE_GATE), (1.4, head), (spine, behind), "dining", "gallery")
+    p.door("D5", .Entrance, true, (cage + cage_end) * 0.5, (1.4, head), (HOUSE_GALLERY, HOUSE_CAGE), "gallery", "main_stair")
+    p.door("D6", .Single, true, 2.9, (0.8, low), (HOUSE_GALLERY, small), "gallery", "bedroom")
+    p.door("D7", .Single, true, 4.5, (0.7, low), (HOUSE_GALLERY, small), "gallery", "bath")
+    p.door("D8", .Single, true, f.axis(HOUSE_GATE), (0.75, low), (HOUSE_GALLERY, small), "gallery", "kitchen")
+    p.door("D9", .Single, true, cage_two + 1.6, (0.75, low), (HOUSE_GALLERY, small), "gallery", "pantry")
+    p.door("D10", .SingleGlazed, false, -8.2, (0.75, low - 0.1), (cage_two - 0.35, cage_two - 0.25), "kitchen", "pantry")
+    p.door("D11", .Service, true, cage_two + 1.9, (0.8, low - 0.1), (-9.15, -9.4), "pantry", "service_stair")
+
+    // Flues rise in the party walls, straight below the two stacks of each side.
+    if !attic {
+        p.hearth("grand_salon", party, left, glazed, .Fluted, BREAST)
+        p.hearth("dining", party.neg(), right, glazed, .Fluted, BREAST)
+        p.hearth("bedroom", party, left, -9.6, .Bracket, BREAST)
+    }
+    p.close()
+    p
+}
+
+/// A fireplace with exactly the holes in wall and floor that the mantel of this style needs.
+fn Plan.hearth(mut p: Plan, room: str, faces: math.Vec3, x: f32, z: f32, style: Mantel, breast: f32) {
+    let f = Fireplace { style }
+    let (shelf, slab, hole) = (f.shelf(), f.slab(), f.recess())
+    p.chimney(room, faces, x, z, shelf.x, breast)
+    let last = p.chimneys.len() - 1
+    p.chimneys[last] = RoomChimney {
+        hole_width: hole.x, hole_height: hole.y, hole_depth: std.f32.max(hole.z, breast + 0.05), hearth_width: slab.x + 0.004, hearth_depth: slab.z + 0.002,
+        ..p.chimneys[last]
+    }
+}
+
+/// Shops on the street, the carriage passage through to the yard, and the hall of the main stair beside it.
+fn house_ground_plan(f: Facade) -> Plan {
+    let s = f.storeys[0]
+    let wide = f.width()
+    let p = Plan.empty("ground", (0.0, wide, HOUSE_LINE, -HOUSE_DEPTH), s.clear())
+    let (left, right) = (HOUSE_SIDE, wide - HOUSE_SIDE)
+    let gate = f.axis(HOUSE_GATE)
+    let (g0, g1) = (gate - HOUSE_PASSAGE * 0.5, gate + HOUSE_PASSAGE * 0.5)
+    let (cage, cage_end) = (HOUSE_CAGE_LEFT, HOUSE_CAGE_LEFT + Stair {}.cage_width)
+    let yard = -HOUSE_DEPTH + HOUSE_YARD_WALL
+    // The hall lies between the lodge of the caretaker and the stair.
+    let (hall, shop) = (-4.0f32, -3.75f32)
+    let part = f.axis(1) + f.bays[1].width * 0.5
+    let service = std.f32.min(f.axis(HOUSE_GATE + 1) + Stair.service().cage_width * 0.5, right)
+    p.room("shop_1", .Pantry, (left, part - 0.075, HOUSE_INNER, shop), .Boards)
+    p.room("shop_2", .Pantry, (part + 0.075, g0 - 0.25, HOUSE_INNER, -2.1), .Boards)
+    p.room("lodge", .Pantry, (part + 0.075, g0 - 0.25, -2.25, shop), .Boards)
+    p.room("shop_3", .Pantry, (g1 + 0.25, right, HOUSE_INNER, HOUSE_GALLERY), .Boards)
+    p.room("passage", .Corridor, (g0, g1, HOUSE_INNER, yard), .Bare)
+    p.room("hall", .Gallery, (cage, cage_end, hall, HOUSE_GALLERY), .Bare)
+    p.room("store", .Pantry, (left, cage - 0.25, hall, yard), .Boards)
+    p.room("main_stair", .Stair, (cage, cage_end, HOUSE_CAGE, HOUSE_CAGE - Stair {}.cage_depth), .Bare)
+    p.room("bins", .Pantry, (g1 + 0.25, right, HOUSE_GALLERY - 0.25, -9.15), .Boards)
+    p.room("service_stair", .Stair, (service - Stair.service().cage_width, service, -9.4, yard), .Bare)
+    p.room("stair_wall", .Court, (cage, cage_end, HOUSE_CAGE - Stair {}.cage_depth, -HOUSE_DEPTH), .Bare)
+    let rooms = ["shop_1", "shop_1", "shop_2", "passage", "shop_3"]
+    for i in 0..f.bays.len() {
+        let size = if f.bays[i].door_width > 0.0 { (f.bays[i].door_width, f.bays[i].door_height) } else { (s.opening_width, s.opening_height) }
+        p.window("F${i + 1}", true, f.axis(i), size, 0.0, (HOUSE_LINE, HOUSE_INNER), rooms[i])
+    }
+    let (sill, tall) = yard_window(s)
+    p.window("C1", true, f.axis(0), (1.1, tall), sill, (-HOUSE_DEPTH, yard), "store")
+    p.window("C2", true, f.axis(1) - 0.3, (1.1, tall), sill, (-HOUSE_DEPTH, yard), "store")
+    p.window("C3", true, gate, HOUSE_ARCH, 0.0, (-HOUSE_DEPTH, yard), "passage")
+    p.window("C4", true, f.axis(HOUSE_GATE + 1), (0.9, 2.2), 0.0, (-HOUSE_DEPTH, yard), "service_stair")
+    let middle = (cage + cage_end) * 0.5
+    p.door("D1", .DoubleGlazed, false, HOUSE_HALL_DOOR.0, (HOUSE_HALL_DOOR.1, HOUSE_HALL_DOOR.2 + HOUSE_STEP), (g0, cage_end), "passage", "hall")
+    p.door("D2", .Double, true, middle, (HOUSE_STAIR_ARCH.0, HOUSE_STAIR_ARCH.1 + HOUSE_STEP), (HOUSE_GALLERY, HOUSE_CAGE), "hall", "main_stair")
+    p.door("D3", .SingleGlazed, true, middle, (HOUSE_LODGE_DOOR.0, HOUSE_LODGE_DOOR.1 + HOUSE_STEP), (shop, hall), "lodge", "hall")
+    p.close()
+    p
+}
+
+/// From the passage into the hall: middle along Z, width, and height above the floor of the hall.
+pub const HOUSE_HALL_DOOR: (f32, f32, f32) = (-5.55, 1.7, 2.7)
+/// Between hall and stair, and from the hall to the lodge.
+pub const HOUSE_STAIR_ARCH: (f32, f32) = (2.2, 2.75)
+pub const HOUSE_LODGE_DOOR: (f32, f32) = (0.95, 2.25)
+
+/// How far an eye is from the walls of the room it is in, not counting doorways. Large outside of rooms and on the stair.
+pub fn House.clearance(h: House, eye: math.Vec3) -> f32 {
+    let best: f32 = 9.0
+    let storey: u64 = 0
+    for i in 0..h.flats.len() { if h.floor(i) < eye.y - 0.8 { storey = i } }
+    let p = h.flats[storey].clone()
+    for r in 0..p.rooms.len() {
+        let room = p.rooms[r].clone()
+        if room.kind == .Stair || eye.x < room.x0 || eye.x > room.x1 || eye.z < room.back || eye.z > room.front { continue }
+        for f in faces_of(p, r) {
+            // Stretches of wall between the doorways and windows that reach the floor.
+            let from: f32 = 0.0
+            let ends: Vec<(f32, f32)> = [(g.from, g.to) for g in f.gaps if g.bottom < 0.5]
+            ends.push((f.length, f.length))
+            for e in ends {
+                if e.0 > from {
+                    let (a, b) = (f.frame.point(v3(from, eye.y, 0.0)), f.frame.point(v3(e.0, eye.y, 0.0)))
+                    let share = std.f32.clamp(eye.sub(a).dot(b.sub(a)) / std.f32.max(a.distance_sq(b), 1e-6), 0.0, 1.0)
+                    best = std.f32.min(best, a.lerp(b, share).distance(eye))
+                }
+                from = std.f32.max(from, e.1)
+            }
+        }
+    }
+    best
+}

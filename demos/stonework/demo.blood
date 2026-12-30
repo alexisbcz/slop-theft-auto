@@ -1,0 +1,118 @@
+namespace stonework
+
+/// Three houses of bare stone, made once.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    turn: f32
+}
+
+/// How long the camera stays at each place.
+pub const STAY: u64 = 60
+
+/// Where the camera stands, what it looks at and how wide it sees.
+@derive(Copy)
+struct View { eye: math.Vec3, target: math.Vec3, fov: f32, sun: math.Vec3 = math.Vec3 { x: 0.55, y: 0.62, z: 0.55 } }
+
+/// The rich house starts at x = 0, the corner house has its corner at x = 44, the plain house starts at x = -24.
+fn views() -> [View; 17] {
+    let low_sun = building.v3(0.93, 0.33, 0.16)
+    [
+        View { eye: building.v3(10.6, 5.0, 34.0), target: building.v3(10.6, 9.6, 0.0), fov: 38.0 },
+        View { eye: building.v3(27.0, 1.7, 17.0), target: building.v3(9.0, 9.0, 0.0), fov: 50.0 },
+        View { eye: building.v3(30.0, 4.0, 26.0), target: building.v3(45.5, 9.6, 0.0), fov: 46.0 },
+        View { eye: building.v3(-18.3, 3.0, 26.0), target: building.v3(-18.3, 8.6, 0.0), fov: 40.0 },
+        View { eye: building.v3(5.6, 6.0, 8.5), target: building.v3(4.6, 7.9, 0.0), fov: 42.0 },
+        View { eye: building.v3(1.5, 4.4, 3.2), target: building.v3(3.4, 6.0, 0.2), fov: 40.0 },
+        View { eye: building.v3(6.4, 9.6, 3.4), target: building.v3(4.7, 9.7, 0.0), fov: 40.0 },
+        View { eye: building.v3(4.6, 12.4, 5.0), target: building.v3(3.6, 13.3, 0.0), fov: 45.0 },
+        View { eye: building.v3(6.0, 14.2, 4.6), target: building.v3(3.6, 16.2, 0.0), fov: 45.0 },
+        View { eye: building.v3(5.5, 17.6, 4.2), target: building.v3(3.0, 19.3, 0.0), fov: 45.0 },
+        View { eye: building.v3(6.4, 1.7, 5.0), target: building.v3(3.0, 3.0, 0.0), fov: 48.0, sun: low_sun },
+        View { eye: building.v3(39.0, 6.0, 6.5), target: building.v3(45.0, 8.3, -1.0), fov: 46.0 },
+        View { eye: building.v3(2.6, 5.75, 1.9), target: building.v3(3.35, 6.05, 0.2), fov: 38.0 },
+        View { eye: building.v3(3.0, 16.2, 1.7), target: building.v3(3.2, 15.85, 0.0), fov: 42.0 },
+        View { eye: building.v3(8.6, 4.1, 3.6), target: building.v3(10.4, 4.4, 0.0), fov: 55.0 },
+        View { eye: building.v3(-19.0, 5.0, -34.0), target: building.v3(-18.3, 8.6, -12.0), fov: 46.0, sun: building.v3(-0.4, 0.7, -0.5) },
+        View { eye: building.v3(20.0, 2.5, -38.0), target: building.v3(11.0, 8.6, -70.0), fov: 38.0 },
+    ]
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo { Demo { ticks: 0, scene: Scene.new(), turn: 0.0 } }
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    d.turn += input.look_x * 0.03 + input.mouse_x * 0.004
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = views()
+    let v = all[(d.ticks / STAY) % all.len()]
+    let away = math.Quat.from_rotation_y(d.turn).mul_vec3(v.eye.sub(v.target))
+    f.camera = stage.Camera { eye: v.target.add(away), target: v.target, fov: v.fov }
+    let distance = away.length()
+    f.mood = stage.Mood {
+        sun: v.sun,
+        sun_strength: 1.6,
+        sky_strength: 0.5,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: std.f32.clamp(distance * 1.6, 5.0, 40.0),
+        far_shadow_area: 70.0,
+        exposure: 0.9,
+        ..stage.Mood.studio()
+    }
+    f.place(d.scene.model, d.scene.copies)
+}
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let copies: Vec<stage.Placement> = []
+    let rich = building.rich_house()
+    let plain = building.plain_house()
+    let corner = building.corner_house()
+    let origin = building.Frame {}
+    let plain_place = building.Frame.at(building.v3(-24.0, 0.0, 0.0))
+    let corner_place = building.Frame.at(building.v3(44.0, 0.0, 0.0))
+    let far_place = building.Frame.at(building.v3(0.0, 0.0, -70.0))
+    let yard = building.courtyard_side(plain)
+    let yard_place = building.Frame {
+        origin: building.v3(-24.0 + plain.width(), 0.0, -12.0),
+        x: math.Vec3.NEG_X,
+        z: math.Vec3.NEG_Z,
+    }
+    let shown: Vec<(building.Stonework, building.Frame)> = [
+        (building.stonework(rich, .Near), origin),
+        (building.stonework(plain, .Near), plain_place),
+        (building.house_stonework(corner, .Near), corner_place),
+        (building.stonework(yard, .Near), yard_place),
+        // The same rich house with the few triangles it gets at the end of a street.
+        (building.stonework(rich, .Far), far_place),
+    ]
+    for s in shown { for c in s.0.place(mut model, s.1) { copies.push(c) } }
+
+    // Dark panes stand in for the windows and doors that other parts bring.
+    let panes = building.Maker.new(building.IRON)
+    for o in building.opening_frames(rich) { pane(mut panes, o, origin) }
+    for o in building.opening_frames(plain) { pane(mut panes, o, plain_place) }
+    for o in building.house_openings(corner) { pane(mut panes, o, corner_place) }
+    for o in building.opening_frames(yard) { pane(mut panes, o, yard_place) }
+    for o in building.opening_frames(rich) { pane(mut panes, o, far_place) }
+    copies.push(stage.Placement { part: model.add(panes.mesh, .Solid), position: math.Vec3.ZERO })
+
+    let ground = building.Maker.new(building.FLOOR_STONE)
+    ground.quad(building.v3(-60.0, 0.0, 60.0), building.v3(90.0, 0.0, 60.0), building.v3(90.0, 0.0, -95.0), building.v3(-60.0, 0.0, -95.0))
+    copies.push(stage.Placement { part: model.add(ground.mesh, .Solid), position: math.Vec3.ZERO })
+    Scene { model: move model, copies: move copies }
+}
+
+fn pane(mut m: building.Maker, o: building.StoneOpening, at: building.Frame) {
+    let f = building.Frame { origin: at.point(o.frame.origin), x: at.direction(o.frame.x), y: o.frame.y, z: at.direction(o.frame.z) }
+    let (w, z) = (o.width * 0.5, -0.24f32)
+    m.quad(f.point(building.v3(-w, 0.0, z)), f.point(building.v3(w, 0.0, z)), f.point(building.v3(w, o.height, z)), f.point(building.v3(-w, o.height, z)))
+}

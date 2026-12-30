@@ -1,0 +1,235 @@
+namespace stairs
+
+/// Height of the ground floor storey, which is the whole climb of the first flight.
+const FIRST: f32 = 3.65
+const HALL_BACK: f32 = 0.3
+
+/// An entrance with its stair: passage, hall, two storeys. Other kinds of stair stand in a row outside.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+    pub lighting: stage.Lighting
+    /// Glass of the two hall mirrors.
+    pub glass: Vec<stage.PartId>
+    /// Lamps and window glass by day, and the same at night.
+    pub by_day: Vec<stage.Placement>
+    pub at_night: Vec<stage.Placement>
+    pub lift: building.LiftSet
+    pub cabin_glass: stage.PartId
+}
+
+pub fn hall() -> building.Hall { building.Hall { height: 3.35, inner: building.StairDoorway { x: 1.7, width: 2.2, height: 2.75 } } }
+
+/// The two storeys of the showpiece. The second closes against the wall.
+pub fn storeys() -> [(building.Stair, f32); 2] {
+    [(building.Stair.oval(0), 0.0), (building.Stair { head: .Wall, ..building.Stair.oval(1) }, FIRST)]
+}
+
+/// Where the second house stands. Its lift runs in the well of the same stair, with stone steps.
+pub const LIFT_HOUSE: f32 = 9.0
+
+pub fn lift_storeys() -> [building.Stair; 2] {
+    [
+        building.Stair { foot: .Post, lift: true, stone: true, ..building.Stair.oval(0) },
+        building.Stair { head: .Wall, lift: true, stone: true, ..building.Stair.oval(1) },
+    ]
+}
+
+pub fn lift() -> building.Lift { building.Lift.of(lift_storeys()) }
+
+pub fn lift_at() -> math.Vec3 { lift_storeys()[0].lift_spot().add(v(LIFT_HOUSE, 0.0, 0.0)) }
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let moving = lift().load(mut model, building.LiftColors {}, true)
+    let cabin_glass = model.add(building.lift_glass(), .Mirror)
+    let s = Scene { model: move model, lift: move moving, cabin_glass, copies: [], lighting: stage.Lighting.new(), glass: [], by_day: [], at_night: [] }
+    let (first, second) = (storeys()[0].0, storeys()[1].0)
+    s.staircase(first, second, v(0.0, 0.0, 0.0))
+    s.entrance()
+    s.shell(0.0, true)
+    s.staircase(lift_storeys()[0], lift_storeys()[1], v(LIFT_HOUSE, 0.0, 0.0))
+    s.shell(LIFT_HOUSE, false)
+    // Letter boxes and the caretaker's door, on the far wall of the lobby.
+    let back = math.Quat.from_rotation_y(std.f32.PI)
+    let boxes = building.letter_boxes(4, 3)
+    boxes.put(boxes.load(mut s.model), mut s.copies, v(LIFT_HOUSE + 0.8, 0.85, 3.0), back)
+    building.glass_door(building.GlassDoor { width: 0.95, height: 2.25, double: false, wall: 0.1, net: true, panes: 2 }).place(mut s.model, mut s.copies, v(LIFT_HOUSE + 2.5, 0.0, 2.88), back, 0.0)
+    s.put(building.hall_floor(building.v2(4.0, 3.0)), v(LIFT_HOUSE - 0.3, -0.003, 0.3))
+    let cage = lift_at()
+    s.lift.put_cage(mut s.copies, cage)
+    // Light is worked out for the house only; what stands outside is lit by the sky.
+    s.lighting.copies = s.copies.clone()
+    s.light()
+    for (x, stair, next, detail) in side_stairs() { s.one_storey(stair, .Some(next), detail, v(x, 0.0, 0.0)) }
+    s
+}
+
+priv fn Scene.put(mut s: Scene, move kit: building.StairKit, at: math.Vec3) { kit.place(mut s.model, mut s.copies, [at]) }
+
+/// Something that shines, once dark and once lit. The first kit is shown by day.
+priv fn Scene.shine(mut s: Scene, move day: building.StairKit, move night: building.StairKit, places: [(math.Vec3, math.Quat)]) {
+    let ids = day.load(mut s.model)
+    let other = night.load(mut s.model)
+    for p in places {
+        day.put(ids, mut s.by_day, p.0, p.1)
+        night.put(other, mut s.at_night, p.0, p.1)
+    }
+}
+
+/// Two storeys with their walls, doors, windows and lamps. `o` is the origin of the lower stair.
+priv fn Scene.staircase(mut s: Scene, first: building.Stair, second: building.Stair, o: math.Vec3) {
+    let colors = building.StairColors {}
+    let white = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+    s.one_storey(first, .Some(second.clone()), .Near, o.add(v(0.0, 0.0, 0.0)))
+    s.one_storey(second, .None, .Near, o.add(v(0.0, FIRST, 0.0)))
+    s.put(building.stair_spandrel(first, colors), o.add(v(0.0, 0.0, 0.0)))
+    s.put(building.hall_floor(building.v2(first.cage_width, first.cage_depth)), o.add(v(0.0, 0.0, -first.cage_depth)))
+    s.put(building.stair_walls(first, .Some(second.clone()), true, 0.0, colors), o.add(v(0.0, 0.0, 0.0)))
+    s.put(building.stair_walls(second, .None, false, 2.9, colors), o.add(v(0.0, FIRST, 0.0)))
+    let night = building.StairColors { glass: stage.Color { r: 0.0002, g: 0.0003, b: 0.0006 }, ..colors }
+    s.shine(building.stair_window(first, second, colors), building.stair_window(first, second, night), [(o, math.Quat.IDENTITY)])
+    let h = hall()
+    s.put(building.stair_front_wall(first, [h.inner], FIRST + building.STAIR_SOFFIT, colors), o.add(v(0.0, 0.0, 0.0)))
+    s.put(building.stair_opening(h.inner, HALL_BACK, stage.Color { r: 0.93, g: 0.89, b: 0.8 }), o.add(v(1.7, 0.0, 0.3)))
+    let flat = building.FlatDoor { width: 1.3, height: 2.2 }
+    let back = math.Quat.from_rotation_y(std.f32.PI)
+    for (y, tall, open) in [(FIRST, second.climb + building.STAIR_SOFFIT, 0.0f32), (FIRST + second.climb, 2.9f32, 0.0f32)] {
+        s.put(building.stair_front_wall(second, [building.StairDoorway { x: 1.7, width: flat.width, height: flat.height }], tall, colors), o.add(v(0.0, y, 0.0)))
+        building.flat_door(flat).place(mut s.model, mut s.copies, o.add(v(1.7, y, 0.0)), back, open)
+        s.put(building.door_mat(building.v2(0.7, 0.4), 0.02), o.add(v(1.7, y, -0.26)))
+        s.shine(building.wall_globe(false), building.wall_globe(true), [(o.add(v(x, y + 1.85, 0.0)), back) for x in [0.62f32, 2.78f32]])
+        for x in [0.62f32, 2.78f32] {
+            s.lighting.lamps.push(stage.Lamp { position: o.add(v(x, y + 1.85, 0.0)).add(back.mul_vec3(building.GLOBE_LIGHT)), reach: 8.0, color: bulb(0.0009), size: 0.085, group: 0 })
+        }
+    }
+    // A plain lid with a skylight over the well.
+    let lid = building.Maker.new(building.PLASTER)
+    let top = FIRST + second.climb + 2.9
+    for (x0, x1, z0, z1) in [(0.0f32, 3.4f32, -4.65f32, -3.3f32), (0.0f32, 3.4f32, -1.6f32, 0.0f32), (0.0f32, 1.1f32, -3.3f32, -1.6f32), (2.3f32, 3.4f32, -3.3f32, -1.6f32)] {
+        lid.block(v(x0, top, z0), v(x1, top + 0.4, z1), 0.0)
+    }
+    s.copies.push(stage.Placement { part: s.model.add(lid.mesh, .Solid), position: o, tint: white })
+}
+
+/// Thick walls around everything. The plaster has no thickness of its own, and sun would come through its corners.
+priv fn Scene.shell(mut s: Scene, x: f32, passage: bool) {
+    let m = building.Maker.new(building.RENDER)
+    let top = FIRST + storeys()[1].0.climb + 2.9
+    let (low, high) = storeys()[0].0.window_box(storeys()[1].0)
+    let gap: f32 = 0.17
+    let walls = [
+        // Left and right of the stair and the hall.
+        (v(-0.3, -0.5, -4.95), v(-0.01, top + 0.4, 5.98)),
+        (v(3.41, -0.5, -4.95), v(3.7, top + 0.4, 5.98)),
+        // The wall to the court, around the window.
+        (v(-0.3, -0.5, -4.65 - gap - 0.3), v(3.7, low.y, -4.65 - gap)),
+        (v(-0.3, high.y, -4.65 - gap - 0.3), v(3.7, top + 0.4, -4.65 - gap)),
+        (v(-0.3, low.y, -4.65 - gap - 0.3), v(low.x, high.y, -4.65 - gap)),
+        (v(high.x, low.y, -4.65 - gap - 0.3), v(3.7, high.y, -4.65 - gap)),
+        // Over the hall and behind the doors of the flats.
+        (v(-0.3, 3.37, 0.31), v(3.7, 3.6, 5.98)),
+        (v(-0.3, 3.6, 0.31), v(3.7, top + 0.4, 0.6)),
+        (v(-0.3, -0.5, -4.95), v(3.7, -0.03, 5.98)),
+        // The passage.
+        (v(-2.3, 3.44, 5.7), v(5.7, 3.8, 9.3)),
+        (v(-2.3, -0.5, 9.01), v(5.7, 3.8, 9.3)),
+        (v(-2.3, -0.5, 5.7), v(-0.3, 3.8, 5.99)),
+        (v(3.7, -0.5, 5.7), v(5.7, 3.8, 5.99)),
+    ]
+    for i in 0..walls.len() {
+        // The last four belong to the passage, which the second house does without.
+        if passage || i + 4 < walls.len() { m.block(walls[i].0, walls[i].1, 0.0) }
+    }
+    // A short lobby stands in for the hall there.
+    if !passage { m.block(v(-0.3, -0.5, 3.0), v(3.7, 3.6, 3.3), 0.0) }
+    s.copies.push(stage.Placement { part: s.model.add(m.mesh, .Solid), position: v(x, 0.0, 0.0) })
+}
+
+priv fn Scene.entrance(mut s: Scene) {
+    let h = hall()
+    let still = math.Quat.IDENTITY
+    let at = v(0.0, 0.0, HALL_BACK)
+    s.put(building.stair_hall(h, building.HallColors {}), at)
+    let front = v(h.outer.x, 0.0, HALL_BACK + h.depth + 0.3)
+    building.glass_door(building.GlassDoor {}).place(mut s.model, mut s.copies, front, still, 0.9)
+    for i in 0..2u64 { if h.mirror(i) is .Some(g) { s.glass.push(s.model.add(building.hall_glass(g), .Mirror)) } }
+    s.put(building.door_mat(building.v2(1.3, 0.85), 0.025), at.add(v(h.outer.x, 0.0, h.depth - 0.75)))
+    s.shine(building.wall_globe(false), building.wall_globe(true), [(f.origin.add(at), building.stair_turn(f.x)) for f in h.globes()])
+    s.shine(building.hall_lantern(false), building.hall_lantern(true), [(at.add(v(h.width * 0.5, h.height, h.depth * 0.5)), still)])
+    let lamps = h.lamps()
+    for i in 0..lamps.len() {
+        s.lighting.lamps.push(stage.Lamp { position: lamps[i].add(at), reach: 9.0, color: bulb(if i + 1 == lamps.len() { 0.0014 } else { 0.0008 }), size: if i + 1 == lamps.len() { 0.045 } else { 0.085 }, group: 0 })
+    }
+    // The passage runs across, from the street on the left to the court on the right. Its left wall holds the hall doors.
+    let p = passage()
+    let turn = math.Quat.from_rotation_y(-std.f32.PI * 0.5)
+    let kit = building.stair_passage(p, building.PassageColors {})
+    let ids = kit.load(mut s.model)
+    kit.put(ids, mut s.copies, passage_at(), turn)
+}
+
+pub fn passage() -> building.Passage {
+    let h = hall()
+    building.Passage { left: [building.StairDoorway { x: PASSAGE_END - h.outer.x, width: h.outer.width, height: h.outer.height + building.PASSAGE_KERB }] }
+}
+
+/// The court end of the passage.
+const PASSAGE_END: f32 = 5.7
+
+pub fn passage_at() -> math.Vec3 { v(PASSAGE_END, -building.PASSAGE_KERB, HALL_BACK + hall().depth + 0.3) }
+
+priv fn bulb(power: f32) -> stage.Color { stage.Color { r: power, g: power * 0.74, b: power * 0.42 } }
+
+priv fn Scene.light(mut s: Scene) {
+    let top = FIRST + storeys()[1].0.climb + 2.9
+    s.lighting.suns = [v(-0.55, 0.62, 0.35)]
+    s.lighting.skyline = 0.5
+    // Milky glass sends daylight into the room from a point just inside.
+    let (low, high) = storeys()[0].0.window_box(storeys()[1].0)
+    for x in [0.0f32, LIFT_HOUSE] { s.lighting.lamps.push(stage.Lamp { position: v(x + (low.x + high.x) * 0.5, (low.y + high.y) * 0.5, -4.3), reach: 9.0, color: stage.Color { r: 0.05, g: 0.056, b: 0.066 }, size: 0.45, group: 1 }) }
+    s.lighting.probes = [
+        stage.ProbeBox { low: v(0.12, 0.12, -4.53), high: v(3.28, top - 0.12, -0.12) },
+        stage.ProbeBox { low: v(LIFT_HOUSE + 0.12, 0.12, -4.53), high: v(LIFT_HOUSE + 3.28, top - 0.12, 2.9) },
+        // The doorway between hall and passage.
+        stage.ProbeBox { low: v(0.95, 0.12, 5.4), high: v(2.45, 2.6, 6.2), step: v(0.3, 0.4, 0.2) },
+        stage.ProbeBox { low: v(0.12, 0.12, HALL_BACK + 0.12), high: v(3.28, 3.23, HALL_BACK + 5.28) },
+        stage.ProbeBox { low: v(-2.2, 0.0, 6.1), high: v(5.6, 3.3, 8.9), step: v(0.6, 0.6, 0.6) },
+        stage.ProbeBox { low: v(-8.0, 0.2, -8.0), high: v(15.0, 10.2, 14.0), step: v(2.0, 2.0, 2.0) },
+    ]
+    s.lighting.rooms = [
+        stage.Room { low: v(0.0, 0.0, HALL_BACK), high: v(3.4, 3.35, HALL_BACK + 5.4) },
+        stage.Room { low: v(0.0, 0.0, -4.65), high: v(3.4, top, 0.0) },
+        stage.Room { low: v(LIFT_HOUSE, 0.0, -4.65), high: v(LIFT_HOUSE + 3.4, top, 0.0) },
+        stage.Room { low: v(-2.3, -0.12, 6.0), high: v(5.7, 3.43, 9.0) },
+    ]
+}
+
+/// The other kinds, standing free in a row so that they can be seen from all sides.
+priv fn side_stairs() -> Vec<(f32, building.Stair, building.Stair, building.Detail)> {
+    let (square, modest, service) = (building.Stair.square(), building.Stair.modest(), building.Stair.service())
+    let oval = building.Stair.oval(2)
+    [
+        (18.0, building.Stair { foot: .Post, ..square }, square, .Near),
+        (23.0, building.Stair { foot: .Post, ..modest }, modest, .Near),
+        (27.0, building.Stair { foot: .Post, ..service }, service, .Near),
+        (31.5, building.Stair { foot: .Volute, ..oval }, oval, .Far),
+    ]
+}
+
+/// One storey without its walls.
+priv fn Scene.one_storey(mut s: Scene, stair: building.Stair, next: Option<building.Stair>, detail: building.Detail, at: math.Vec3) {
+    let colors = building.StairColors {}
+    let metal = building.StairMetal {}
+    let kit = building.StairKit.new()
+    kit.join(building.stair_steps(stair, colors))
+    kit.join(building.stair_string(stair, colors))
+    kit.join(building.stair_soffit(stair, colors))
+    kit.join(building.stair_landing(stair, next, colors))
+    kit.join(building.stair_trim(stair, colors))
+    kit.join(building.stair_iron(stair, detail, metal))
+    kit.join(building.stair_handrail(stair, detail, metal))
+    // The service stair stays bare.
+    if stair.width > 0.86 { kit.join(building.stair_carpet(stair, building.Carpet { width: stair.width * 0.714 }, next, detail)) }
+    s.put(move kit, at)
+}

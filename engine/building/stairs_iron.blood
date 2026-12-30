@@ -1,0 +1,462 @@
+namespace building
+
+// Handrail, iron and post. The rail is one line from the first step to the attic; the iron hangs between it and the
+// string, plumb, and follows the slope.
+
+@derive(Copy)
+pub struct StairMetal {
+    pub rail: stage.Color = stage.Color { r: 0.62, g: 0.4, b: 0.3 }
+    pub iron: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// How far the rail and the iron stand from the middle of the string: over a closed string, or clear of a cut one.
+pub fn Stair.iron_offset(s: Stair) -> f32 { if s.string == .Cut { -s.string_thick * 0.5 - 0.036 } else { 0.0 } }
+
+/// Underside of the wooden rail at a place on the string.
+pub fn Stair.rail_height(s: Stair, sig: f32) -> f32 {
+    // Outside a tight corner the rail is much shorter than the string, and would suddenly climb steeply there. A joiner
+    // eases that over a hand's length on both sides, so take the mean of the heights nearby.
+    if s.iron_offset() == 0.0 || s.corner > 0.4 { return s.rail_height_raw(sig) }
+    let sum = s.rail_height_raw(sig) * 8.0
+    let here = s.rail_run(sig, false)
+    for i in 1..8u64 {
+        let by = i.to_f32() * 0.022
+        sum += (s.rail_height_raw(s.rail_run(here - by, true)) + s.rail_height_raw(s.rail_run(here + by, true))) * (8 - i).to_f32()
+    }
+    sum / 64.0
+}
+
+/// From a distance on the string to the distance along the rail beside it, or `back` again. They differ in the corners.
+priv fn Stair.rail_run(s: Stair, x: f32, back: bool) -> f32 {
+    let face = s.corner + s.string_thick * 0.5
+    let rail = s.corner + s.iron_offset()
+    let bend = STAIR_PI * 0.5 * face
+    let (from, to): (f32, f32) = (0.0, 0.0)
+    // Leg, corner, back, corner.
+    for (long, pace) in [(s.leg(), 1.0f32), (bend, rail / face), (s.back(), 1.0f32), (bend, rail / face)] {
+        let (a, b) = if back { (long * pace, long) } else { (long, long * pace) }
+        if x < from + a { return to + (x - from) * b / a }
+        from += a
+        to += b
+    }
+    to + x - from
+}
+
+priv fn Stair.rail_height_raw(s: Stair, sig: f32) -> f32 {
+    let d = s.unbalance(sig)
+    let usual = s.slope(d) + STAIR_RAIL
+    if !s.has_bull() { return usual }
+    // From the post or the curl it swoops up to the slope.
+    let run: f32 = 0.8
+    if d > STAIR_BULL + run { return usual }
+    let low = s.step_height(1) + 0.94
+    let steep = s.riser() / s.going()
+    let end = STAIR_BULL + run
+    stair_ease(low, s.slope(end) + STAIR_RAIL, 0.0, steep, run, d - STAIR_BULL)
+}
+
+/// Where the iron stands: on a closed string, or on brackets beside the steps.
+priv fn Stair.iron_foot(s: Stair, sig: f32) -> f32 {
+    let y = s.slope(s.unbalance(sig))
+    if s.string == .Cut { return y - 0.225 }
+    if s.has_bull() && sig < 0.42 {
+        // The string dips into the drum on the first step.
+        return stair_mix(s.foot_height(), y + STAIR_STRING_TOP, stair_soft(STAIR_BULL, 0.42, sig))
+    }
+    y + STAIR_STRING_TOP
+}
+
+priv fn stair_mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Stretches of the string that carry a rail. A lift door interrupts it at the landing.
+pub fn Stair.rail_from(s: Stair) -> f32 {
+    // On the last landing the rail goes on beyond the lift, up to the wall.
+    if s.tail { return s.string_length() + 2.0 * s.front_half() - s.lift_reach() }
+    if s.lift && !s.has_bull() { -s.lift_reach() } else { s.string_from() }
+}
+
+pub fn Stair.rail_to(s: Stair) -> f32 { if s.lift && !s.tail { s.string_length() + s.lift_reach() } else { s.string_to() } }
+
+/// The rail beyond the lift, for a stair that needs one.
+priv fn Stair.rail_tail(s: Stair) -> Option<Stair> {
+    if s.lift && s.head == .Wall && !s.tail { .Some(Stair { tail: true, foot: .Through, ..s }) } else { .None }
+}
+
+/// Round the corner of the landing and just past it.
+priv fn Stair.lift_reach(s: Stair) -> f32 { STAIR_PI * 0.5 * s.front_corner + 0.04 }
+
+/// A place on the iron: `up` runs from 0 at its foot to 1 at the rail.
+priv fn Stair.iron_point(s: Stair, sig: f32, up: f32) -> math.Vec3 {
+    let p = s.spot(s.string_thick * 0.5, sig).offset(s.iron_offset())
+    v3(p.x, stair_mix(s.iron_foot(sig), s.rail_height(sig), up), p.z)
+}
+
+/// The rail's line: on plan and in height, from the bottom up, with the curl at the bottom when there is one.
+pub fn Stair.rail_line(s: Stair, step: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let (from, to) = (s.rail_from(), s.rail_to())
+    if s.foot == .Volute {
+        let c = s.bull_center()
+        let y = s.rail_height(from)
+        let wide = c.x - s.left()
+        let n = 44u64
+        for i in 0..n {
+            let share = 1.0 - i.to_f32() / n.to_f32()
+            let r = wide - (wide - 0.042) * std.f32.pow(share, 1.25)
+            let (sn, cs) = std.f32.sin_cos(share * STAIR_PI * 2.5)
+            out.push(v3(c.x - r * cs, y - 0.012 * share, c.z + r * sn))
+        }
+    }
+    // Short enough for a tight corner of the well to look round.
+    let fine = std.f32.min(step, (s.corner + s.iron_offset()) * step * 7.0)
+    let n = std.f32.ceil((to - from) / fine).to_u64()
+    for i in 0..=n {
+        let sig = from + (to - from) * i.to_f32() / n.to_f32()
+        let p = s.spot(s.string_thick * 0.5, sig).offset(s.iron_offset())
+        out.push(v3(p.x, s.rail_height(sig), p.z))
+    }
+    out
+}
+
+/// Rings along a climbing line that never lean sideways, as a joiner sets a handrail.
+priv fn stair_level_rings(line: [math.Vec3]) -> Vec<StairRing> {
+    let out: Vec<StairRing> = []
+    let along: f32 = 0.0
+    for i in 0..line.len() {
+        let before = line[if i == 0 { 0 } else { i - 1 }]
+        let after = line[if i + 1 == line.len() { i } else { i + 1 }]
+        if i > 0 { along += line[i].distance(before) }
+        let side = after.sub(before).cross(math.Vec3.Y).normalize_or_zero()
+        out.push(StairRing { at: line[i], side, along })
+    }
+    out
+}
+
+/// The polished wooden rail, 80 by 50.
+pub fn stair_handrail(s: Stair, detail: Detail, colors: StairMetal) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(WALNUT)
+    // The groove under the rail is a real corner, the rest is one soft shape.
+    m.crease = 0.75
+    let near = [
+        (25.0f32, 0.0f32), (25.0f32, 6.0f32), (20.0f32, 9.0f32), (20.0f32, 14.0f32), (30.0f32, 17.0f32), (36.5f32, 20.5f32), (39.4f32, 24.5f32), (40.0f32, 28.0f32),
+        (39.0f32, 32.5f32), (35.5f32, 36.5f32), (30.0f32, 39.0f32), (24.0f32, 41.0f32), (18.0f32, 44.5f32), (12.0f32, 47.6f32), (6.0f32, 49.4f32), (0.0f32, 50.0f32),
+    ]
+    let section: Vec<math.Vec2> = []
+    if detail == .Near {
+        for p in near { section.push(v2(mm(p.0), mm(p.1))) }
+        for i in 1..near.len() { section.push(v2(-mm(near[near.len() - 1 - i].0), mm(near[near.len() - 1 - i].1))) }
+    } else {
+        for p in stair_section([(25.0, 0.0), (40.0, 28.0), (0.0, 50.0), (-40.0, 28.0), (-25.0, 0.0)]) { section.push(p) }
+    }
+    let rings = stair_level_rings(s.rail_line(if detail == .Near { 0.025 } else { 0.16 }))
+    m.stair_loft(rings, section, true)
+    m.stair_cap(rings[0], section, true)
+    m.stair_cap(rings[rings.len() - 1], section, false)
+    if s.foot == .Volute {
+        // A turned button closes the curl.
+        let c = s.bull_center()
+        let y = s.rail_height(s.rail_from()) - 0.014
+        m.lathe(Frame.at(v3(c.x, y, c.z)), stair_section([(0.0, 0.0), (24.0, 0.0), (24.0, 8.0), (34.0, 16.0), (39.0, 26.0), (37.0, 36.0), (28.0, 44.0), (18.0, 49.0), (13.0, 55.0), (0.0, 58.0)]), 28)
+    }
+    if s.lift {
+        for (on, i) in [(!s.has_bull(), 0u64), (!s.tail, rings.len() - 1)] {
+            if on { m.lathe(Frame.at(rings[i].at), stair_section([(0.0, 0.0), (26.0, 0.0), (40.0, 14.0), (42.0, 28.0), (34.0, 42.0), (16.0, 50.0), (0.0, 52.0)]), 24) }
+        }
+    }
+    k.add(move m.mesh, .Solid, colors.rail)
+    if s.rail_tail() is .Some(rest) { k.join(stair_handrail(rest, detail, colors)) }
+    k
+}
+
+/// The iron between string and rail.
+pub fn stair_iron(s: Stair, detail: Detail, colors: StairMetal) -> StairKit {
+    let k = StairKit.new()
+    let (from, to) = (s.rail_from(), s.rail_to())
+    let long = to - from
+    let m = Maker.new(IRON)
+    m.crease = 0.75
+    // The flat bar the wooden rail is screwed to.
+    let line = s.rail_line(if detail == .Near { 0.025 } else { 0.16 })
+    m.stair_loft(stair_level_rings(line), stair_section([(-13.0, 2.0), (-13.0, -7.0), (13.0, -7.0), (13.0, 2.0)]), false)
+    match s.iron {
+        .Scrolls => {
+            let gap: f32 = 0.032
+            let low: Vec<math.Vec3> = []
+            let n = std.f32.ceil(long / 0.03).to_u64()
+            for i in 0..=n {
+                let p = s.iron_point(from + long * i.to_f32() / n.to_f32(), 0.0)
+                low.push(v3(p.x, p.y + gap, p.z))
+            }
+            m.stair_loft(stair_level_rings(low), stair_section([(-11.0, 0.0), (11.0, 0.0), (11.0, 10.0), (-11.0, 10.0)]), true)
+            // One scroll to a panel, with a plumb bar between panels.
+            let count = std.num.max(std.f32.round(long / 0.3).to_u64(), 1)
+            let wide = long / count.to_f32()
+            for i in 0..count { m.stair_scroll(s, from + wide * i.to_f32(), wide, detail) }
+            let bar = k.part(stair_bar(0.0065, detail), .Solid, colors.iron)
+            let ball = k.part(stair_foot_ball(), .Solid, colors.iron)
+            for i in 0..=count {
+                // The storey above draws the bar that both share.
+                if i == count && s.head == .Through && !s.lift { continue }
+                let sig = from + wide * i.to_f32()
+                k.stand(s, bar, sig)
+                if detail == .Near { k.stand(s, ball, std.f32.min(sig + wide * 0.5, to)) }
+            }
+        }
+        .Bars | .Cast => {
+            let count = std.num.max(std.f32.round(long / 0.16).to_u64(), 1)
+            let mesh = if s.iron == .Cast { stair_cast_bar(s.iron_tall(), detail) } else { stair_round_bar(s.iron_tall(), s.string == .Cut, detail) }
+            let bar = k.part(move mesh, .Solid, colors.iron)
+            for i in 0..=count {
+                if i == count && s.head == .Through && !s.lift { continue }
+                if i == 0 && s.foot == .Post { continue }
+                k.stand(s, bar, from + long * i.to_f32() / count.to_f32())
+            }
+        }
+    }
+    if s.foot == .Volute { k.stair_cage(s, detail, colors) }
+    k.add(move m.mesh, .Solid, colors.iron)
+    if s.foot == .Post { k.join(stair_post(s, colors)) }
+    if s.rail_tail() is .Some(rest) { k.join(stair_iron(rest, detail, colors)) }
+    k
+}
+
+/// Height from the foot of the iron to the wooden rail, the same all the way up.
+priv fn Stair.iron_tall(s: Stair) -> f32 { STAIR_RAIL - if s.string == .Cut { -0.225 } else { STAIR_STRING_TOP } }
+
+/// Puts an upright on the string, turned with it.
+priv fn StairKit.stand(mut k: StairKit, s: Stair, part: u64, sig: f32) {
+    // Hung from the rail, so that every bar reaches it.
+    let p = s.iron_point(sig, 1.0)
+    let turn = stair_turn(s.spot(s.string_thick * 0.5, sig).along)
+    k.copies.push(StairCopy { part, position: v3(p.x, p.y - s.iron_tall(), p.z), rotation: turn })
+}
+
+/// A thin plumb bar with a small knop, for between the scrolls. The foot is at the origin.
+priv fn stair_bar(half: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(IRON)
+    let top = STAIR_RAIL - STAIR_STRING_TOP
+    m.block(v3(-half, -0.02, -half), v3(half, top, half), 0.0012)
+    if detail == .Near {
+        m.lathe(Frame.at(v3(0.0, top * 0.5 - 0.02, 0.0)), stair_section([(8.0, 0.0), (12.0, 2.0), (12.0, 6.0), (9.0, 9.0), (15.0, 14.0), (17.0, 20.0), (15.0, 26.0), (9.0, 31.0), (12.0, 34.0), (12.0, 38.0), (8.0, 40.0)]), 12)
+        for y in [0.03f32, top - 0.012f32] { m.block(v3(-0.013, y, -0.013), v3(0.013, y + 0.014, 0.013), 0.002) }
+    }
+    move m.mesh
+}
+
+/// The bottom rail stands on these.
+priv fn stair_foot_ball() -> stage.Mesh {
+    let m = Maker.new(IRON)
+    m.lathe(Frame {}, stair_section([(12.0, -4.0), (12.0, 2.0), (8.0, 5.0), (13.0, 11.0), (15.0, 17.0), (13.0, 23.0), (8.0, 28.0), (8.0, 34.0)]), 10)
+    move m.mesh
+}
+
+/// Plain round bar with one ring. On a cut string it stands in a cast cup with a leaf below.
+priv fn stair_round_bar(tall: f32, bracket: bool, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(IRON)
+    let sides: u64 = if detail == .Near { 12 } else { 5 }
+    m.crease = 0.8
+    if detail == .Far {
+        m.lathe(Frame {}, [v2(0.009, 0.0), v2(0.009, tall)], sides)
+        return move m.mesh
+    }
+    let ring = tall - 0.2
+    let outline = stair_section([(9.0, 0.0), (9.0, 400.0), (9.0, ring * 1000.0 - 14.0), (12.0, ring * 1000.0 - 12.0), (15.0, ring * 1000.0 - 5.0), (15.0, ring * 1000.0 + 5.0), (12.0, ring * 1000.0 + 12.0), (9.0, ring * 1000.0 + 14.0), (9.0, tall * 1000.0 - 6.0)])
+    m.lathe(Frame {}, outline, sides)
+    if !bracket {
+        m.lathe(Frame {}, stair_section([(17.0, -2.0), (17.0, 9.0), (14.0, 13.0), (9.0, 15.0)]), sides)
+        return move m.mesh
+    }
+    // The cup, and the drop under it.
+    m.lathe(Frame {}, stair_section([
+        (0.0, -112.0), (5.0, -110.0), (8.0, -102.0), (6.0, -94.0), (10.0, -88.0), (17.0, -70.0), (20.0, -50.0), (18.0, -30.0), (13.0, -16.0), (12.0, -10.0),
+        (18.0, -6.0), (19.0, 0.0), (16.0, 5.0), (13.0, 9.0), (13.0, 26.0), (17.0, 29.0), (17.0, 35.0), (13.0, 39.0), (9.0, 40.0),
+    ]), 14)
+    // Four leaves lie against the drop and turn out at their tips.
+    for i in 0..4u64 {
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) * STAIR_PI * 0.5)
+        let out = v3(sn, 0.0, cs)
+        let side = v3(cs, 0.0, -sn)
+        let g = StairGrid.new(5)
+        for r in 0..=7u64 {
+            let t = r.to_f32() / 7.0
+            let half = 0.013 * std.f32.sin(STAIR_PI * std.f32.min(t * 0.86 + 0.14, 1.0)) + 0.0006
+            let away = 0.0165 + 0.006 * std.f32.sin(t * 2.6) - 0.004 * t
+            for c in 0..5u64 {
+                let a = c.to_f32() / 2.0 - 1.0
+                let p = out.scale(away - a * a * 0.004 + if c == 2 { 0.002 } else { 0.0 }).add(side.scale(a * half)).add(v3(0.0, -0.006 - 0.09 * t, 0.0))
+                g.put(p, v2(a * half, t * 0.085), 1.0)
+            }
+        }
+        m.stair_grid(g)
+    }
+    // The stem goes back into the board, towards the wall.
+    m.lathe(Frame { origin: v3(0.0, -0.042, 0.0), x: math.Vec3.X, y: v3(0.0, 0.0, 1.0), z: math.Vec3.NEG_Y }, stair_section([(8.0, 0.0), (8.0, 24.0), (20.0, 26.0), (22.0, 31.0), (22.0, 40.0)]), 14)
+    move m.mesh
+}
+
+/// Cast baluster: a turned foot and head with a plain stretch between, which takes up the length.
+priv fn stair_cast_bar(tall: f32, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(IRON)
+    m.crease = 0.9
+    let sides: u64 = if detail == .Near { 14 } else { 5 }
+    let outline = stair_section([
+        (17.0, -4.0), (17.0, 8.0), (14.0, 14.0), (14.0, 30.0), (20.0, 38.0), (22.0, 50.0), (18.0, 62.0), (12.0, 75.0), (17.0, 110.0), (20.0, 150.0), (17.0, 185.0), (11.0, 210.0),
+        (16.0, 222.0), (16.0, 232.0), (10.0, 242.0),
+    ])
+    let high = tall - 0.8
+    for p in stair_section([
+        (9.0, 600.0), (15.0, 610.0), (17.0, 622.0), (15.0, 634.0), (10.0, 644.0), (9.0, 700.0), (15.0, 712.0), (18.0, 735.0), (16.0, 760.0), (11.0, 775.0), (11.0, 798.0),
+    ]) { outline.push(v2(p.x, p.y + high)) }
+    m.lathe(Frame {}, outline, sides)
+    move m.mesh
+}
+
+/// One forged scroll: a long S between two rails, with a lighter curl in each empty corner.
+priv fn Maker.stair_scroll(mut m: Maker, s: Stair, from: f32, wide: f32, detail: Detail) {
+    // Drawn for a panel 0.3 wide and `SCROLL_TALL` high. Eyes are circles, and stay circles when the panel leans.
+    let eye_a = v2(0.165, 0.746)
+    let eye_b = v2(0.135, 0.1)
+    let line: Vec<math.Vec2> = []
+    let big: f32 = 0.092
+    let turns: f32 = 1.45
+    let n: u64 = if detail == .Near { 34 } else { 9 }
+    // From inside the upper eye, over the top and down its left side.
+    let end: f32 = STAIR_PI * 1.02
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        let a = end - (1.0 - t) * turns * STAIR_PI * 2.0
+        let r = 0.02 + (big - 0.02) * std.f32.pow(t, 0.9)
+        line.push(eye_a.add(v2(std.f32.cos(a), std.f32.sin(a)).scale(r)))
+    }
+    let half: Vec<math.Vec2> = line.clone()
+    let a = line[line.len() - 1]
+    let b = eye_b.add(eye_a.sub(a))
+    let steps: u64 = if detail == .Near { 14 } else { 4 }
+    let stem = bezier(a, a.add(v2(-0.008, -0.2)), b.add(v2(0.008, 0.2)), b, steps)
+    for i in 1..stem.len() - 1 { line.push(stem[i]) }
+    for i in 0..half.len() { line.push(eye_b.add(eye_a.sub(half[half.len() - 1 - i]))) }
+    m.stair_strap(s, from, wide, line, eye_a, eye_b, 0.0062, true)
+    if detail == .Far { return }
+    // The lighter curls leave the stem near its middle.
+    for flip in [false, true] {
+        let center = v2(0.15, 0.423)
+        let small = v2(0.072, 0.315)
+        let curl: Vec<math.Vec2> = []
+        for i in 0..=22u64 {
+            let t = i.to_f32() / 22.0
+            let angle = -0.35 * STAIR_PI + (1.0 - t) * 1.25 * STAIR_PI * 2.0
+            curl.push(small.add(v2(std.f32.cos(angle), std.f32.sin(angle)).scale(0.012 + 0.034 * t)))
+        }
+        let last = curl[curl.len() - 1]
+        let way = last.sub(curl[curl.len() - 2]).normalize_or_zero()
+        for p in bezier(last, last.add(way.scale(0.05)), v2(0.136, 0.35), v2(0.139, 0.415), 8) { curl.push(p) }
+        let shape: Vec<math.Vec2> = [if flip { center.add(center.sub(p)) } else { p } for p in curl]
+        let eye = if flip { center.add(center.sub(small)) } else { small }
+        m.stair_strap(s, from, wide, shape, eye, eye, 0.0042, false)
+    }
+    // Small beads: in the eyes, and a collar where the curls meet the stem.
+    for (at, r) in [(eye_a, 0.021f32), (eye_b, 0.021f32), (v2(0.072, 0.315), 0.011f32), (v2(0.228, 0.531), 0.011f32)] {
+        let p = s.scroll_point(from, wide, at, at, at)
+        let spot = s.spot(s.string_thick * 0.5, from + at.x * wide / 0.3)
+        // A flat button with a domed face on both sides.
+        let f = Frame { origin: p, x: spot.along, y: spot.wall, z: spot.along.cross(spot.wall) }
+        m.lathe(f, [v2(0.0, -0.013), v2(r * 0.6, -0.011), v2(r, -0.006), v2(r, 0.006), v2(r * 0.6, 0.011), v2(0.0, 0.013)], 12)
+    }
+    let p = s.scroll_point(from, wide, v2(0.15, 0.423), eye_a, eye_b)
+    let spot = s.spot(s.string_thick * 0.5, from + wide * 0.5)
+    m.block_on(Frame { origin: p, x: spot.along, y: math.Vec3.Y, z: spot.along.cross(math.Vec3.Y) }, v3(-0.024, -0.012, -0.015), v3(0.024, 0.012, 0.015), 0.003)
+}
+
+/// Puts a point of the flat pattern on the leaning panel. Near an eye the slope is ignored, which keeps the curl round.
+priv fn Stair.scroll_point(s: Stair, from: f32, wide: f32, p: math.Vec2, eye_a: math.Vec2, eye_b: math.Vec2) -> math.Vec3 {
+    let eye = if p.y > SCROLL_TALL * 0.5 { eye_a } else { eye_b }
+    // The one eye of a small curl is given twice, and is half as big.
+    let round = if eye_a == eye_b { stair_soft(0.045, 0.1, p.distance(eye)) } else { stair_soft(0.08, 0.25, p.distance(eye)) }
+    let sig = from + p.x * wide / 0.3
+    let lean = from + stair_mix(eye.x, p.x, round) * wide / 0.3
+    let low = s.iron_foot(lean) + 0.042
+    let high = s.rail_height(lean) - 0.007
+    let at = s.spot(s.string_thick * 0.5, sig).offset(s.iron_offset())
+    v3(at.x, low + (high - low) * p.y / SCROLL_TALL, at.z)
+}
+
+/// Height of the drawn scroll, which is that of the gap between the rails.
+const SCROLL_TALL: f32 = 0.846
+
+/// A flat bar bent on edge along a drawn line. It thins out towards the ends of a scroll.
+priv fn Maker.stair_strap(mut m: Maker, s: Stair, from: f32, wide: f32, line: [math.Vec2], eye_a: math.Vec2, eye_b: math.Vec2, half: f32, both: bool) {
+    let points: Vec<math.Vec3> = [s.scroll_point(from, wide, p, eye_a, eye_b) for p in line]
+    let ups: Vec<math.Vec3> = [s.spot(s.string_thick * 0.5, from + p.x * wide / 0.3).wall for p in line]
+    let rings: Vec<StairRing> = []
+    let n = points.len()
+    let plain = stair_rings(points, ups, false)
+    for i in 0..n {
+        let r = plain[i]
+        let t = i.to_f32() / (n - 1).to_f32()
+        let thin = if both { std.f32.min(stair_soft(0.0, 0.3, t), stair_soft(0.0, 0.3, 1.0 - t)) } else { stair_soft(0.0, 0.4, t) }
+        rings.push(StairRing { side: r.side.scale(0.55 + 0.45 * thin), ..r })
+    }
+    let deep: f32 = if both { 0.0105 } else { 0.008 }
+    m.stair_loft(rings, [v2(-half, -deep), v2(half, -deep), v2(half, deep), v2(-half, deep)], true)
+}
+
+/// The ring of bars under the curl of the rail.
+priv fn StairKit.stair_cage(mut k: StairKit, s: Stair, detail: Detail, colors: StairMetal) {
+    let c = s.bull_center()
+    let low = s.foot_height()
+    let high = s.rail_height(s.rail_from())
+    let bar = Maker.new(IRON)
+    let tall = high - low
+    // Each bar swells in the middle, so that together they make a basket.
+    let path: Vec<math.Vec3> = []
+    for i in 0..=14u64 {
+        let t = i.to_f32() / 14.0
+        path.push(v3(0.0, tall * t, 0.018 * std.f32.sin(STAIR_PI * t) - 0.004))
+    }
+    bar.tube(move path, 0.0075, if detail == .Near { 10 } else { 4 }, math.Vec3.Z)
+    bar.lathe(Frame {}, stair_section([(15.0, -2.0), (15.0, 8.0), (11.0, 13.0), (7.0, 15.0)]), 10)
+    bar.lathe(Frame.at(v3(0.0, tall * 0.5 - 0.02, 0.014)), stair_section([(7.0, 0.0), (12.0, 6.0), (15.0, 20.0), (12.0, 34.0), (7.0, 40.0)]), 10)
+    let part = k.part(move bar.mesh, .Solid, colors.iron)
+    let wide = c.x - s.left()
+    for i in 1..9u64 {
+        let turn = i.to_f32() * STAIR_PI * 2.0 / 9.0
+        let share = turn / (STAIR_PI * 2.5)
+        let r = wide - (wide - 0.042) * std.f32.pow(share, 1.25)
+        let (sn, cs) = std.f32.sin_cos(turn)
+        k.copies.push(StairCopy { part, position: v3(c.x - r * cs, low, c.z + r * sn), rotation: math.Quat.from_rotation_y(std.f32.atan2(-cs, sn)) })
+    }
+    // A stout turned bar in the middle carries the button.
+    let middle = Maker.new(IRON)
+    middle.crease = 0.9
+    middle.lathe(Frame.at(v3(c.x, low, c.z)), stair_section([
+        (38.0, -2.0), (38.0, 16.0), (30.0, 24.0), (22.0, 30.0), (24.0, 60.0), (30.0, 95.0), (28.0, 130.0), (18.0, 165.0), (22.0, 172.0), (22.0, 182.0), (14.0, 190.0),
+        (12.0, 430.0), (18.0, 440.0), (24.0, 460.0), (18.0, 480.0), (12.0, 490.0), (11.0, tall * 1000.0 - 50.0), (20.0, tall * 1000.0 - 34.0), (24.0, tall * 1000.0 - 8.0),
+    ]), if detail == .Near { 20 } else { 6 })
+    k.add(move middle.mesh, .Solid, colors.iron)
+}
+
+/// Cast post with a brass ball, on the first step.
+priv fn stair_post(s: Stair, colors: StairMetal) -> StairKit {
+    let k = StairKit.new()
+    let c = s.bull_center()
+    let out = s.spot(s.string_thick * 0.5, STAIR_BULL).offset(s.iron_offset())
+    let foot = if s.string == .Cut { s.step_height(1) } else { s.foot_height() }
+    let rail = s.rail_height(STAIR_BULL)
+    let m = Maker.new(IRON)
+    m.crease = 0.7
+    let at = Frame.at(v3(out.x, foot, c.z))
+    m.block_on(at, v3(-0.07, 0.0, -0.07), v3(0.07, 0.035, 0.07), 0.004)
+    m.block_on(at, v3(-0.06, 0.035, -0.06), v3(0.06, 0.13, 0.06), 0.008)
+    let t = (rail - foot) * 1000.0
+    m.lathe(at, stair_section([
+        (58.0, 128.0), (58.0, 140.0), (50.0, 148.0), (42.0, 156.0), (46.0, 166.0), (46.0, 176.0), (37.0, 184.0), (34.0, 200.0), (42.0, 250.0), (46.0, 300.0), (43.0, 350.0), (34.0, 400.0),
+        (30.0, 420.0), (38.0, 428.0), (40.0, 438.0), (38.0, 448.0), (30.0, 456.0), (28.0, t - 190.0), (27.0, t - 130.0), (36.0, t - 122.0), (38.0, t - 112.0), (36.0, t - 102.0), (29.0, t - 94.0),
+        (30.0, t - 60.0), (40.0, t - 40.0), (50.0, t - 24.0), (52.0, t - 10.0), (52.0, t + 54.0), (56.0, t + 60.0), (56.0, t + 68.0), (44.0, t + 74.0), (26.0, t + 80.0), (22.0, t + 90.0), (30.0, t + 98.0), (30.0, t + 104.0), (18.0, t + 108.0),
+    ]), 28)
+    k.add(move m.mesh, .Solid, colors.iron)
+    let ball = Maker.new(BRASS)
+    ball.lathe(Frame.at(v3(out.x, rail + 0.158, c.z)), arc(math.Vec2.ZERO, 0.055, -STAIR_PI * 0.5, STAIR_PI * 0.5, 16), 32)
+    k.add(move ball.mesh, .Solid, stair_white())
+    k
+}

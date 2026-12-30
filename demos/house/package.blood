@@ -1,0 +1,9 @@
+/// `house`: a walk from the street through one whole building, by day and again at dusk.
+Package {
+    name: "house"
+    src: "."
+    entry: "house.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "people", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

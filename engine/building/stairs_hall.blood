@@ -1,0 +1,423 @@
+namespace building
+
+// The way in: the hall between the glazed doors and the stair, and the carriage passage from the street to the court.
+
+/// The hall in front of the stair. The origin is its back left inside corner on the floor: X runs right, Y up, and +Z comes
+/// back towards the street. The stair begins behind the wall z = 0.
+pub struct Hall {
+    pub width: f32 = 3.4
+    pub depth: f32 = 5.4
+    pub height: f32 = 3.3
+    /// Opening to the stair, in the wall z = 0.
+    pub inner: StairDoorway = StairDoorway { x: 1.7, width: 2.2, height: 2.75 }
+    /// Opening for the glazed doors, in the wall z = `depth`.
+    pub outer: StairDoorway = StairDoorway { x: 1.7, width: 1.7, height: 2.7 }
+    /// Openings in the left wall and the right wall, for a lodge or a service door. Their `x` runs along Z.
+    pub left: Option<StairDoorway> = .None
+    pub right: Option<StairDoorway> = .None
+}
+
+pub struct HallColors {
+    pub wall: stage.Color = stage.Color { r: 0.93, g: 0.87, b: 0.74 }
+    pub panel: stage.Color = stage.Color { r: 1.02, g: 0.97, b: 0.86 }
+    pub ceiling: stage.Color = stage.Color { r: 1.0, g: 0.98, b: 0.93 }
+    /// Painted marble of the dado: fields, and the darker cap and foot.
+    pub marble: stage.Color = stage.Color { r: 0.8, g: 1.05, b: 0.85 }
+    pub marble_dark: stage.Color = stage.Color { r: 0.42, g: 0.4, b: 0.36 }
+}
+
+const HALL_DADO: f32 = 1.0
+const HALL_FOOT: f32 = 0.17
+/// Pilasters stand this far out of the wall.
+const HALL_PIER: f32 = 0.045
+const HALL_PIER_WIDE: f32 = 0.26
+
+/// Floor, walls and ceiling. Doors, mats and lamps are placed by whoever builds the house.
+pub fn stair_hall(h: Hall, colors: HallColors) -> StairKit {
+    let k = StairKit.new()
+    k.join(hall_floor(v2(h.width, h.depth)))
+    let m = HallMakers { wall: Maker.new(PLASTER), panel: Maker.new(PAINT), marble: Maker.new(DARK_MARBLE), dark: Maker.new(DARK_MARBLE), gilt: Maker.new(GILDING), silver: Maker.new(GLASS) }
+    for i in 0..4u64 {
+        let (f, long) = h.side(i)
+        let door: Option<StairDoorway> = match i {
+            0 => .Some(StairDoorway { x: h.inner.x, ..h.inner })
+            1 => h.right
+            2 => .Some(StairDoorway { x: h.width - h.outer.x, ..h.outer })
+            _ => match h.left { .Some(d) => .Some(StairDoorway { x: h.depth - d.x, ..d }), .None => .None }
+        }
+        m.hall_wall(h, f, long, door, i % 2 == 1)
+    }
+    k.add(move m.wall.mesh, .Solid, colors.wall)
+    k.add(move m.panel.mesh, .Solid, colors.panel)
+    k.add(move m.marble.mesh, .Solid, colors.marble)
+    k.add(move m.dark.mesh, .Solid, colors.marble_dark)
+    k.add(move m.gilt.mesh, .Solid, stair_white())
+    k.add(move m.silver.mesh, .Solid, stage.Color { r: 0.62, g: 0.62, b: 0.6 })
+    k.join(hall_ceiling(h, colors))
+    k
+}
+
+/// The four walls in order: back, right, front, left. x runs to the right for somebody in the hall who faces the wall.
+priv fn Hall.side(h: Hall, i: u64) -> (Frame, f32) {
+    match i {
+        0 => (Frame {}, h.width)
+        1 => (Frame { origin: v3(h.width, 0.0, 0.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }, h.depth)
+        2 => (Frame { origin: v3(h.width, 0.0, h.depth), x: math.Vec3.NEG_X, y: math.Vec3.Y, z: math.Vec3.NEG_Z }, h.width)
+        _ => (Frame { origin: v3(0.0, 0.0, h.depth), x: math.Vec3.NEG_Z, y: math.Vec3.Y, z: math.Vec3.X }, h.depth)
+    }
+}
+
+/// Where lamps shine: the globes on the side walls, then the lantern in the middle.
+pub fn Hall.lamps(h: Hall) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = [f.point(GLOBE_LIGHT) for f in h.globes()]
+    out.push(v3(h.width * 0.5, h.height - LANTERN_DROP, h.depth * 0.5))
+    out
+}
+
+/// Where the brackets of [[wall_globe]] hang, on the pilasters beside the mirrors.
+pub fn Hall.globes(h: Hall) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    for i in [1u64, 3] {
+        let (f, long) = h.side(i)
+        let bay = h.bay(long)
+        for x in [bay, long - bay] { out.push(Frame { origin: f.point(v3(x, 1.95, HALL_PIER)), ..f }) }
+    }
+    out
+}
+
+/// Middle of the pilasters that frame the mirror, from the end of a long wall.
+priv fn Hall.bay(h: Hall, long: f32) -> f32 { long * 0.5 - 0.88 }
+
+/// A mirror on a side wall.
+@derive(Copy)
+pub struct HallMirror {
+    /// Middle of the lower edge of the glass; z points out of it.
+    pub at: Frame
+    pub half: f32
+    pub tall: f32
+}
+
+/// The mirror of the right wall (0) or the left wall (1), unless a door stands there.
+pub fn Hall.mirror(h: Hall, i: u64) -> Option<HallMirror> {
+    if (if i == 0 { h.right } else { h.left }).is_some() { return .None }
+    let (f, long) = h.side(if i == 0 { 1 } else { 3 })
+    // One hangs a third of a degree out of true: two perfect mirrors would repeat each other in a dead straight line.
+    let (sn, cs) = std.f32.sin_cos(if i == 0 { 0.0f32 } else { 0.005f32 })
+    let x = f.x.scale(cs).add(f.z.scale(sn))
+    let z = f.z.scale(cs).sub(f.x.scale(sn))
+    .Some(HallMirror { at: Frame { origin: f.point(v3(long * 0.5, HALL_DADO + 0.15, 0.018)), x, y: math.Vec3.Y, z }, half: 0.58, tall: h.height - HALL_DADO - 0.15 - 0.43 })
+}
+
+/// For `frame.reflect`.
+pub fn HallMirror.plane(g: HallMirror) -> stage.MirrorPlane { stage.MirrorPlane { point: g.at.origin, normal: g.at.z } }
+
+/// How much of the view it fills, for `frame.reflect`, or 0 from behind. `eye` and `look` are in the hall's own axes.
+pub fn HallMirror.weight(g: HallMirror, eye: math.Vec3, look: math.Vec3) -> f32 {
+    let to = g.at.point(v3(0.0, g.tall * 0.5, 0.0)).sub(eye)
+    let far = std.f32.max(to.length(), 0.1)
+    let turned = -to.dot(g.at.z) / far
+    if turned <= 0.0 { return 0.0 }
+    std.f32.max(to.scale(1.0 / far).dot(look.normalize_or_zero()) - 0.3, 0.01) * turned / (far * far)
+}
+
+/// The mirror that fills most of the view. Better offer both to `frame.reflect` with [[HallMirror.weight]]: then both show
+/// a true reflection.
+pub fn Hall.best_mirror(h: Hall, eye: math.Vec3, look: math.Vec3) -> Option<HallMirror> {
+    let best: Option<HallMirror> = .None
+    let most: f32 = 0.0
+    for i in 0..2u64 {
+        let .Some(g) = h.mirror(i) else { continue }
+        let weight = g.weight(eye, look)
+        if weight > most {
+            most = weight
+            best = .Some(g)
+        }
+    }
+    best
+}
+
+/// The glass of a mirror, where it hangs in the hall.
+pub fn hall_glass(g: HallMirror) -> stage.Mesh {
+    let m = Maker.new(GLASS)
+    m.polygon(rectangle(v2(-g.half - 0.004, -0.004), v2(g.half + 0.004, g.tall + 0.004)), g.at, true)
+    move m.mesh
+}
+
+priv struct HallMakers {
+    wall: Maker
+    panel: Maker
+    marble: Maker
+    dark: Maker
+    gilt: Maker
+    silver: Maker
+}
+
+/// One wall: marble dado, pilasters, panels, and a mirror in the middle of the long ones.
+priv fn HallMakers.hall_wall(mut m: HallMakers, h: Hall, f: Frame, long: f32, door: Option<StairDoorway>, side: bool) {
+    let holes: Vec<Vec<math.Vec2>> = []
+    let edges: Vec<(f32, f32)> = [(0.0, long)]
+    if door is .Some(d) {
+        let (a, b) = (d.x - d.width * 0.5, d.x + d.width * 0.5)
+        holes.push([v2(a, 0.0001), v2(b, 0.0001), v2(b, d.height), v2(a, d.height)])
+        // The frame of the door covers 0.12 on both sides.
+        edges = [(0.0, a - 0.12), (b + 0.12, long)]
+    }
+    m.wall.next_piece()
+    m.wall.polygon_with_holes([v2(0.0, 0.0), v2(long, 0.0), v2(long, h.height), v2(0.0, h.height)], holes, f, true)
+    let top = h.height - 0.24
+    let bay = h.bay(long)
+    let mirror = side && door.is_none()
+    for (a, b) in edges {
+        if b - a < 0.06 { continue }
+        // The dado, block by block, between a foot and a cap.
+        let count = std.num.max(std.f32.round((b - a) / 1.0).to_u64(), 1)
+        for i in 0..count {
+            let (x0, x1) = (stair_mix(a, b, i.to_f32() / count.to_f32()), stair_mix(a, b, (i + 1).to_f32() / count.to_f32()))
+            m.marble.next_piece()
+            m.marble.block_on(f, v3(x0 + 0.001, HALL_FOOT - 0.01, 0.0), v3(x1 - 0.001, HALL_DADO - 0.05, 0.016), 0.002)
+            if x1 - x0 > 0.3 {
+                m.dark.stair_panel(f, [v2(x0 + 0.09, HALL_FOOT + 0.08), v2(x1 - 0.09, HALL_FOOT + 0.08)], [v2(x0 + 0.09, HALL_DADO - 0.14), v2(x1 - 0.09, HALL_DADO - 0.14)], hall_marble_frame())
+            }
+        }
+        for low in [false, true] {
+            m.dark.next_piece()
+            let section = if low { hall_foot() } else { hall_cap() }
+            let y = if low { 0.0f32 } else { HALL_DADO }
+            m.dark.sweep(Sweep { section, path: [f.point(v3(a, y, 0.0)), f.point(v3(b, y, 0.0))] })
+        }
+        // Panels above. Without a mirror a wall is divided evenly.
+        let cuts: Vec<(f32, f32)> = []
+        if mirror {
+            cuts = [(0.1, bay - HALL_PIER_WIDE * 0.5 - 0.1), (long - bay + HALL_PIER_WIDE * 0.5 + 0.1, long - 0.1)]
+        } else {
+            let n = std.num.max(std.f32.round((b - a) / 1.4).to_u64(), 1)
+            for i in 0..n { cuts.push((stair_mix(a, b, i.to_f32() / n.to_f32()) + 0.09, stair_mix(a, b, (i + 1).to_f32() / n.to_f32()) - 0.09)) }
+        }
+        for (x0, x1) in cuts {
+            if x1 - x0 < 0.16 { continue }
+            m.panel.stair_panel(f, [v2(x0, HALL_DADO + 0.13), v2(x1, HALL_DADO + 0.13)], [v2(x0, top - 0.12), v2(x1, top - 0.12)], hall_panel_frame())
+            if x1 - x0 > 0.5 {
+                // A second thin frame inside the first.
+                m.panel.stair_panel(f, [v2(x0 + 0.1, HALL_DADO + 0.23), v2(x1 - 0.1, HALL_DADO + 0.23)], [v2(x0 + 0.1, top - 0.22), v2(x1 - 0.1, top - 0.22)], stair_small_moulding())
+            }
+        }
+    }
+    if door is .Some(d) {
+        // A lying panel over the door.
+        let (a, b) = (d.x - d.width * 0.5, d.x + d.width * 0.5)
+        if top - d.height > 0.36 { m.panel.stair_panel(f, [v2(a, d.height + 0.2), v2(b, d.height + 0.2)], [v2(a, top - 0.07), v2(b, top - 0.07)], stair_small_moulding()) }
+    }
+    if !mirror { return }
+    for x in [bay, long - bay] { m.hall_pilaster(f, x, top) }
+    let g = h.mirror(if f.x.z > 0.0 { 0 } else { 1 }) ?? HallMirror { at: f, half: 0.5, tall: 1.0 }
+    // Silver behind the glass.
+    let back = Frame { origin: g.at.origin.sub(g.at.z.scale(0.003)), ..g.at }
+    m.silver.polygon(rectangle(v2(-g.half - 0.004, -0.004), v2(g.half + 0.004, g.tall + 0.004)), back, true)
+    m.gilt.stair_panel(f, [v2(long * 0.5 - g.half, HALL_DADO + 0.15), v2(long * 0.5 + g.half, HALL_DADO + 0.15)], [v2(long * 0.5 - g.half, HALL_DADO + 0.15 + g.tall), v2(long * 0.5 + g.half, HALL_DADO + 0.15 + g.tall)], hall_mirror_frame())
+    // Beads in the gilt frame.
+    let bead = Maker.new(GILDING)
+    bead.lathe(Frame { x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, arc(math.Vec2.ZERO, 0.0065, 0.0, STAIR_PI * 0.5, 3), 8)
+    let (w, t) = (g.half + 0.022, g.tall + 0.022)
+    let around: Vec<(math.Vec2, math.Vec2)> = [(v2(-w, -0.022), v2(w, -0.022)), (v2(w, -0.022), v2(w, t)), (v2(w, t), v2(-w, t)), (v2(-w, t), v2(-w, -0.022))]
+    for (p, q) in around {
+        let n = std.f32.round(p.distance(q) / 0.0165).to_u64()
+        for i in 0..n {
+            let c = p.lerp(q, i.to_f32() / n.to_f32())
+            m.gilt.append(bead.mesh, Frame { origin: f.point(v3(long * 0.5 + c.x, HALL_DADO + 0.15 + c.y, 0.026)), ..f })
+        }
+    }
+}
+
+/// A flat pilaster on the dado, with a sunk panel, a moulded foot and a small capital.
+priv fn HallMakers.hall_pilaster(mut m: HallMakers, f: Frame, x: f32, top: f32) {
+    let half = HALL_PIER_WIDE * 0.5
+    m.panel.next_piece()
+    m.panel.block_on(f, v3(x - half, HALL_DADO, 0.0), v3(x + half, top, HALL_PIER), 0.003)
+    let front = Frame { origin: f.point(v3(0.0, 0.0, HALL_PIER)), ..f }
+    m.panel.stair_panel(front, [v2(x - half + 0.055, HALL_DADO + 0.2), v2(x + half - 0.055, HALL_DADO + 0.2)], [v2(x - half + 0.055, top - 0.27), v2(x + half - 0.055, top - 0.27)], stair_small_moulding())
+    // Mouldings run round the three free sides.
+    for (y, section) in [
+        (HALL_DADO, stair_section([(-3.0, 0.0), (26.0, 0.0), (26.0, 45.0), (20.0, 48.0), (24.0, 58.0), (20.0, 68.0), (8.0, 72.0), (5.0, 90.0), (-3.0, 90.0)])),
+        (top - 0.21, stair_section([(-3.0, 0.0), (5.0, 0.0), (12.0, 7.0), (12.0, 13.0), (5.0, 20.0), (-3.0, 20.0)])),
+        (top - 0.1, stair_section([(-3.0, 0.0), (6.0, 0.0), (8.0, 14.0), (18.0, 30.0), (30.0, 40.0), (32.0, 50.0), (42.0, 52.0), (42.0, 82.0), (36.0, 88.0), (36.0, 100.0), (-3.0, 100.0)])),
+    ] {
+        m.panel.next_piece()
+        m.panel.sweep(Sweep { section: section.clone(), path: [f.point(p) for p in [v3(x - half, y, 0.0), v3(x - half, y, HALL_PIER), v3(x + half, y, HALL_PIER), v3(x + half, y, 0.0)]] })
+    }
+    // The dado steps forward under it.
+    m.marble.next_piece()
+    m.marble.block_on(f, v3(x - half, HALL_FOOT - 0.01, 0.0), v3(x + half, HALL_DADO - 0.05, HALL_PIER + 0.016), 0.003)
+    for low in [false, true] {
+        let y = if low { 0.0f32 } else { HALL_DADO }
+        m.dark.next_piece()
+        m.dark.sweep(Sweep { section: if low { hall_foot() } else { hall_cap() }, path: [f.point(v3(x - half, y, 0.0)), f.point(v3(x - half, y, HALL_PIER)), f.point(v3(x + half, y, HALL_PIER)), f.point(v3(x + half, y, 0.0))] })
+    }
+}
+
+priv fn hall_foot() -> Vec<math.Vec2> { stair_section([(0.0, 0.0), (32.0, 0.0), (32.0, 125.0), (29.0, 133.0), (23.0, 140.0), (21.0, 150.0), (18.0, 158.0), (17.0, 170.0), (0.0, 170.0)]) }
+
+/// y = 0 is the top of the dado.
+priv fn hall_cap() -> Vec<math.Vec2> { stair_section([(0.0, -90.0), (18.0, -90.0), (20.0, -80.0), (26.0, -74.0), (27.0, -56.0), (32.0, -44.0), (44.0, -36.0), (52.0, -28.0), (54.0, -16.0), (52.0, -6.0), (46.0, 0.0), (0.0, 0.0)]) }
+
+priv fn hall_marble_frame() -> Vec<math.Vec2> { stair_section([(16.0, 10.0), (16.0, 24.0), (12.0, 28.0), (4.0, 29.0), (-3.0, 25.0), (-8.0, 20.0), (-14.0, 18.0), (-14.0, 10.0)]) }
+
+/// 64 wide, for the tall panels.
+priv fn hall_panel_frame() -> Vec<math.Vec2> {
+    stair_section([(34.0, 0.0), (34.0, 9.0), (29.0, 13.0), (23.0, 21.0), (13.0, 25.0), (4.0, 23.0), (-2.0, 16.0), (-7.0, 12.0), (-13.0, 14.0), (-18.0, 12.0), (-22.0, 7.0), (-30.0, 6.0), (-30.0, 0.0)])
+}
+
+/// x = 0 is the edge of the glass.
+priv fn hall_mirror_frame() -> Vec<math.Vec2> {
+    stair_section([(92.0, 0.0), (92.0, 26.0), (86.0, 34.0), (76.0, 40.0), (64.0, 42.0), (54.0, 37.0), (46.0, 28.0), (36.0, 24.0), (32.0, 26.0), (13.0, 26.0), (9.0, 28.0), (2.0, 26.0), (-3.0, 20.0), (-3.0, 0.0)])
+}
+
+/// Black and white marble squares of 300 on the diagonal, inside a dark band and a pale one.
+pub fn hall_floor(size: math.Vec2) -> StairKit {
+    let k = StairKit.new()
+    let pale = Maker.new(WHITE_MARBLE)
+    let dark = Maker.new(DARK_MARBLE)
+    let bed = Maker.new(STONE)
+    // The bed shows as thin grey joints.
+    bed.quad(v3(0.0, -0.002, size.y), v3(size.x, -0.002, size.y), v3(size.x, -0.002, 0.0), v3(0.0, -0.002, 0.0))
+    let up = Frame { origin: math.Vec3.ZERO, x: math.Vec3.X, y: math.Vec3.NEG_Z, z: math.Vec3.Y }
+    for (ring, from, to) in [(0u64, 0.0f32, 0.12f32), (1u64, 0.12f32, 0.2f32), (2u64, 0.2f32, 0.23f32)] {
+        // Four strips with mitred ends.
+        let (a, b) = (from + 0.0008, to - 0.0008)
+        for i in 0..4u64 {
+            let outline = match i {
+                0 => [v2(a, -a), v2(size.x - a, -a), v2(size.x - b, -b), v2(b, -b)]
+                1 => [v2(size.x - a, -a), v2(size.x - a, a - size.y), v2(size.x - b, b - size.y), v2(size.x - b, -b)]
+                2 => [v2(size.x - a, a - size.y), v2(a, a - size.y), v2(b, b - size.y), v2(size.x - b, b - size.y)]
+                _ => [v2(a, a - size.y), v2(a, -a), v2(b, -b), v2(b, b - size.y)]
+            }
+            if ring == 1 {
+                pale.next_piece()
+                pale.polygon(outline, up, true)
+            } else {
+                dark.next_piece()
+                dark.polygon(outline, up, true)
+            }
+        }
+    }
+    let (low, high) = (v2(0.231, 0.231 - size.y), v2(size.x - 0.231, -0.231))
+    let middle = low.add(high).scale(0.5)
+    let half: f32 = 0.3 * 0.70710678
+    let reach = std.f32.ceil((size.x + size.y) / half).to_i32()
+    for i in -reach..=reach {
+        for j in -reach..=reach {
+            if (i + j) % 2 != 0 { continue }
+            let c = middle.add(v2(i.to_f32() * half, j.to_f32() * half))
+            let r = half - 0.0011
+            let shape = stair_clipped([v2(c.x + r, c.y), v2(c.x, c.y + r), v2(c.x - r, c.y), v2(c.x, c.y - r)], low, high)
+            if shape.len() < 3 { continue }
+            // Squares that share an edge lie one apart in both directions.
+            if i % 2 == 0 {
+                pale.next_piece()
+                pale.polygon(shape, up, true)
+            } else {
+                dark.next_piece()
+                dark.polygon(shape, up, true)
+            }
+        }
+    }
+    k.add(move bed.mesh, .Solid, stage.Color { r: 0.4, g: 0.38, b: 0.35 })
+    k.add(move pale.mesh, .Solid, stair_white())
+    k.add(move dark.mesh, .Solid, stage.Color { r: 0.13, g: 0.3, b: 0.3 })
+    k
+}
+
+/// Cuts a convex outline to a box.
+priv fn stair_clipped(outline: [math.Vec2], low: math.Vec2, high: math.Vec2) -> Vec<math.Vec2> {
+    let shape: Vec<math.Vec2> = outline.to_vec()
+    for side in 0..4u64 {
+        let next: Vec<math.Vec2> = []
+        let n = shape.len()
+        for i in 0..n {
+            let (p, q) = (shape[i], shape[(i + 1) % n])
+            let (a, b) = match side {
+                0 => (p.x - low.x, q.x - low.x)
+                1 => (high.x - p.x, high.x - q.x)
+                2 => (p.y - low.y, q.y - low.y)
+                _ => (high.y - p.y, high.y - q.y)
+            }
+            if a >= 0.0 { next.push(p) }
+            if (a > 0.0 && b < 0.0) || (a < 0.0 && b > 0.0) { next.push(p.lerp(q, a / (a - b))) }
+        }
+        shape = next
+        if shape.is_empty() { break }
+    }
+    // Corners that only touch the box leave slivers.
+    if shape.len() >= 3 && signed_area(shape) < 1e-5 { shape.clear() }
+    shape
+}
+
+/// Cornice with teeth, a sunk ceiling frame, and the rose for the lantern.
+priv fn hall_ceiling(h: Hall, colors: HallColors) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(PLASTER)
+    m.quad(v3(0.0, h.height, 0.0), v3(h.width, h.height, 0.0), v3(h.width, h.height, h.depth), v3(0.0, h.height, h.depth))
+    m.next_piece()
+    let corners: Vec<math.Vec3> = [v3(0.0, h.height, 0.0), v3(h.width, h.height, 0.0), v3(h.width, h.height, h.depth), v3(0.0, h.height, h.depth)]
+    let line = stair_section([
+        (0.0, -240.0), (12.0, -240.0), (14.0, -228.0), (22.0, -220.0), (24.0, -206.0), (24.0, -168.0), (40.0, -160.0), (44.0, -150.0), (44.0, -112.0), (92.0, -108.0), (96.0, -100.0), (96.0, -84.0),
+        (106.0, -78.0), (112.0, -62.0), (124.0, -46.0), (146.0, -34.0), (168.0, -28.0), (172.0, -14.0), (180.0, -10.0), (180.0, 0.0),
+    ])
+    m.sweep(Sweep { section: line, section_closed: false, path: corners.clone(), path_closed: true })
+    // Teeth under the projecting part.
+    let tooth = Maker.new(PLASTER)
+    tooth.block(v3(-0.019, -0.15, 0.04), v3(0.019, -0.111, 0.084), 0.002)
+    let part = k.part(move tooth.mesh, .Solid, colors.ceiling)
+    for i in 0..4u64 {
+        let (f, long) = h.side(i)
+        let count = std.f32.round((long - 0.12) / 0.066).to_u64()
+        for j in 0..=count {
+            let x = stair_mix(0.06, long - 0.06, j.to_f32() / count.to_f32())
+            k.copies.push(StairCopy { part, position: f.point(v3(x, h.height, 0.0)), rotation: stair_turn(f.x), seed: j.to_u32() })
+        }
+    }
+    // A flat moulding on the ceiling.
+    let inset: f32 = 0.42
+    let down = Frame { origin: v3(0.0, h.height, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }
+    m.stair_panel(down, [v2(inset, inset), v2(h.width - inset, inset)], [v2(inset, h.depth - inset), v2(h.width - inset, h.depth - inset)], hall_panel_frame())
+    k.add(move m.mesh, .Solid, colors.ceiling)
+    let rose = k.part(ceiling_rose(0.35, .Near), .Solid, colors.ceiling)
+    k.copies.push(StairCopy { part: rose, position: v3(h.width * 0.5, h.height, h.depth * 0.5) })
+    k
+}
+
+/// How far the light of the lantern hangs under the ceiling.
+pub const LANTERN_DROP: f32 = 0.86
+
+/// Six-sided brass lantern on a chain. The origin is on the ceiling, and the light is [[LANTERN_DROP]] below it.
+pub fn hall_lantern(on: bool) -> StairKit {
+    let k = StairKit.new()
+    let m = Maker.new(BRASS)
+    m.lathe(Frame {}, stair_section([(5.0, -70.0), (16.0, -62.0), (30.0, -44.0), (44.0, -34.0), (46.0, -28.0), (46.0, 0.0)]), 24)
+    // Links turn a quarter from one to the next.
+    for i in 0..13u64 {
+        let y = -0.085 - i.to_f32() * 0.0265
+        let across = if i % 2 == 0 { math.Vec3.X } else { math.Vec3.Z }
+        let path: Vec<math.Vec3> = [across.scale(p.x * 0.008).add(v3(0.0, y + p.y * 0.0165, 0.0)) for p in circle(math.Vec2.ZERO, 1.0, 12)]
+        m.sweep(Sweep { section: circle(math.Vec2.ZERO, 0.0021, 6), path, path_closed: true, up: math.Vec3.Y.cross(across) })
+    }
+    let (top, foot, wide): (f32, f32, f32) = (-0.62, -1.04, 0.15)
+    // Roof in two steps, open at the top for the heat.
+    m.lathe(Frame {}, stair_section([(168.0, -632.0), (172.0, -628.0), (172.0, -616.0), (160.0, -606.0), (128.0, -590.0), (96.0, -560.0), (80.0, -528.0), (78.0, -516.0), (88.0, -510.0), (88.0, -500.0), (70.0, -488.0), (42.0, -466.0), (20.0, -450.0), (12.0, -442.0), (16.0, -434.0), (12.0, -426.0), (0.0, -424.0)]), 6)
+    m.lathe(Frame {}, stair_section([(0.0, -1118.0), (10.0, -1112.0), (13.0, -1100.0), (8.0, -1090.0), (22.0, -1080.0), (60.0, -1066.0), (120.0, -1058.0), (160.0, -1052.0), (162.0, -1040.0), (150.0, -1032.0), (0.0, -1030.0)]), 6)
+    let glass = Maker.new(GLASS)
+    for i in 0..6u64 {
+        let (sa, ca) = std.f32.sin_cos(i.to_f32() * TURN / 6.0)
+        let (sb, cb) = std.f32.sin_cos((i + 1).to_f32() * TURN / 6.0)
+        m.tube([v3(sa * wide, foot, ca * wide), v3(sa * wide, top, ca * wide)], 0.0065, 8, v3(ca, 0.0, -sa))
+        let g: f32 = wide - 0.004
+        glass.quad(v3(sa * g, foot, ca * g), v3(sb * g, foot, cb * g), v3(sb * g, top, cb * g), v3(sa * g, top, ca * g))
+    }
+    // The socket.
+    m.lathe(Frame.at(v3(0.0, -LANTERN_DROP - 0.13, 0.0)), stair_section([(0.0, -40.0), (22.0, -36.0), (22.0, 10.0), (17.0, 14.0), (17.0, 44.0), (0.0, 46.0)]), 16)
+    k.add(move m.mesh, .Solid, stair_white())
+    let bulb = Maker.new(GLOW)
+    bulb.lathe(Frame.at(v3(0.0, -LANTERN_DROP, 0.0)), stair_section([(14.0, -90.0), (16.0, -70.0), (36.0, -30.0), (44.0, 0.0), (36.0, 30.0), (18.0, 46.0), (0.0, 50.0)]), 20)
+    k.add(move bulb.mesh, .Solid, if on { stage.Color { r: 0.05, g: 0.05, b: 0.055 } } else { stage.Color { r: 0.0, g: 0.0, b: 0.0 } })
+    k.add(move glass.mesh, .Glass, stair_white())
+    k
+}

@@ -1,0 +1,54 @@
+namespace building
+
+/// How much geometry a part has. `Far` keeps the outline and the average colour with about a tenth of the triangles.
+@derive(Copy, Eq)
+pub enum Detail { Near, Far }
+
+/// What a floor of the house is for. It decides window height, balcony and ornament.
+@derive(Copy, Eq)
+pub enum Level { Ground, Mezzanine, Noble, Plain, Balcony, Attic }
+
+/// One floor, measured on the street front.
+@derive(Copy)
+pub struct Storey {
+    pub level: Level
+    /// Top of its floor above the pavement at the wall.
+    pub floor: f32
+    /// From this floor to the next.
+    pub height: f32
+    /// Wall opening, before the window frame is set into it.
+    pub opening_width: f32
+    pub opening_height: f32
+    /// Bottom of the opening above the floor.
+    pub sill: f32
+}
+
+pub const SLAB: f32 = 0.3
+pub const STREET_WALL: f32 = 0.5
+pub const PARTY_WALL: f32 = 0.5
+/// Window axis to window axis.
+pub const BAY: f32 = 2.8
+/// Top of the main cornice, where the roof starts.
+pub const EAVES: f32 = 20.0
+/// The ground floor is one step above the pavement.
+pub const DOOR_STEP: f32 = 0.15
+
+/// Floor to ceiling.
+pub fn Storey.clear(s: Storey) -> f32 { s.height - SLAB }
+
+pub fn Storey.opening_bottom(s: Storey) -> f32 { s.floor + s.sill }
+
+pub fn Storey.opening_top(s: Storey) -> f32 { s.floor + s.sill + s.opening_height }
+
+/// The seven floors of a rich house on a street 20 m wide or more. Every part must fit these.
+pub fn rich_storeys() -> [Storey; 7] {
+    [
+        Storey { level: .Ground, floor: 0.0, height: 3.8, opening_width: 2.2, opening_height: 3.1, sill: 0.0 },
+        Storey { level: .Mezzanine, floor: 3.8, height: 2.9, opening_width: 1.25, opening_height: 1.9, sill: 0.35 },
+        Storey { level: .Noble, floor: 6.7, height: 3.6, opening_width: 1.25, opening_height: 2.8, sill: 0.0 },
+        Storey { level: .Plain, floor: 10.3, height: 3.3, opening_width: 1.25, opening_height: 2.3, sill: 0.35 },
+        Storey { level: .Plain, floor: 13.6, height: 3.1, opening_width: 1.25, opening_height: 2.1, sill: 0.35 },
+        Storey { level: .Balcony, floor: 16.7, height: 3.0, opening_width: 1.25, opening_height: 2.35, sill: 0.0 },
+        Storey { level: .Attic, floor: 19.7, height: 2.8, opening_width: 1.0, opening_height: 1.7, sill: 0.45 },
+    ]
+}

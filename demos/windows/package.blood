@@ -1,0 +1,9 @@
+/// `windows`: windows, shutters, curtains, doors and shopfronts in the stone fronts they were made for, by day and night.
+Package {
+    name: "windows"
+    src: "."
+    entry: "windows.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

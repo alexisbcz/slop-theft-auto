@@ -1,0 +1,579 @@
+namespace building
+
+// Marble fireplaces. The origin is on the floor, on the axis of the mantel, at the wall: x to the side, y up, z into the
+// room. The firebox goes behind the wall, so the wall needs a hole of [[Fireplace.recess]].
+
+/// `Bracket`: plain legs with a small scrolled bracket, for bedrooms. `Curved`: a waved opening with a shell and legs
+/// turned to the corners, for the small salon. `Fluted`: scrolled legs with leaves and a bowed, fluted frieze, for the
+/// best rooms.
+@derive(Copy, Eq)
+pub enum Mantel { Bracket, Curved, Fluted }
+
+@derive(Copy)
+pub struct Fireplace {
+    pub style: Mantel = .Fluted
+    pub marble: u32 = WHITE_MARBLE
+    /// How far the sheet-iron curtain is pulled down over the fire, 0 to 1.
+    pub curtain: f32 = 0.4
+    pub detail: Detail = .Near
+}
+
+/// Width, height and depth of the shelf. Its top is where the mirror and the clock stand.
+pub fn Fireplace.shelf(p: Fireplace) -> math.Vec3 {
+    match p.style {
+        .Bracket => v3(1.18, 1.03, 0.35)
+        .Curved => v3(1.233, 1.04, 0.404)
+        .Fluted => v3(1.44, 1.05, 0.385)
+    }
+}
+
+/// Width, height and depth of the hole behind the wall that the firebox needs.
+pub fn Fireplace.recess(_p: Fireplace) -> math.Vec3 { v3(0.56, 0.62, 0.42) }
+
+/// Width, thickness and the distance from the wall to the front edge of the slab.
+pub fn Fireplace.slab(p: Fireplace) -> math.Vec3 {
+    match p.style {
+        .Bracket => v3(1.2, 0.025, 0.65)
+        .Curved => v3(1.3, 0.025, 0.70)
+        .Fluted => v3(1.5, 0.03, 0.75)
+    }
+}
+
+pub fn fireplace(p: Fireplace) -> stage.Mesh {
+    let m = Maker.new(p.marble)
+    match p.style {
+        .Bracket => m.hearth_bracket_mantel(p)
+        .Curved => m.hearth_curved_mantel(p)
+        .Fluted => m.hearth_fluted_mantel(p)
+    }
+    m.mesh
+}
+
+/// The marble slab in the floor, 2 mm above it. It runs under the mantel to the fire, in two pieces.
+pub fn hearth_slab(p: Fireplace) -> stage.Mesh {
+    let m = Maker.new(p.marble)
+    let s = p.slab()
+    let joint = p.shelf().z * 0.6
+    m.block(v3(-s.x * 0.5, 0.002 - s.y, joint + 0.0005), v3(s.x * 0.5, 0.002, s.z), 0.002)
+    m.next_piece()
+    m.block(v3(-s.x * 0.5 + 0.1, 0.002 - s.y, 0.0), v3(s.x * 0.5 - 0.1, 0.002, joint), 0.001)
+    m.mesh
+}
+
+// ---- Shared pieces
+
+/// Shelf edge: a hollow and a curve below, a worn nose above. `x` is measured from the end of the flat top.
+priv fn hearth_shelf_edge(thick: f32) -> Vec<math.Vec2> {
+    let k = thick / 0.032
+    let out: Vec<math.Vec2> = [v2(-0.055, 0.0), v2(-0.018, 0.0), v2(-0.018, 0.003 * k), v2(-0.0125, 0.0045 * k), v2(-0.0075, 0.0085 * k), v2(-0.0045, 0.0145 * k), v2(0.0, 0.0145 * k)]
+    for i in 1..=6u64 {
+        let (s, c) = std.f32.sin_cos(std.f32.lerp(-1.25, 1.5707964, i.to_f32() / 6.0))
+        out.push(v2(0.0045 * c, 0.0235 * k + 0.0085 * k * s))
+    }
+    out
+}
+
+/// A shelf whose flat top is outlined by `lip`, seen from above: x to the side, y away from the wall, left to right.
+priv fn Maker.hearth_shelf(mut m: Maker, lip: [math.Vec2], top: f32, thick: f32) {
+    m.next_piece()
+    m.polygon(lip, Frame { origin: v3(0.0, top, 0.0), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, false)
+    m.sweep(Sweep { section: hearth_shelf_edge(thick), section_closed: false, path: hearth_plan(lip, top - thick) })
+}
+
+/// A line drawn on the floor plan, lifted to a height.
+priv fn hearth_plan(plan: [math.Vec2], y: f32) -> Vec<math.Vec3> { [v3(p.x, y, p.y) for p in plan] }
+
+/// A moulding that runs round a body, following its plan from left to right. `section` lists x outwards and y up.
+priv fn Maker.hearth_moulding(mut m: Maker, plan: [math.Vec2], y: f32, move section: Vec<math.Vec2>) {
+    m.sweep(Sweep { section: move section, section_closed: false, path: hearth_plan(plan, y) })
+}
+
+/// Half-round band of a given height, from bottom to top.
+priv fn hearth_round(height: f32, proud: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [v2(-0.002, 0.0)]
+    for p in arc(math.Vec2.ZERO, 1.0, -1.3, 1.3, 6) { out.push(v2(p.x * proud, (p.y / 1.93 + 0.5) * height)) }
+    out.push(v2(-0.002, height))
+    out
+}
+
+/// Height of a curve at `x`. The curve's x never goes back.
+priv fn hearth_reach(curve: [math.Vec2], x: f32) -> f32 {
+    let last = curve.len() - 1
+    if x <= curve[0].x { return curve[0].y }
+    if x >= curve[last].x { return curve[last].y }
+    let i: u64 = 1
+    while i < last && curve[i].x < x { i += 1 }
+    let (a, b) = (curve[i - 1], curve[i])
+    std.f32.lerp(a.y, b.y, (x - a.x) / std.f32.max(b.x - a.x, 1e-6))
+}
+
+/// A sunk panel with a bead around it. The face it sits in needs a hole of the same outline, counter-clockwise.
+priv fn Maker.hearth_sunk(mut m: Maker, outline: [math.Vec2], f: Frame, depth: f32) {
+    m.polygon(outline, Frame { origin: f.point(v3(0.0, 0.0, -depth)), ..f }, true)
+    m.sweep(Sweep {
+        section: hearth_bead_edge(depth),
+        section_closed: false,
+        path: [f.point(v3(p.x, p.y, 0.0)) for p in outline],
+        path_closed: true,
+        up: f.z,
+    })
+}
+
+/// From the face over a small bead down into a panel.
+priv fn hearth_bead_edge(depth: f32) -> Vec<math.Vec2> {
+    [v2(0.005, -0.0005), v2(0.0045, 0.0015), v2(0.0025, 0.0032), v2(0.0, 0.0036), v2(-0.0025, 0.0024), v2(-0.004, 0.0), v2(-0.0045, -0.002), v2(-0.0075, -depth - 0.0005)]
+}
+
+/// A rectangle with round corners, counter-clockwise.
+pub fn hearth_rounded(low: math.Vec2, high: math.Vec2, radius: f32, steps: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let q = std.f32.HALF_PI
+    for (x, y, from) in [(high.x - radius, low.y + radius, -q), (high.x - radius, high.y - radius, 0.0f32), (low.x + radius, high.y - radius, q), (low.x + radius, low.y + radius, 2.0 * q)] {
+        for p in arc(v2(x, y), radius, from, from + q, steps) { out.push(p) }
+    }
+    out
+}
+
+/// A scrolled leg or bracket. The frame's xy plane is its back, x to the side. `profile` lists how far the front stands
+/// out (`x`) at each height (`y`), from bottom to top. Hollows run down the front and end softly.
+priv fn Maker.hearth_console(mut m: Maker, profile: [math.Vec2], width: f32, flutes: u64, depth: f32, f: Frame) {
+    let half = width * 0.5
+    let margin = width * 0.05
+    let pitch = (width - margin * 2.0) / flutes.to_f32()
+    // Across: x and how hollow it is there.
+    let across: Vec<math.Vec2> = [v2(-half, 0.0)]
+    for i in 0..flutes {
+        for t in [-0.42f32, -0.36f32, -0.22f32, 0.0f32, 0.22f32, 0.36f32, 0.42f32] {
+            let hollow = std.f32.sqrt(std.f32.max(0.0, 1.0 - (t / 0.42) * (t / 0.42)))
+            across.push(v2(-half + margin + pitch * (i.to_f32() + 0.5 + t), hollow))
+        }
+    }
+    across.push(v2(half, 0.0))
+    let line = HearthLine.new([v3(p.x, p.y, 0.0) for p in profile])
+    let points: Vec<math.Vec3> = []
+    for i in 0..profile.len() {
+        let before = profile[if i > 0 { i - 1 } else { 0 }]
+        let after = profile[std.num.min(i + 1, profile.len() - 1)]
+        let way = after.sub(before).normalize_or_zero()
+        let out = v2(way.y, -way.x)
+        let along = line.at[i] / line.length()
+        let fade = std.f32.smoothstep(0.0, 0.07, along) * std.f32.smoothstep(0.0, 0.05, 1.0 - along)
+        for a in across {
+            let p = profile[i].sub(out.scale(a.y * depth * fade))
+            points.push(v3(a.x, p.y, p.x))
+        }
+    }
+    m.hearth_net(points, across.len(), false, f)
+    let side: Vec<math.Vec2> = [v2(0.0, profile[0].y)]
+    for p in profile { side.push(p) }
+    side.push(v2(0.0, profile[profile.len() - 1].y))
+    m.polygon(side, Frame { origin: f.point(v3(-half, 0.0, 0.0)), x: f.z, y: f.y, z: f.x.neg() }, true)
+    m.polygon(side, Frame { origin: f.point(v3(half, 0.0, 0.0)), x: f.z, y: f.y, z: f.x.neg() }, false)
+}
+
+/// Everything inside the opening: pale splayed cheeks, an iron frame with its curtain, and the fire behind. `top` is the
+/// upper edge of the opening from left to right, standing at `face` from the wall.
+priv fn Maker.hearth_insert(mut m: Maker, p: Fireplace, top: [math.Vec2], face: f32) {
+    let (iw, ih, iz) = (0.28f32, 0.52f32, 0.045f32)
+    let (first, last) = (top[0], top[top.len() - 1])
+    m.paint(PAINT)
+    m.open = 0.75
+    m.quad(v3(first.x, 0.0, face), v3(-iw, 0.0, iz), v3(-iw, ih, iz), v3(first.x, first.y, face))
+    m.quad(v3(iw, 0.0, iz), v3(last.x, 0.0, face), v3(last.x, last.y, face), v3(iw, ih, iz))
+    let cheek: Vec<math.Vec3> = []
+    for q in top { cheek.push(v3(-iw + (q.x - first.x) / (last.x - first.x) * iw * 2.0, ih, iz)) }
+    for q in top { cheek.push(v3(q.x, q.y, face)) }
+    m.hearth_net(cheek, top.len(), false, Frame {})
+
+    m.paint(IRON)
+    let jamb: Vec<math.Vec2> = [v2(0.035, -0.025), v2(0.035, 0.004), v2(0.032, 0.008), v2(0.028, 0.008), v2(0.026, 0.005), v2(0.022, 0.006), v2(0.017, 0.012), v2(0.011, 0.017), v2(0.006, 0.018), v2(0.001, 0.016), v2(-0.002, 0.011), v2(-0.002, -0.004)]
+    m.sweep(Sweep { section: jamb, section_closed: false, path: [v3(-iw, 0.0, iz), v3(-iw, ih, iz), v3(iw, ih, iz), v3(iw, 0.0, iz)], up: math.Vec3.Z })
+    m.block(v3(-iw, 0.0, iz - 0.03), v3(iw, 0.012, iz + 0.012), 0.003)
+    // The curtain: sheet-iron slats that slide up behind each other, with a handle at the bottom.
+    let hole = ih - 0.035
+    let slats: u64 = 4
+    let share = std.f32.clamp(p.curtain, 0.0, 1.0)
+    let step = hole * share / slats.to_f32()
+    let bottom = hole * (1.0 - share) + 0.012
+    let slide = std.f32.min(bottom, hole - 0.03)
+    for i in 0..slats {
+        let low = slide + step * i.to_f32()
+        let z = iz - 0.012 - 0.004 * i.to_f32()
+        if low + 0.02 > hole { continue }
+        m.next_piece()
+        m.block(v3(-0.25, low, z - 0.0015), v3(0.25, std.f32.min(low + 0.128, hole + 0.01), z), 0.0005)
+        m.block(v3(-0.25, low, z - 0.0015), v3(0.25, low + 0.008, z + 0.003), 0.0012)
+    }
+    m.paint(BRASS)
+    let knob: Vec<math.Vec2> = [v2(0.013, 0.0), v2(0.013, 0.002), v2(0.005, 0.004), v2(0.004, 0.012), v2(0.008, 0.016), v2(0.011, 0.021), v2(0.009, 0.027), v2(0.0, 0.030)]
+    m.lathe(Frame { origin: v3(0.0, slide + 0.03, iz - 0.012), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }, knob, hearth_pick(p.detail, 14, 6))
+    m.hearth_firebox(p, iz - 0.024)
+}
+
+priv fn Maker.hearth_firebox(mut m: Maker, p: Fireplace, front: f32) {
+    let (w, h, back, narrow) = (0.262f32, 0.6f32, -0.40f32, 0.215f32)
+    m.paint(BRICK)
+    m.open = 0.12
+    m.quad(v3(-w, 0.0, front), v3(-narrow, 0.0, back), v3(-narrow, h, back), v3(-w, h, front))
+    m.quad(v3(narrow, 0.0, back), v3(w, 0.0, front), v3(w, h, front), v3(narrow, h, back))
+    m.quad(v3(-w, 0.004, front), v3(w, 0.004, front), v3(narrow, 0.004, back), v3(-narrow, 0.004, back))
+    m.paint(IRON)
+    m.quad(v3(-narrow, 0.0, back), v3(narrow, 0.0, back), v3(narrow, h, back), v3(-narrow, h, back))
+    m.quad(v3(-narrow, h, back), v3(narrow, h, back), v3(w, h, front), v3(-w, h, front))
+    if p.detail == .Far { return }
+    // Cast-iron fire back: arched top, rolled border, a wreath and a rosette.
+    m.next_piece()
+    m.open = 0.35
+    let plate: Vec<math.Vec2> = [v2(-0.19, 0.02), v2(0.19, 0.02), v2(0.19, 0.36)]
+    for q in arc(v2(0.0, 0.33), 0.14, 0.15, 2.9915927, 12) { plate.push(q) }
+    plate.push(v2(-0.19, 0.36))
+    let f = Frame.at(v3(0.0, 0.0, back + 0.005))
+    m.plate(plate, f, 0.018)
+    let rim: Vec<math.Vec3> = [v3(q.x * 0.95, 0.24 + (q.y - 0.24) * 0.95, back + 0.023) for q in plate]
+    m.hearth_horn(HearthLine.new(rim).points, [0.006], 6, true)
+    let middle = Frame.at(v3(0.0, 0.25, back + 0.023))
+    m.hearth_rosette(middle, 0.11, 8, .Near)
+    m.hearth_ring(middle, 0.088, 0.088, 0.005, 28, 6)
+    // Two firedogs, and the irons that carry the wood.
+    m.open = 0.5
+    for x in [-0.15f32, 0.15f32] {
+        m.next_piece()
+        let dog = Frame.at(v3(x, 0.03, -0.03))
+        m.lathe(dog, [v2(0.0, 0.0), v2(0.020, 0.0), v2(0.021, 0.008), v2(0.012, 0.016), v2(0.009, 0.05), v2(0.016, 0.062), v2(0.017, 0.072), v2(0.009, 0.082), v2(0.008, 0.10), v2(0.019, 0.122), v2(0.020, 0.136), v2(0.012, 0.152), v2(0.004, 0.158), v2(0.0, 0.170)], 14)
+        m.block(v3(x - 0.007, 0.085, -0.33), v3(x + 0.007, 0.10, -0.03), 0.002)
+        m.block(v3(x - 0.007, 0.004, -0.33), v3(x + 0.007, 0.09, -0.316), 0.002)
+        for side in [-1.0f32, 1.0f32] {
+            m.hearth_horn([v3(x, 0.036, -0.03), v3(x + side * 0.018, 0.034, -0.028), v3(x + side * 0.032, 0.018, -0.024), v3(x + side * 0.042, 0.009, -0.02)], [0.008, 0.007, 0.006, 0.008], 7, false)
+        }
+    }
+    m.open = 1.0
+}
+
+/// The moulded slip round a straight opening. `half` and `height` measure the opening, `face` the distance to the wall.
+priv fn Maker.hearth_slip(mut m: Maker, half: f32, height: f32, width: f32, face: f32) {
+    m.next_piece()
+    let w = width
+    let section: Vec<math.Vec2> = [
+        v2(0.0, 0.0), v2(0.0, face - 0.016), v2(-0.002, face - 0.013), v2(-w * 0.28, face - 0.013), v2(-w * 0.30, face - 0.009), v2(-w * 0.34, face - 0.0065),
+        v2(-w * 0.42, face - 0.0065), v2(-w * 0.44, face - 0.010), v2(-w * 0.50, face - 0.0085), v2(-w * 0.57, face - 0.004), v2(-w * 0.62, face - 0.0005), v2(-w * 0.66, face), v2(-w - 0.002, face),
+    ]
+    m.sweep(Sweep { section, section_closed: false, path: [v3(-half, 0.0, 0.0), v3(-half, height, 0.0), v3(half, height, 0.0), v3(half, 0.0, 0.0)], up: math.Vec3.Z })
+}
+
+// ---- The three mantels
+
+priv fn Maker.hearth_bracket_mantel(mut m: Maker, p: Fireplace) {
+    let near = p.detail == .Near
+    m.hearth_shelf([v2(-0.5855, 0.0), v2(-0.5855, 0.3455), v2(0.5855, 0.3455), v2(0.5855, 0.0)], 1.03, 0.03)
+    // Frieze, 25 mm behind the blocks.
+    m.next_piece()
+    m.block(v3(-0.4395, 0.87, 0.0), v3(0.4395, 1.0, 0.295), 0.0015)
+    m.hearth_slip(0.395, 0.815, 0.056, 0.222)
+    for side in [-1.0f32, 1.0f32] {
+        let x = side * 0.495
+        m.next_piece()
+        m.block(v3(x - 0.055, 0.12, 0.0), v3(x + 0.055, 0.8705, 0.23), 0.0015)
+        m.next_piece()
+        m.block(v3(x - 0.055, 0.883, 0.0), v3(x + 0.055, 1.0, 0.32), 0.0015)
+        m.hearth_moulding([v2(x - 0.055, 0.0), v2(x - 0.055, 0.32), v2(x + 0.055, 0.32), v2(x + 0.055, 0.0)], 0.87, [v2(-0.09, 0.0), v2(0.003, 0.0), v2(0.0055, 0.003), v2(0.006, 0.006), v2(0.0045, 0.010), v2(0.0, 0.0135)])
+        m.next_piece()
+        m.block(v3(x - 0.060, 0.0, 0.0), v3(x + 0.060, 0.12, 0.24), 0.0015)
+        // The bracket, after its drawn outline.
+        m.next_piece()
+        let drawn = [v2(18.0, 0.0), v2(22.0, 6.0), v2(22.0, 14.0), v2(17.0, 20.0), v2(14.0, 30.0), v2(16.0, 46.0), v2(24.0, 66.0), v2(38.0, 86.0), v2(54.0, 104.0), v2(66.0, 122.0), v2(72.0, 140.0), v2(73.0, 154.0), v2(80.0, 160.0), v2(87.0, 168.0), v2(90.0, 178.0), v2(87.0, 188.0), v2(80.0, 197.0), v2(76.0, 200.0)]
+        let profile = hearth_curve([q.scale(0.001) for q in drawn], if near { 2 } else { 1 })
+        let f = Frame.at(v3(x, 0.67, 0.2295))
+        m.hearth_console(profile, 0.10, 2, if near { 0.008 } else { 0.0 }, f)
+        m.block_on(f, v3(-0.053, -0.012, -0.01), v3(0.053, 0.001, 0.027), 0.002)
+        if near {
+            for edge in [-0.05f32, 0.05f32] {
+                let scroll = hearth_spiral(v2(0.064, 0.174), v2(0.084, 0.176), -1.4, 0.004, 22)
+                m.hearth_horn([f.point(v3(edge, q.y, q.x)) for q in scroll], [0.0028], 6, false)
+                m.hearth_dome(hearth_growing(f.point(v3(edge, 0.174, 0.064)), math.Vec3.Y, v3(edge, 0.0, 0.0)), 0.005, 0.004, 10, 2)
+            }
+        }
+    }
+    m.hearth_insert(p, [v2(-0.395, 0.815), v2(0.395, 0.815)], 0.205)
+}
+
+/// How far the bowed front stands out from the wall.
+priv fn hearth_bow(x: f32) -> f32 {
+    0.318 + 0.030 * std.f32.cos(std.f32.PI * std.f32.clamp(x / 1.07, -0.5, 0.5))
+}
+
+priv fn Maker.hearth_fluted_mantel(mut m: Maker, p: Fireplace) {
+    let near = p.detail == .Near
+    let steps = hearth_pick(p.detail, 24, 8)
+    // Plans of the shelf and of the body: a block at each end and a bow between them.
+    let lip: Vec<math.Vec2> = [v2(-0.7155, 0.0), v2(-0.7155, 0.3755), v2(-0.503, 0.3755), v2(-0.503, hearth_bow(-0.503) + 0.0315)]
+    let body: Vec<math.Vec2> = [v2(-0.68, 0.0), v2(-0.68, 0.345), v2(-0.535, 0.345), v2(-0.535, hearth_bow(-0.535))]
+    for i in 1..steps {
+        let t = i.to_f32() / steps.to_f32() * 2.0 - 1.0
+        lip.push(v2(0.503 * t, hearth_bow(0.503 * t) + 0.0315))
+        body.push(v2(0.535 * t, hearth_bow(0.535 * t)))
+    }
+    for i in 0..4u64 {
+        lip.push(v2(-lip[3 - i].x, lip[3 - i].y))
+        body.push(v2(-body[3 - i].x, body[3 - i].y))
+    }
+    m.hearth_shelf(lip, 1.05, 0.036)
+    m.next_piece()
+    m.hearth_moulding(body, 1.0035, [v2(-0.002, 0.0), v2(0.004, 0.0005), v2(0.0065, 0.003), v2(0.007, 0.0055), v2(0.006, 0.008), v2(0.010, 0.009), v2(0.012, 0.0108)])
+
+    // Frieze: a flat slab with hollows cut in it, then bowed.
+    m.next_piece()
+    let from = m.mesh.vertices.len()
+    let (low, high, half) = (0.858f32, 1.004f32, 0.535f32)
+    let count: u64 = 23
+    let pitch: f32 = 0.043
+    let margin = half - count.to_f32() * pitch * 0.5
+    if near {
+        m.quad(v3(-half, low, 0.0), v3(margin - half, low, 0.0), v3(margin - half, high, 0.0), v3(-half, high, 0.0))
+        for i in 0..count {
+            let x = margin - half + pitch * (i.to_f32() + 0.5)
+            let (edge, inward) = hearth_slot(v2(x, 0.9335), 0.028, 0.098, 7)
+            m.polygon_with_holes(rectangle(v2(x - pitch * 0.5, low), v2(x + pitch * 0.5, high)), [edge.clone()], Frame {}, true)
+            m.hearth_hollow(edge, inward, [v2(0.0, 0.0), v2(0.0008, 0.0016), v2(0.0026, 0.0018), v2(0.0034, 0.0002), v2(0.0040, -0.0035), v2(0.0065, -0.0060), v2(0.0100, -0.0070), v2(0.0140, -0.0072)], Frame {})
+        }
+        m.quad(v3(half - margin, low, 0.0), v3(half, low, 0.0), v3(half, high, 0.0), v3(half - margin, high, 0.0))
+    } else {
+        for i in 0..steps {
+            let (a, b) = (body[3 + i].x, body[4 + i].x)
+            m.quad(v3(a, low, 0.0), v3(b, low, 0.0), v3(b, high, 0.0), v3(a, high, 0.0))
+        }
+    }
+    m.hearth_bend(from) { q => v3(q.x, q.y, q.z + hearth_bow(q.x)) }
+
+    // The band under frieze and blocks, and the flat underside behind it.
+    m.next_piece()
+    m.hearth_moulding(body, 0.842, [v2(-0.13, 0.0), v2(0.002, 0.0), v2(0.0065, 0.002), v2(0.009, 0.006), v2(0.009, 0.010), v2(0.0065, 0.0135), v2(0.002, 0.0155), v2(-0.001, 0.0175)])
+    m.hearth_slip(0.475, 0.80, 0.060, 0.225)
+
+    let profile = hearth_curve([v2(0.055, 0.135), v2(0.048, 0.18), v2(0.040, 0.28), v2(0.043, 0.40), v2(0.060, 0.52), v2(0.086, 0.64), v2(0.108, 0.74), v2(0.113, 0.79), v2(0.108, 0.822), v2(0.094, 0.842)], if near { 4 } else { 1 })
+    for side in [-1.0f32, 1.0f32] { m.hearth_fluted_leg(p, side, profile) }
+    m.hearth_insert(p, [v2(-0.475, 0.80), v2(0.475, 0.80)], 0.207)
+}
+
+/// A corner block with its rosette, a scrolled leg under a leaf, and the foot.
+priv fn Maker.hearth_fluted_leg(mut m: Maker, p: Fireplace, side: f32, profile: [math.Vec2]) {
+    let near = p.detail == .Near
+    let x = side * 0.6075
+    let (low, high) = (0.858f32, 1.004f32)
+    // Block: front with a sunk square, and its two sides.
+    m.next_piece()
+    let front = Frame.at(v3(x, 0.931, 0.345))
+    let square = rectangle(v2(-0.055, -0.055), v2(0.055, 0.055))
+    let edge = rectangle(v2(-0.0725, low - 0.931), v2(0.0725, high - 0.931))
+    if near {
+        m.polygon_with_holes(edge, [square.clone()], front, true)
+        m.hearth_sunk(square, front, 0.007)
+    } else { m.polygon(edge, front, true) }
+    m.hearth_rosette(Frame { origin: front.point(v3(0.0, 0.0, if near { -0.007 } else { 0.0 })), ..front }, 0.112, 8, p.detail)
+    m.quad(v3(x - 0.0725, low, 0.0), v3(x - 0.0725, low, 0.345), v3(x - 0.0725, high, 0.345), v3(x - 0.0725, high, 0.0))
+    m.quad(v3(x + 0.0725, low, 0.345), v3(x + 0.0725, low, 0.0), v3(x + 0.0725, high, 0.0), v3(x + 0.0725, high, 0.345))
+    // The flat pilaster behind the leg.
+    m.next_piece()
+    m.block(v3(x - 0.0725, 0.0, 0.0), v3(x + 0.0725, 0.844, 0.230), 0.0015)
+
+    m.next_piece()
+    let f = Frame.at(v3(x, 0.0, 0.2295))
+    let width: f32 = 0.122
+    m.hearth_console(profile, width, 4, if near { 0.0065 } else { 0.0 }, f)
+    // Foot: a plain block, then a moulded base.
+    let plan: Vec<math.Vec2> = [v2(x - 0.0755, 0.0), v2(x - 0.0755, 0.294), v2(x + 0.0755, 0.294), v2(x + 0.0755, 0.0)]
+    m.next_piece()
+    m.block(v3(x - 0.0755, 0.0, 0.0), v3(x + 0.0755, 0.098, 0.294), 0.0015)
+    m.hearth_moulding(plan, 0.098, [v2(-0.004, 0.0), v2(-0.001, 0.002), v2(0.0, 0.006), v2(-0.001, 0.010), v2(-0.004, 0.012), v2(-0.005, 0.014), v2(-0.009, 0.017), v2(-0.010, 0.022), v2(-0.008, 0.026), v2(-0.006, 0.027), v2(-0.004, 0.030), v2(-0.006, 0.035), v2(-0.010, 0.0372), v2(-0.09, 0.0372)])
+    if !near { return }
+
+    let up: Vec<math.Vec2> = [v2(q.y, q.x) for q in profile]
+    for edge in [-1.0f32, 1.0f32] {
+        // A line rises along the front edge of the side and winds into a scroll.
+        let line: Vec<math.Vec2> = [v2(q.x - 0.011, q.y) for q in profile if q.y > 0.16 && q.y < 0.735]
+        let last = line[line.len() - 1]
+        for q in hearth_spiral(v2(0.060, 0.775), last, 1.75, 0.006, 40) { line.push(q) }
+        m.hearth_horn([f.point(v3(edge * width * 0.5, q.y, q.x)) for q in line], [0.0036], 6, false)
+        m.hearth_dome(hearth_growing(f.point(v3(edge * width * 0.5, 0.775, 0.060)), math.Vec3.Y, v3(edge, 0.0, 0.0)), 0.009, 0.006, 12, 3)
+    }
+    // Leaves hang from the top over the hollows: two behind, one in front.
+    let from = m.mesh.vertices.len()
+    let hang = Frame { origin: v3(0.0, 0.0, 0.0), x: math.Vec3.NEG_X, y: math.Vec3.NEG_Y, z: math.Vec3.Z }
+    for lean in [-0.13f32, 0.13f32] {
+        let along = v3(std.f32.sin(lean), -std.f32.cos(lean), 0.0)
+        m.hearth_leaf(HearthLeaf { length: 0.225, width: 0.080, belly: 0.42, lobes: 3.0, cut: 0.40, points: 3.0, swell: 0.007, curl: 0.010, rib: 0.004, edge: 0.0025, rows: 45, cols: 8 }, hearth_growing(v3(lean * 0.12, 0.006, 0.0), along, math.Vec3.Z))
+    }
+    m.hearth_leaf(HearthLeaf { length: 0.325, width: 0.118, belly: 0.42, lobes: 4.0, cut: 0.44, points: 3.0, swell: 0.012, curl: 0.022, rib: 0.006, edge: 0.006, rows: 60, cols: 10 }, hang)
+    m.hearth_bend(from) { q =>
+        let y = 0.836 + q.y
+        // Leans out along the slope of the leg, so a leaf keeps its thickness where the leg is steep.
+        let slope = (hearth_reach(up, y + 0.004) - hearth_reach(up, y - 0.004)) / 0.008
+        let out = v2(1.0, -slope).normalize_or_zero()
+        v3(x + q.x, y + out.y * q.z, 0.2295 + hearth_reach(up, y) + out.x * q.z)
+    }
+}
+
+/// Lower edge of the waved front, right half, from the axis to the leg.
+priv fn hearth_wave(steps: u64) -> Vec<math.Vec2> {
+    let drawn = [v2(0.0, 808.0), v2(40.0, 804.0), v2(75.0, 806.0), v2(105.0, 816.0), v2(160.0, 836.0), v2(230.0, 858.0), v2(300.0, 873.0), v2(355.0, 878.0), v2(395.0, 872.0), v2(422.0, 852.0), v2(437.0, 822.0), v2(442.0, 786.0)]
+    hearth_curve([q.scale(0.001) for q in drawn], steps)
+}
+
+/// Front edge of the waved shelf, right half, seen from above.
+priv fn hearth_waved_shelf(steps: u64) -> Vec<math.Vec2> {
+    let drawn = [v2(0.0, 400.0), v2(50.0, 398.0), v2(78.0, 390.0), v2(96.0, 380.0), v2(120.0, 374.0), v2(180.0, 364.0), v2(280.0, 354.0), v2(380.0, 351.0), v2(460.0, 356.0), v2(505.0, 362.0), v2(545.0, 360.0), v2(580.0, 346.0), v2(604.0, 320.0), v2(612.0, 290.0), v2(606.0, 264.0), v2(594.0, 246.0)]
+    hearth_curve([q.scale(0.001) for q in drawn], steps)
+}
+
+/// The left half of a line as well: `right` starts on the axis.
+priv fn hearth_both(right: [math.Vec2]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 1..right.len() { out.push(v2(-right[right.len() - i].x, right[right.len() - i].y)) }
+    for q in right { out.push(q) }
+    out
+}
+
+/// A flat strip between two edges with matching points.
+priv fn Maker.hearth_strip(mut m: Maker, low: [math.Vec2], high: [math.Vec2], z: f32) {
+    let points: Vec<math.Vec3> = []
+    for q in low { points.push(v3(q.x, q.y, z)) }
+    for q in high { points.push(v3(q.x, q.y, z)) }
+    m.hearth_net(points, low.len(), false, Frame {})
+}
+
+priv fn Maker.hearth_curved_mantel(mut m: Maker, p: Fireplace) {
+    let near = p.detail == .Near
+    let fine: u64 = if near { 4 } else { 1 }
+    let shelf = hearth_waved_shelf(fine)
+    let lip = shelf.clone()
+    lip.push(v2(0.594, 0.0))
+    m.hearth_shelf(hearth_both(lip), 1.04, 0.040)
+
+    // The front stands 45 mm behind the shelf and waves with it, up to the turned corner.
+    let front: Vec<math.Vec2> = [v2(q.x, q.y - 0.045) for q in shelf if q.x <= 0.505]
+    let corner = v2(0.530, front[front.len() - 1].y)
+    let end = v2(0.600, corner.y - 0.070)
+    front.push(corner)
+    let round = front.clone()
+    round.push(end)
+    round.push(v2(end.x, 0.0))
+    let body = hearth_both(round)
+    let top: f32 = 1.001
+    m.next_piece()
+    m.hearth_moulding(body, 0.978, [v2(-0.002, 0.0), v2(0.003, 0.0005), v2(0.0045, 0.003), v2(0.003, 0.0055), v2(0.002, 0.007), v2(0.0035, 0.012), v2(0.0085, 0.0175), v2(0.0165, 0.0205), v2(0.0165, 0.023)])
+
+    // Everything on the front is made flat, then waved.
+    m.next_piece()
+    let from = m.mesh.vertices.len()
+    let half = hearth_wave(fine)
+    let wave = hearth_both(half)
+    let (x0, x1, high) = (0.122f32, 0.424f32, 0.955f32)
+    let lower: Vec<math.Vec2> = []
+    let upper: Vec<math.Vec2> = []
+    let r: f32 = 0.016
+    for i in 0..=hearth_pick(p.detail, 44, 10) {
+        // Points crowd at both ends, where the corners are round.
+        let t = 0.5 - 0.5 * std.f32.cos(std.f32.PI * i.to_f32() / hearth_pick(p.detail, 44, 10).to_f32())
+        let x = std.f32.lerp(x0, x1, t)
+        let near_end = std.f32.min(x - x0, x1 - x)
+        let gone = r - std.f32.min(near_end, r)
+        let round = r - std.f32.sqrt(std.f32.max(r * r - gone * gone, 0.0))
+        lower.push(v2(x, hearth_reach(half, x) + 0.047 + round))
+        upper.push(v2(x, high - round))
+    }
+    let below: Vec<math.Vec2> = [v2(q.x, hearth_reach(half, q.x)) for q in lower]
+    let above: Vec<math.Vec2> = [v2(q.x, top) for q in upper]
+    let sunk: f32 = if near { -0.006 } else { 0.0 }
+    for right in [true, false] {
+        m.hearth_strip(hearth_side(below, right), hearth_side(lower, right), 0.0)
+        m.hearth_strip(hearth_side(upper, right), hearth_side(above, right), 0.0)
+        m.hearth_strip(hearth_side(lower, right), hearth_side(upper, right), sunk)
+        // Between panel and leg, and the leg itself.
+        let edge: Vec<math.Vec2> = [v2(x1, hearth_reach(half, x1))]
+        for q in half { if q.x > x1 { edge.push(q) } }
+        m.hearth_strip(hearth_side(edge, right), hearth_side([v2(q.x, top) for q in edge], right), 0.0)
+        m.hearth_strip(hearth_side([v2(0.442, 0.0), v2(0.530, 0.0)], right), hearth_side([v2(0.442, top), v2(0.530, top)], right), 0.0)
+    }
+    let middle: Vec<math.Vec2> = [v2(-x0, hearth_reach(half, x0))]
+    for q in wave { if q.x.abs() < x0 { middle.push(q) } }
+    middle.push(v2(x0, hearth_reach(half, x0)))
+    m.hearth_strip(middle, [v2(q.x, top) for q in middle], 0.0)
+    // The roll along the opening.
+    m.next_piece()
+    let roll: Vec<math.Vec3> = [v3(-0.442, 0.0, 0.0)]
+    for q in wave { roll.push(v3(q.x, q.y, 0.0)) }
+    roll.push(v3(0.442, 0.0, 0.0))
+    m.sweep(Sweep {
+        section: [v2(0.0, -0.165), v2(0.0, -0.003), v2(-0.001, 0.003), v2(-0.004, 0.008), v2(-0.008, 0.0108), v2(-0.013, 0.0115), v2(-0.018, 0.0095), v2(-0.0215, 0.006), v2(-0.023, 0.002), v2(-0.0235, -0.0015), v2(-0.026, -0.001), v2(-0.0285, 0.0012), v2(-0.030, -0.0005)],
+        section_closed: false,
+        path: roll,
+        up: math.Vec3.Z,
+    })
+    if near {
+        for right in [true, false] {
+            let ring: Vec<math.Vec2> = hearth_side(lower, right)
+            let over = hearth_side(upper, right)
+            for i in 0..over.len() { ring.push(over[over.len() - 1 - i]) }
+            m.sweep(Sweep { section: hearth_bead_edge(0.006), section_closed: false, path: [v3(q.x, q.y, 0.0) for q in ring], path_closed: true, up: math.Vec3.Z })
+        }
+    }
+    m.next_piece()
+    m.hearth_shell(Frame.at(v3(0.0, 0.826, 0.004)), 0.182, 0.142, 0.022, 9, p.detail)
+    if near {
+        // The shell grows out of two scrolls and a small leaf that hangs over the edge.
+        for side in [-1.0f32, 1.0f32] {
+            let line: Vec<math.Vec2> = bezier(v2(side * 0.010, 0.832), v2(side * 0.045, 0.808), v2(side * 0.080, 0.818), v2(side * 0.099, 0.850), 10)
+            for q in hearth_spiral(v2(side * 0.082, 0.858), v2(side * 0.099, 0.850), side * 1.5, 0.003, 26) { line.push(q) }
+            let radii: Vec<f32> = [std.f32.lerp(0.0062, 0.0030, i.to_f32() / line.len().to_f32()) for i in 0..line.len()]
+            m.hearth_horn([v3(q.x, q.y, 0.007) for q in line], radii, 8, false)
+            let along = v3(side * 0.62, 0.78, 0.0)
+            m.hearth_leaf(HearthLeaf { length: 0.060, width: 0.032, lobes: 3.0, cut: 0.4, points: 2.0, swell: 0.005, curl: 0.006, rib: 0.003, edge: 0.002, rows: 20, cols: 6 }, hearth_growing(v3(side * 0.086, 0.895, 0.0), along, math.Vec3.Z))
+        }
+        m.hearth_leaf(HearthLeaf { length: 0.052, width: 0.046, belly: 0.4, lobes: 3.0, cut: 0.4, swell: 0.006, curl: 0.004, rib: 0.004, edge: 0.010, rows: 18, cols: 6 }, Frame { origin: v3(0.0, 0.846, 0.004), x: math.Vec3.NEG_X, y: math.Vec3.NEG_Y, z: math.Vec3.Z })
+        m.hearth_dome(Frame.at(v3(0.0, 0.842, 0.018)), 0.011, 0.009, 14, 3)
+    }
+    let across = hearth_both(front)
+    m.hearth_bend(from) { q => v3(q.x, q.y, q.z + hearth_reach(across, q.x)) }
+
+    for side in [-1.0f32, 1.0f32] { m.hearth_turned_leg(p, side, corner, end, top) }
+    m.hearth_insert(p, wave, 0.215)
+}
+
+/// The right half of a line, or its mirror image running the same way.
+priv fn hearth_side(line: [math.Vec2], right: bool) -> Vec<math.Vec2> {
+    if right { return line.to_vec() }
+    [v2(-line[line.len() - 1 - i].x, line[line.len() - 1 - i].y) for i in 0..line.len()]
+}
+
+/// The outer leg face, turned to the corner of the room, with its panels, and the plain side behind it.
+priv fn Maker.hearth_turned_leg(mut m: Maker, p: Fireplace, side: f32, corner: math.Vec2, end: math.Vec2, top: f32) {
+    let near = p.detail == .Near
+    let (a, b) = if side > 0.0 { (corner, end) } else { (v2(-end.x, end.y), v2(-corner.x, corner.y)) }
+    let along = v3(b.x - a.x, 0.0, b.y - a.y).normalize_or_zero()
+    let wide = a.distance(b)
+    let f = Frame { origin: v3(a.x, 0.0, a.y), x: along, y: math.Vec3.Y, z: along.cross(math.Vec3.Y) }
+    let c = wide * 0.5
+    m.next_piece()
+    if near {
+        // One piece of face for every panel.
+        let cuts = [0.0f32, 0.450f32, 0.500f32, 0.810f32, top]
+        for i in 0..4u64 {
+            let hole = match i {
+                0 => hearth_rounded(v2(c - 0.025, 0.165), v2(c + 0.025, 0.425), 0.012, 4)
+                1 => circle(v2(c, 0.475), 0.020, 24)
+                2 => hearth_rounded(v2(c - 0.025, 0.525), v2(c + 0.025, 0.775), 0.012, 4)
+                _ => hearth_rounded(v2(c - 0.025, 0.845), v2(c + 0.025, 0.945), 0.012, 4)
+            }
+            m.polygon_with_holes(rectangle(v2(0.0, cuts[i]), v2(wide, cuts[i + 1])), [hole.clone()], f, true)
+            m.hearth_sunk(hole, f, 0.006)
+        }
+        m.hearth_dome(Frame { origin: f.point(v3(c, 0.475, -0.006)), ..f }, 0.010, 0.007, 16, 3)
+    } else { m.polygon(rectangle(v2(0.0, 0.0), v2(wide, top)), f, true) }
+    let x = side * end.x
+    if side > 0.0 { m.quad(v3(x, 0.0, end.y), v3(x, 0.0, 0.0), v3(x, top, 0.0), v3(x, top, end.y)) } else { m.quad(v3(x, 0.0, 0.0), v3(x, 0.0, end.y), v3(x, top, end.y), v3(x, top, 0.0)) }
+    let plan: Vec<math.Vec2> = hearth_side([v2(0.443, 0.18), v2(0.443, corner.y), corner, end, v2(end.x, 0.0)], side > 0.0)
+    // A band at the shoulder, on the turned face only.
+    m.next_piece()
+    m.hearth_moulding(hearth_side([v2(corner.x - 0.004, corner.y - 0.012), corner, end, v2(end.x, 0.0)], side > 0.0), 0.800, hearth_round(0.018, 0.009))
+    m.next_piece()
+    m.hearth_moulding(plan, 0.0, [v2(-0.002, 0.0), v2(0.0145, 0.0), v2(0.0145, 0.112), v2(0.0125, 0.117), v2(0.008, 0.120), v2(0.006, 0.126), v2(0.003, 0.130), v2(-0.004, 0.131)])
+}

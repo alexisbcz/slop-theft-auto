@@ -1,0 +1,248 @@
+namespace building
+
+// The wall itself: courses of stones round the openings, one bay of one storey at a time.
+
+const RUSTIC_COURSE: f32 = 0.367
+const SMOOTH_COURSE: f32 = 0.40
+const PLINTH_REACH: f32 = 0.04
+/// The longest stone.
+const LONGEST: f32 = 1.12
+
+/// One bay of one storey, around its window axis. Neighbouring cells interlock like the stones of a real wall.
+struct WallCell {
+    finish: StoneFinish
+    hole: Hole
+    /// Levels of the horizontal joints, from the bottom up.
+    lines: Vec<f32>
+    /// Left and right end of each course.
+    ends: Vec<(f32, f32)>
+    left: CellEnd
+    right: CellEnd
+    /// The wall behind the stones, without the interlocking.
+    from: f32
+    to: f32
+    wall: f32
+    upright_grooves: bool
+    /// Courses that belong to the plinth, and stand out.
+    plinth_courses: u64
+    /// Levels of the ledges that keep rain off the stones under them.
+    ledges: Vec<f32>
+    /// Piers are one stone wide, so a course may end at the next window instead of at a joint.
+    narrow: bool
+}
+
+@derive(Copy, Eq)
+enum CellEnd { Next, Party, Corner }
+
+/// Splits the heights between the stops into courses of about `pitch`.
+fn course_lines(stops: [f32], pitch: f32) -> Vec<f32> {
+    let out: Vec<f32> = [stops[0]]
+    for k in 1..stops.len() {
+        let from = out[out.len() - 1]
+        let gap = stops[k] - from
+        if gap < 0.02 { continue }
+        let n = std.f32.max(1.0, std.f32.round(gap / pitch)).to_u64()
+        for i in 1..=n { out.push(from + gap * i.to_f32() / n.to_f32()) }
+    }
+    out
+}
+
+fn wall_cell(c: WallCell, detail: Detail) -> stage.Mesh {
+    let m = Maker.new(STONE)
+    if c.finish == .Render {
+        m.render_cell(c)
+    } else {
+        let joint: StoneSide = if c.finish == .Rustic { .Groove } else { .Joint }
+        let upright: StoneSide = if c.finish == .Rustic && c.upright_grooves { .Groove } else { .Joint }
+        let top = arch_top(c)
+        for r in 0..c.lines.len() - 1 {
+            let plinth = r < c.plinth_courses
+            m.material = if plinth { WORN_STONE } else { STONE }
+            m.course(c, r, top, if plinth { .Joint } else { joint }, if plinth { .Joint } else { upright }, detail)
+        }
+        m.material = STONE
+        m.flat_arch(c, top, joint, detail)
+        if c.plinth_courses > 0 { m.plinth_cap(c) }
+        if c.hole.bottom > c.lines[0] + 0.01 {
+            m.next_piece()
+            m.panel(at_depth(v2(-c.hole.half, c.hole.bottom), -0.002), at_depth(v2(c.hole.half, c.hole.bottom), -0.002), at_depth(v2(c.hole.half, c.hole.bottom), -c.wall), at_depth(v2(-c.hole.half, c.hole.bottom), -c.wall), math.Vec3.Y)
+        }
+    }
+    m.cell_back(c)
+    let mesh = std.mem.replace(mut m.mesh, stage.Mesh.new())
+    if c.left == .Corner { mitre_end(mut mesh, c.from, -1.0) }
+    if c.right == .Corner { mitre_end(mut mesh, c.to, 1.0) }
+    shelter(mut mesh, c.ledges)
+    mesh
+}
+
+/// Stone right under a ledge never gets washed by rain and stays darker.
+fn shelter(mut mesh: stage.Mesh, ledges: [f32]) {
+    for i in 0..mesh.vertices.len() {
+        let y = mesh.vertices[i].position.y
+        let open = mesh.vertices[i].open
+        for l in ledges { if y < l + 0.001 { open *= 1.0 - 0.30 * std.f32.exp((y - l) / 0.30) } }
+        // Splashes from the pavement.
+        if y < 0.6 { open *= 0.75 + 0.25 * std.f32.max(y, 0.0) / 0.6 }
+        mesh.vertices[i].open = open
+    }
+}
+
+/// Level where the wedge stones over a window end, which is on a course line.
+fn arch_top(c: WallCell) -> f32 {
+    let least = if c.finish == .Rustic { 0.36 } else { 0.24 }
+    for y in c.lines { if y >= c.hole.top + least { return y } }
+    c.lines[c.lines.len() - 1]
+}
+
+/// How far the slanted ends of a flat arch lean outwards per metre of height.
+const ARCH_LEAN: f32 = 0.32
+
+/// Half the width that the window and its arch take at a level.
+fn taken(c: WallCell, y: f32) -> f32 { c.hole.half + ARCH_LEAN * std.f32.max(0.0, y - c.hole.top) }
+
+/// One course: its stones left and right of the window, or straight through above and below it.
+fn Maker.course(mut m: Maker, c: WallCell, r: u64, arch: f32, joint: StoneSide, upright: StoneSide, detail: Detail) {
+    let (a, b) = (c.lines[r], c.lines[r + 1])
+    let (x0, x1) = c.ends[r]
+    let face = if r < c.plinth_courses { PLINTH_REACH } else { 0.0 }
+    let left_end = end_side(c.left, upright)
+    let right_end = if c.narrow && c.right == .Next && x1 > c.to + 0.01 { StoneSide.Open } else { end_side(c.right, upright) }
+    let through = b <= c.hole.bottom + 0.001 || a >= arch - 0.001
+    if through {
+        let xs = stone_ends(x0, x1, r, c.left == .Next && c.right == .Next)
+        for k in 0..xs.len() - 1 {
+            m.next_piece()
+            let l = if k == 0 { left_end } else { upright }
+            let g = if k + 2 == xs.len() { right_end } else { upright }
+            m.stone([v2(xs[k], a), v2(xs[k + 1], a), v2(xs[k + 1], b), v2(xs[k], b)], [joint, g, joint, l], face, c.wall, detail)
+        }
+        return
+    }
+    let top = c.hole.top
+    let (low, high) = (taken(c, a), taken(c, b))
+    let beside: StoneSide = if b <= top + 0.001 { .Open } else { joint }
+    if -low - x0 > 0.03 {
+        let xs = stone_ends(x0, -low, r, c.left == .Next)
+        let last = xs.len() - 1
+        for k in 0..last {
+            m.next_piece()
+            let l = if k == 0 { left_end } else { upright }
+            if k + 1 < last {
+                m.stone([v2(xs[k], a), v2(xs[k + 1], a), v2(xs[k + 1], b), v2(xs[k], b)], [joint, upright, joint, l], face, c.wall, detail)
+            } else if a < top - 0.001 && b > top + 0.001 {
+                m.stone([v2(xs[k], a), v2(-low, a), v2(-low, top), v2(-high, b), v2(xs[k], b)], [joint, .Open, joint, joint, l], face, c.wall, detail)
+            } else {
+                m.stone([v2(xs[k], a), v2(-low, a), v2(-high, b), v2(xs[k], b)], [joint, beside, joint, l], face, c.wall, detail)
+            }
+        }
+    }
+    if x1 - low > 0.03 {
+        let xs = stone_ends(low, x1, r, c.right == .Next)
+        let last = xs.len() - 1
+        for k in 0..last {
+            m.next_piece()
+            let g = if k + 1 == last { right_end } else { upright }
+            if k > 0 {
+                m.stone([v2(xs[k], a), v2(xs[k + 1], a), v2(xs[k + 1], b), v2(xs[k], b)], [joint, g, joint, upright], face, c.wall, detail)
+            } else if a < top - 0.001 && b > top + 0.001 {
+                m.stone([v2(low, a), v2(xs[1], a), v2(xs[1], b), v2(high, b), v2(low, top)], [joint, g, joint, joint, .Open], face, c.wall, detail)
+            } else {
+                m.stone([v2(low, a), v2(xs[1], a), v2(xs[1], b), v2(high, b)], [joint, g, joint, beside], face, c.wall, detail)
+            }
+        }
+    }
+}
+
+fn end_side(end: CellEnd, upright: StoneSide) -> StoneSide {
+    match end {
+        .Next => upright
+        .Party => .Open
+        .Corner => .Flush
+    }
+}
+
+/// Where the upright joints of a course are. Beside a fixed end, every second course has one stone fewer, so that
+/// joints never stand above each other.
+fn stone_ends(x0: f32, x1: f32, course: u64, moves: bool) -> Vec<f32> {
+    let n = std.f32.max(1.0, std.f32.ceil((x1 - x0) / LONGEST)).to_u64()
+    if !moves && course % 2 == 1 { n = if n > 1 { n - 1 } else if x1 - x0 > 0.95 { 2 } else { 1 } }
+    [std.f32.lerp(x0, x1, i.to_f32() / n.to_f32()) for i in 0..=n]
+}
+
+/// The wedge stones that carry the wall over a window.
+fn Maker.flat_arch(mut m: Maker, c: WallCell, top: f32, joint: StoneSide, detail: Detail) {
+    let n: u64 = if c.hole.half < 0.8 { 5 } else if c.hole.half < 1.15 { 7 } else { 9 }
+    if top - c.hole.top < 0.05 { return }
+    let (low, high) = (c.hole.half, taken(c, top))
+    for i in 0..n {
+        let s = i.to_f32() / n.to_f32() * 2.0 - 1.0
+        let t = (i + 1).to_f32() / n.to_f32() * 2.0 - 1.0
+        m.next_piece()
+        m.stone([v2(s * low, c.hole.top), v2(t * low, c.hole.top), v2(t * high, top), v2(s * high, top)], [.Open, joint, joint, joint], 0.0, c.wall, detail)
+    }
+}
+
+/// The slope on top of the plinth, beside the opening.
+fn Maker.plinth_cap(mut m: Maker, c: WallCell) {
+    m.paint(WORN_STONE)
+    let y = c.lines[c.plinth_courses]
+    let (x0, x1) = c.ends[c.plinth_courses - 1]
+    let slope = [v2(0.0, PLINTH_REACH), v2(0.006, PLINTH_REACH), v2(PLINTH_REACH, 0.004), v2(PLINTH_REACH, 0.0)]
+    let left: MouldingEnd = if c.left == .Party { .Butt } else { .Open }
+    let right: MouldingEnd = if c.right == .Party { .Butt } else { .Open }
+    let clear = c.lines[c.plinth_courses] <= c.hole.bottom
+    if clear {
+        m.moulding(slope, y, x0, x1, left, right)
+    } else {
+        if -c.hole.half - x0 > 0.03 { m.moulding(slope, y, x0, -c.hole.half, left, .Butt) }
+        if x1 - c.hole.half > 0.03 { m.moulding(slope, y, c.hole.half, x1, .Butt, right) }
+    }
+    m.paint(STONE)
+}
+
+/// The inner face of the wall, for the rooms behind it.
+fn Maker.cell_back(mut m: Maker, c: WallCell) {
+    m.paint(PLASTER)
+    let (y0, y1) = (c.lines[0], c.lines[c.lines.len() - 1])
+    let bottom = std.f32.max(c.hole.bottom, y0 + 0.0005)
+    let hole = rectangle(v2(-c.hole.half, bottom), v2(c.hole.half, c.hole.top))
+    m.polygon_with_holes(rectangle(v2(c.from, y0), v2(c.to, y1)), [hole], Frame.at(v3(0.0, 0.0, -c.wall)), false)
+}
+
+/// Courtyard walls are rubble under a smooth coat of render, with thin stone sills.
+fn Maker.render_cell(mut m: Maker, c: WallCell) {
+    let (y0, y1) = (c.lines[0], c.lines[c.lines.len() - 1])
+    let foot = if c.plinth_courses > 0 { c.lines[c.plinth_courses] } else { y0 }
+    let h = c.hole
+    let bottom = std.f32.max(h.bottom, y0 + 0.0005)
+    m.paint(RENDER)
+    m.polygon_with_holes(rectangle(v2(c.from, y0), v2(c.to, y1)), [rectangle(v2(-h.half, bottom), v2(h.half, h.top))], Frame {}, true)
+    let open = m.open
+    m.open = 0.85
+    let (a, b, d, e) = (v2(-h.half, h.bottom), v2(h.half, h.bottom), v2(h.half, h.top), v2(-h.half, h.top))
+    for (p, q, out) in [(a, e, math.Vec3.X), (b, d, math.Vec3.NEG_X), (e, d, math.Vec3.NEG_Y), (a, b, math.Vec3.Y)] {
+        m.panel(at_depth(p, 0.0), at_depth(q, 0.0), at_depth(q, -c.wall), at_depth(p, -c.wall), out)
+    }
+    m.open = open
+    if c.left == .Party { m.panel(v3(c.from, y0, 0.0), v3(c.from, y1, 0.0), v3(c.from, y1, -c.wall), v3(c.from, y0, -c.wall), math.Vec3.NEG_X) }
+    if c.right == .Party { m.panel(v3(c.to, y0, 0.0), v3(c.to, y1, 0.0), v3(c.to, y1, -c.wall), v3(c.to, y0, -c.wall), math.Vec3.X) }
+    // A harder coat at the foot, two fingers thick.
+    if foot > y0 {
+        m.paint(RENDER)
+        m.open = 0.8
+        let coat = [v2(0.0, foot), v2(0.018, foot - 0.012), v2(0.022, foot - 0.03), v2(0.022, y0), v2(0.0, y0)]
+        if h.bottom > foot - 0.01 {
+            m.moulding(coat, 0.0, c.from, c.to, .Butt, .Butt)
+        } else {
+            m.moulding(coat, 0.0, c.from, -h.half, .Butt, .Butt)
+            m.moulding(coat, 0.0, h.half, c.to, .Butt, .Butt)
+        }
+        m.open = open
+    }
+    if h.bottom > y0 + 0.01 {
+        m.paint(WORN_STONE)
+        let sill = section_mm([(0.0, 12.0), (52.0, 0.0), (58.0, -6.0), (58.0, -58.0), (46.0, -64.0), (30.0, -64.0), (0.0, -66.0)])
+        m.moulding(sill, h.bottom - 0.012, -h.half - 0.09, h.half + 0.09, .Return, .Return)
+    }
+}

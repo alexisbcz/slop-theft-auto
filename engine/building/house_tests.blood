@@ -1,0 +1,176 @@
+namespace building
+
+// These tests hold the parts together: front, rooms, stair, yard and roof must agree to the millimetre.
+
+priv const CLOSE: f32 = 0.001
+
+test "every room window lies on a hole of the front" {
+    let h = carriage_house(5)
+    let holes = opening_frames(h.front)
+    let seen: u64 = 0
+    for i in 0..h.front.walls() {
+        for w in h.flats[i].windows {
+            if !w.street { continue }
+            let found = false
+            for o in holes {
+                if o.storey_index != i || (o.frame.origin.x - w.center).abs() > 0.5 { continue }
+                assert (o.frame.origin.x - w.center).abs() < CLOSE
+                assert (o.frame.origin.y - h.floor(i) - w.sill).abs() < CLOSE
+                assert (o.width - w.width).abs() < CLOSE
+                assert (o.height - w.height).abs() < CLOSE
+                found = true
+            }
+            assert found
+            seen += 1
+        }
+    }
+    assert seen == holes.len()
+}
+
+test "every window of the yard belongs to a room" {
+    let h = carriage_house(5)
+    let rooms: u64 = 0
+    for i in 0..h.front.walls() {
+        for w in h.flats[i].windows {
+            if w.street { continue }
+            rooms += 1
+            assert (w.outside + HOUSE_DEPTH).abs() < CLOSE
+            assert (w.back() - HOUSE_YARD_REVEAL).abs() < CLOSE
+            let mine: u64 = 0
+            for o in h.yard {
+                if o.storey != i || (o.frame.origin.x - w.center).abs() > CLOSE || (o.frame.origin.y - h.floor(i) - w.sill).abs() > CLOSE { continue }
+                assert (o.width - w.width).abs() < CLOSE && (o.height - w.height).abs() < CLOSE
+                mine += 1
+            }
+            assert mine == 1
+        }
+    }
+    assert rooms + h.stair.len() - 1 == h.yard.len()
+    // No two holes touch.
+    for a in 0..h.yard.len() {
+        for b in a + 1..h.yard.len() {
+            let (p, q) = (h.yard[a].clone(), h.yard[b].clone())
+            let aside = (p.frame.origin.x - q.frame.origin.x).abs() > (p.width + q.width) * 0.5 + 0.1
+            let apart = p.frame.origin.y > q.frame.origin.y + q.height + 0.1 || q.frame.origin.y > p.frame.origin.y + p.height + 0.1
+            assert aside || apart
+        }
+    }
+}
+
+test "dormers stand over the windows and lead into attic rooms" {
+    let h = carriage_house(5)
+    let attic = h.flats[h.flats.len() - 1].clone()
+    assert (h.roof.width() - h.front.width()).abs() < CLOSE
+    for o in h.roof.opening_frames() {
+        if o.court { continue }
+        assert (o.frame.origin.x - h.front.axis(o.bay)).abs() < CLOSE
+        assert (attic.windows[o.bay].center - o.frame.origin.x).abs() < CLOSE
+    }
+}
+
+test "walls and slabs of one storey meet those of the next" {
+    let h = carriage_house(5)
+    for i in 0..h.front.storeys.len() - 1 {
+        let top = h.floor(i) + h.flats[i].clear + ROOM_OVER
+        assert (top - (h.floor(i + 1) - ROOM_UNDER)).abs() < CLOSE
+    }
+}
+
+test "the plaster of the rooms starts where the stone ends" {
+    let h = carriage_house(5)
+    let gap = HOUSE_LINE - WINDOW_BACK + h.front.wall
+    assert gap <= 0.0 && gap > -0.004
+    for i in 0..h.front.walls() {
+        for w in h.flats[i].windows { if w.street { assert (w.outside - w.back() + HOUSE_REVEAL).abs() < CLOSE } }
+    }
+}
+
+test "no rooms overlap" {
+    let h = carriage_house(5)
+    for p in h.flats {
+        for a in 0..p.rooms.len() {
+            for b in a + 1..p.rooms.len() {
+                let (r, q) = (p.rooms[a].clone(), p.rooms[b].clone())
+                let apart = r.x1 <= q.x0 + 1e-4 || q.x1 <= r.x0 + 1e-4 || r.back >= q.front - 1e-4 || q.back >= r.front - 1e-4
+                assert apart
+            }
+        }
+    }
+}
+
+test "each flight ends on the next floor, one cage above the other" {
+    let h = carriage_house(5)
+    for i in 0..h.stair.len() {
+        assert (h.flight_foot(i) + h.stair[i].climb - h.floor(i + 1)).abs() < CLOSE
+        if i > 0 { assert h.stair[i - 1].stacks(h.stair[i]) }
+        // Easy to climb: 150 to 175 mm.
+        assert h.stair[i].riser() > 0.15 && h.stair[i].riser() < 0.175
+        let p = h.flats[i].clone()
+        let cage = p.rooms[p.find("main_stair")].clone()
+        let corner = h.flight_at(i)
+        assert (cage.x0 - corner.x).abs() < CLOSE && (cage.front - corner.z).abs() < CLOSE
+        assert (cage.x1 - cage.x0 - h.stair[i].cage_width).abs() < CLOSE
+        assert (cage.front - cage.back - h.stair[i].cage_depth).abs() < CLOSE
+    }
+}
+
+test "every flat has a door on its landing" {
+    let h = carriage_house(5)
+    for i in 0..h.front.walls() {
+        let d = h.landing_door(i)
+        assert d.width > 1.0
+        assert d.x - d.width * 0.5 > 0.1 && d.x + d.width * 0.5 < Stair {}.cage_width - 0.1
+        assert d.height < h.flats[i].clear
+    }
+}
+
+test "chimneys rise below the stacks" {
+    let h = carriage_house(5)
+    let checked: u64 = 0
+    for p in h.flats {
+        for c in p.chimneys {
+            let under = false
+            for s in h.roof.stacks() {
+                if (s.x - c.at.x).abs() < 1.0 && c.at.z < s.front + 0.35 && c.at.z > s.back - 0.35 { under = true }
+            }
+            assert under
+            checked += 1
+        }
+    }
+    assert checked == 15
+}
+
+test "the passage lies behind the carriage door" {
+    let h = carriage_house(5)
+    let p = h.flats[0].clone()
+    let r = p.rooms[p.find("passage")].clone()
+    assert ((r.x0 + r.x1) * 0.5 - h.gate()).abs() < CLOSE
+    let door = h.front.bays[HOUSE_GATE]
+    assert door.door_width < r.x1 - r.x0 && door.door_height < p.clear
+}
+
+test "rooms stay behind the front" {
+    let model = stage.Model.new()
+    let h = carriage_house(5)
+    let w = build_house(mut model, h, 2)
+    for i in 1..h.front.walls() {
+        for room in w.storeys[i].rooms {
+            for c in room {
+                let p = model.parts[c.part.index.to_u64()]
+                // A ball round the part would be too rough: turned parts are all small.
+                if c.rotation.w.abs() < 0.999 { continue }
+                let (low, high) = (c.position.add(p.center).sub(p.half), c.position.add(p.center).add(p.half))
+                assert high.z < -HOUSE_REVEAL + 0.02
+                assert low.z > -HOUSE_DEPTH + HOUSE_YARD_REVEAL - 0.02
+                assert low.x > 0.0 && high.x < h.front.width()
+            }
+        }
+    }
+    for f in w.flights {
+        for c in f {
+            let p = model.parts[c.part.index.to_u64()]
+            if c.rotation.w.abs() < 0.999 { continue }
+            assert c.position.z + p.center.z - p.half.z > -HOUSE_DEPTH + HOUSE_YARD_REVEAL - 0.03
+        }
+    }
+}

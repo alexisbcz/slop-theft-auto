@@ -1,0 +1,93 @@
+namespace building
+
+// Small things at the foot of a front: the number beside the door, vents of the cellar, the foot of a rain pipe, and
+// the iron posts that keep cart wheels off the stone.
+
+/// Enamelled number plate. Origin at its middle, on the wall; it faces +Z.
+pub fn number_plate(number: str) -> Joinery {
+    let blue = Maker.new(PAINT)
+    let white = Maker.new(PAINT)
+    let wide = std.f32.max(0.29, letters_width(number, 0.125) + 0.13)
+    let (w, h) = (wide * 0.5, 0.105f32)
+    // The plate is pressed: its middle stands out a little and the enamel runs over the edge.
+    blue.framed([v2(0.026, 0.013), v2(0.022, 0.010), v2(0.003, 0.008), v2(0.0, 0.005), v2(0.0, 0.0)], false, v2(-w, -h), v2(w, h), 0.0)
+    blue.facing(v2(0.026 - w, 0.026 - h), v2(w - 0.026, h - 0.026), 0.013)
+    white.framed([v2(0.019, 0.0104), v2(0.012, 0.0096)], false, v2(-w, -h), v2(w, h), 0.0)
+    white.letters(number, v3(0.0, -0.0625, 0.0128), 0.125, 0.0008)
+    let screws = Maker.new(BRASS)
+    for s in [-1.0f32, 1.0] { screws.turned_on(v3(s * (w - 0.034), 0.0, 0.012), math.Vec3.Z, [(5.0, 0.0), (4.0, 2.0), (0.0, 3.0)], 8) }
+    Joinery {
+        fixed: [
+            piece_of(move blue, .Solid, .Own(window_paint(0.005, 0.018, 0.095))),
+            piece_of(move white, .Solid, .Own(window_paint(0.55, 0.56, 0.53))),
+            piece_of(move screws, .Solid, .Own(NO_TINT)),
+        ],
+        leaves: [],
+    }
+}
+
+/// Cast-iron vent of a cellar, 0.4 by 0.2 by default: an iron rim and upright bars with darkness behind them.
+/// Origin at the middle of its foot, on the face it is fixed to.
+pub fn cellar_grille(width: f32, height: f32, detail: Detail) -> Joinery {
+    let m = Maker.new(IRON)
+    let w = width * 0.5
+    let rim = [v2(0.0, 0.0), v2(0.024, 0.0), v2(0.024, 0.014), v2(0.020, 0.018), v2(0.004, 0.018), v2(0.0, 0.014)]
+    let dark = Maker.new(IRON)
+    dark.open = 0.0
+    dark.facing(v2(-w, 0.0), v2(w, height), 0.002)
+    if detail == .Near {
+        m.framed(right_way_round(rim), true, v2(-w, 0.0), v2(w, height), 0.0)
+        let n = std.f32.round((width - 0.048) / 0.034).to_u64()
+        for i in 1..n {
+            let x = std.f32.lerp(0.024 - w, w - 0.024, i.to_f32() / n.to_f32())
+            m.block(v3(x - 0.006, 0.02, 0.003), v3(x + 0.006, height - 0.02, 0.014), 0.002)
+        }
+        m.block(v3(0.02 - w, height * 0.5 - 0.007, 0.003), v3(w - 0.02, height * 0.5 + 0.007, 0.016), 0.002)
+        for x in [0.012 - w, w - 0.012] { for y in [0.012f32, height - 0.012] { m.turned_on(v3(x, y, 0.017), math.Vec3.Z, [(6.0, 0.0), (5.0, 2.5), (0.0, 3.5)], 8) } }
+    }
+    Joinery { fixed: [piece_of(move m, .Solid, .Own(stage.Color { r: 1.6, g: 1.6, b: 1.6 })), piece_of(move dark, .Solid, .Own(stage.Color { r: 0.2, g: 0.2, b: 0.2 }))], leaves: [] }
+}
+
+/// Centre of a rain pipe in front of the wall face.
+pub const PIPE_OUT: f32 = 0.085
+
+/// The strong cast-iron foot of a rain pipe, from the pavement up to `height`, where a zinc pipe goes on.
+/// Origin on the wall face at the pavement.
+pub fn downpipe_foot(height: f32, detail: Detail) -> Joinery {
+    let m = Maker.new(IRON)
+    let r: f32 = 55.0
+    let sides: u64 = if detail == .Near { 18 } else { 6 }
+    let h = height * 1000.0
+    let outline: Vec<math.Vec2> = []
+    let list: [(f32, f32); 15] = [(r + 5.0, 150.0), (r + 14.0, 154.0), (r + 14.0, 182.0), (r + 6.0, 192.0), (r + 4.0, 230.0), (r, 236.0), (r, h - 150.0), (r + 5.0, h - 144.0), (r + 12.0, h - 132.0), (r + 12.0, h - 112.0), (r + 7.0, h - 100.0), (r + 7.0, h - 26.0), (r + 14.0, h - 18.0), (r + 14.0, h - 2.0), (r - 2.0, h)]
+    for p in list { outline.push(v2(p.0 * 0.001, p.1 * 0.001)) }
+    if detail == .Far { outline = [v2(0.058, 0.05), v2(0.058, height)] }
+    m.lathe(Frame.at(v3(0.0, 0.0, PIPE_OUT)), outline, sides)
+    if detail == .Near {
+        // The shoe turns the water out over the gutter stone.
+        let shoe: Vec<math.Vec3> = []
+        for p in bezier(v2(PIPE_OUT, 0.17), v2(PIPE_OUT, 0.08), v2(PIPE_OUT + 0.02, 0.075), v2(PIPE_OUT + 0.115, 0.055), 7) { shoe.push(v3(0.0, p.y, p.x)) }
+        m.tube(shoe, 0.057, 16, math.Vec3.X)
+        for y in [0.62f32, height - 0.42] {
+            // Clamps with their two ears.
+            m.lathe(Frame.at(v3(0.0, y, PIPE_OUT)), [v2(0.056, 0.0), v2(0.061, 0.002), v2(0.061, 0.032), v2(0.056, 0.034)], 18)
+            for s in [-1.0f32, 1.0] { m.block(v3(s * 0.076 - 0.018, y + 0.002, PIPE_OUT - 0.006), v3(s * 0.076 + 0.018, y + 0.032, PIPE_OUT + 0.006), 0.002) }
+            m.block(v3(-0.012, y + 0.006, 0.0), v3(0.012, y + 0.028, PIPE_OUT - 0.05), 0.002)
+        }
+    }
+    Joinery { fixed: [piece_of(move m, .Solid, .Own(stage.Color { r: 3.6, g: 3.7, b: 3.4 }))], leaves: [] }
+}
+
+/// Iron post at the foot of a gate, half a metre high, leaning back on the stone. Origin at its foot.
+pub fn guard_post(detail: Detail) -> Joinery {
+    let m = Maker.new(IRON)
+    let sides: u64 = if detail == .Near { 20 } else { 6 }
+    let outline: [(f32, f32); 18] = [
+        (120.0, 0.0), (120.0, 26.0), (104.0, 40.0), (92.0, 46.0), (84.0, 70.0), (72.0, 150.0), (62.0, 290.0), (58.0, 360.0), (72.0, 368.0),
+        (76.0, 378.0), (72.0, 390.0), (60.0, 396.0), (66.0, 412.0), (80.0, 438.0), (80.0, 462.0), (64.0, 490.0), (36.0, 508.0), (0.0, 516.0),
+    ]
+    let few: [(f32, f32); 4] = [(110.0, 0.0), (62.0, 290.0), (80.0, 450.0), (0.0, 516.0)]
+    let axis = v3(0.0, 1.0, -0.06)
+    if detail == .Near { m.turned_on(math.Vec3.ZERO, axis, outline, sides) } else { m.turned_on(math.Vec3.ZERO, axis, few, sides) }
+    Joinery { fixed: [piece_of(move m, .Solid, .Own(NO_TINT))], leaves: [] }
+}

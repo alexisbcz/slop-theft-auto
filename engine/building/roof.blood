@@ -1,0 +1,318 @@
+namespace building
+
+// The roof of a house, described by numbers. `roof_build` turns the numbers into meshes and copies.
+//
+// A roof has the axes of the front below it: X along the street from its left end, Y up from the pavement, Z out from
+// the wall face. The house reaches back to Z = -depth, where the courtyard side starts.
+// A place on a slope is given by its setback, metres behind the wall face, and its height above the eaves.
+
+@derive(Copy, Eq)
+pub enum RoofCover { Slate, Zinc }
+
+@derive(Copy, Eq)
+pub enum DormerMake { Stone, Timber, Zinc }
+
+@derive(Copy, Eq)
+pub enum DormerHead { Triangle, Curved, Flat }
+
+/// A window that stands out of the lower slope. The hole is left empty: see [[Roof.opening_frames]].
+@derive(Copy)
+pub struct Dormer {
+    pub make: DormerMake = .Timber
+    pub head: DormerHead = .Flat
+    /// Size of the hole.
+    pub width: f32 = 1.0
+    pub height: f32 = 1.7
+    /// Bottom of the hole above the eaves.
+    pub sill: f32 = 0.15
+    /// How far its front stands behind the wall face.
+    pub face: f32 = 0.3
+    /// An oval hole of the given width and height in a moulded zinc surround.
+    pub oval: bool = false
+}
+
+/// One window axis of the roof.
+@derive(Copy)
+pub struct RoofBay {
+    pub width: f32 = BAY
+    pub dormer: Option<Dormer> = .None
+    /// A hinged iron roof light on the upper slope.
+    pub light: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum RoofEnd {
+    /// Stops at a party wall.
+    Party
+    /// The next front turns away by 45 degrees. Holds how far the two street lines would meet beyond this end, or 0
+    /// on the cut face itself.
+    Corner(f32)
+}
+
+/// The outline of one side, from its foot to the ridge.
+pub struct RoofProfile {
+    /// x is the setback, y the height above the eaves.
+    pub points: Vec<math.Vec2>
+    /// The point where the lower slope ends in a metal roll. The last point when there is only one slope.
+    pub crease: u64
+}
+
+pub struct Roof {
+    /// Left to right, as seen from the street.
+    pub bays: Vec<RoofBay>
+    /// The courtyard side, left to right as seen from the street too. Empty: nothing behind the ridge.
+    pub court: Vec<RoofBay>
+    pub depth: f32 = 12.0
+    pub profile: RoofProfile
+    pub covering: RoofCover = .Slate
+    pub court_covering: RoofCover = .Zinc
+    pub eaves: f32 = EAVES
+    /// Bare strip between a party wall and the first bay.
+    pub strip: f32 = 0.4
+    pub left: RoofEnd = .Party
+    pub right: RoofEnd = .Party
+    /// How far the stone cornice stands out, which carries the gutter.
+    pub cornice: f32 = 0.46
+    /// Chimney stacks in brick instead of render.
+    pub brick: bool = false
+    /// Aerials and metal rain caps of later times.
+    pub modern: bool = false
+    /// A dome over the cut corner face. Only for a front with a corner at both ends.
+    pub dome: bool = false
+    /// Paint of timber dormers.
+    pub paint: stage.Color = stage.Color { r: 0.62, g: 0.64, b: 0.62 }
+    pub seed: u32 = 1
+}
+
+/// What a window maker needs to know about the shape of a hole.
+@derive(Copy, Eq)
+pub enum RoofHole { Square, RoundHead, Oval }
+
+/// A hole for a window, like the holes in a stone front.
+pub struct RoofOpening {
+    pub bay: u64
+    pub court: bool
+    pub hole: RoofHole
+    /// Bottom centre of the hole on the front of the dormer; x along the front, z out.
+    pub frame: Frame
+    pub width: f32
+    pub height: f32
+}
+
+/// Tangent of half the turn at a cut corner.
+const ROOF_MITRE: f32 = 0.41421357
+
+/// Steep lower slope of 76 degrees, shallow upper slope up to a ridge in the middle.
+pub fn mansard(depth: f32) -> RoofProfile {
+    let ridge = depth * 0.5
+    RoofProfile { points: [v2(0.15, 0.3), v2(0.707, 2.5), v2(ridge, 2.5 + (ridge - 0.707) * 0.404)], crease: 1 }
+}
+
+/// One slope of 45 degrees, as on most plain houses before 1884.
+pub fn simple_roof(depth: f32) -> RoofProfile {
+    let ridge = depth * 0.5
+    RoofProfile { points: [v2(0.1, 0.25), v2(ridge, ridge + 0.15)], crease: 1 }
+}
+
+/// A lower slope bent along an arc, as after 1884.
+pub fn curved_roof(depth: f32) -> RoofProfile {
+    let ridge = depth * 0.5
+    let points: Vec<math.Vec2> = [v2(0.12, 0.28)]
+    let radius: f32 = 5.0
+    for i in 1..=7u64 {
+        let a = i.to_f32() * 0.0925
+        points.push(v2(0.12 + radius * (1.0 - std.f32.cos(a)), 0.28 + radius * std.f32.sin(a)))
+    }
+    let top = points[7]
+    points.push(v2(ridge, top.y + (ridge - top.x) * 0.36))
+    RoofProfile { points, crease: 7 }
+}
+
+pub fn Roof.width(r: Roof) -> f32 {
+    let sum = r.strip_at(r.left) + r.strip_at(r.right)
+    for b in r.bays { sum += b.width }
+    sum
+}
+
+priv fn Roof.strip_at(r: Roof, end: RoofEnd) -> f32 { if end == .Party { r.strip } else { 0.0 } }
+
+/// Height of the ridge above the eaves.
+pub fn Roof.rise(r: Roof) -> f32 { r.profile.points[r.profile.points.len() - 1].y }
+
+/// The street side or the courtyard side, each seen from outside. Both are built by the same code.
+struct RoofSide {
+    /// Left end of the eaves on the wall face; z out.
+    frame: Frame
+    width: f32
+    bays: Vec<RoofBay>
+    strip: f32
+    profile: RoofProfile
+    cover: RoofCover
+    left: RoofEdge
+    right: RoofEdge
+    court: bool
+    cornice: f32
+    seed: u32
+}
+
+/// Where a side stops, as a function of the setback.
+@derive(Copy, Eq)
+enum RoofEdge {
+    /// At a wall.
+    Upright
+    /// A hip: the side gets shorter as it rises.
+    Hip(f32)
+    /// A valley, where two wings of a corner house meet over the courtyard.
+    Valley(f32)
+}
+
+fn RoofEdge.inset(e: RoofEdge, setback: f32) -> f32 {
+    match e {
+        .Upright => 0.0
+        .Hip(leg) => if leg > 0.0 { std.f32.max(setback * ROOF_MITRE, setback - leg) } else { setback * ROOF_MITRE }
+        .Valley(from) => from - setback
+    }
+}
+
+fn RoofSide.from(s: RoofSide, setback: f32) -> f32 { s.left.inset(setback) }
+
+fn RoofSide.to(s: RoofSide, setback: f32) -> f32 { s.width - s.right.inset(setback) }
+
+/// Middle of a bay.
+fn RoofSide.axis(s: RoofSide, bay: u64) -> f32 {
+    let x = s.strip
+    for i in 0..bay { x += s.bays[i].width }
+    x + s.bays[bay].width * 0.5
+}
+
+/// A point of this side in the axes of the house.
+fn RoofSide.point(s: RoofSide, x: f32, setback: f32, height: f32) -> math.Vec3 { s.frame.point(v3(x, height, -setback)) }
+
+/// Setback of the slope at a height.
+fn RoofProfile.setback(p: RoofProfile, height: f32) -> f32 {
+    let n = p.points.len()
+    for i in 1..n {
+        let (a, b) = (p.points[i - 1], p.points[i])
+        if height <= b.y || i + 1 == n { return a.x + (height - a.y) * (b.x - a.x) / (b.y - a.y) }
+    }
+    0.0
+}
+
+/// Height of the slope at a setback.
+fn RoofProfile.height(p: RoofProfile, setback: f32) -> f32 {
+    let n = p.points.len()
+    for i in 1..n {
+        let (a, b) = (p.points[i - 1], p.points[i])
+        if setback <= b.x || i + 1 == n { return a.y + (setback - a.x) * (b.y - a.y) / (b.x - a.x) }
+    }
+    0.0
+}
+
+fn RoofProfile.copied(p: RoofProfile) -> RoofProfile { RoofProfile { points: p.points.clone(), crease: p.crease } }
+
+fn Roof.street_side(r: Roof) -> RoofSide {
+    RoofSide {
+        frame: Frame.at(v3(0.0, r.eaves, 0.0)),
+        width: r.width(),
+        bays: r.bays.clone(),
+        strip: r.strip_at(r.left),
+        profile: r.profile.copied(),
+        cover: r.covering,
+        left: roof_edge(r.left),
+        right: roof_edge(r.right),
+        court: false,
+        cornice: r.cornice,
+        seed: r.seed,
+    }
+}
+
+/// Seen from the courtyard, so that left and right change places.
+fn Roof.court_side(r: Roof) -> RoofSide {
+    let bays: Vec<RoofBay> = r.court.clone()
+    bays.reverse()
+    RoofSide {
+        frame: Frame { origin: v3(r.width(), r.eaves, -r.depth), x: math.Vec3.X.neg(), z: math.Vec3.Z.neg() },
+        width: r.width(),
+        bays,
+        strip: r.strip_at(r.right),
+        profile: r.profile.copied(),
+        cover: r.court_covering,
+        left: r.valley(r.right),
+        right: r.valley(r.left),
+        court: true,
+        cornice: 0.2,
+        seed: r.seed + 7001,
+    }
+}
+
+fn roof_edge(e: RoofEnd) -> RoofEdge {
+    match e {
+        .Party => .Upright
+        .Corner(leg) => .Hip(leg)
+    }
+}
+
+priv fn Roof.valley(r: Roof, e: RoofEnd) -> RoofEdge {
+    match e {
+        .Party => .Upright
+        .Corner(leg) => .Valley(r.depth - leg)
+    }
+}
+
+/// The hole of a dormer on its own axes.
+fn Dormer.hole(d: Dormer) -> RoofHole {
+    if d.oval { .Oval } else if d.make == .Zinc && d.head == .Curved { .RoundHead } else { .Square }
+}
+
+fn RoofSide.opening_frame(s: RoofSide, bay: u64, d: Dormer) -> Frame {
+    Frame { origin: s.point(s.axis(bay), d.face, d.sill), ..s.frame }
+}
+
+/// Every hole for a window: the street side from left to right, then the dome, then the courtyard side from right to
+/// left.
+pub fn Roof.opening_frames(r: Roof) -> Vec<RoofOpening> {
+    let out: Vec<RoofOpening> = []
+    let street = r.street_side()
+    for i in 0..street.bays.len() {
+        if street.bays[i].dormer is .Some(d) {
+            out.push(RoofOpening { bay: i, court: false, hole: d.hole(), frame: street.opening_frame(i, d), width: d.width, height: d.height })
+        }
+    }
+    if r.dome { out.push(roof_dome_opening(r)) }
+    if r.court.is_empty() { return out }
+    let court = r.court_side()
+    for i in 0..court.bays.len() {
+        if court.bays[i].dormer is .Some(d) {
+            let bay = court.bays.len() - 1 - i
+            out.push(RoofOpening { bay, court: true, hole: d.hole(), frame: court.opening_frame(i, d), width: d.width, height: d.height })
+        }
+    }
+    out
+}
+
+/// A slate mansard on a rich house: a stone dormer in the middle, timber ones beside it.
+pub fn rich_roof(bays: u64) -> Roof {
+    let side = Dormer { make: .Timber, head: .Triangle }
+    let middle = Dormer { make: .Stone, head: .Curved, face: 0.1 }
+    let court = Dormer { make: .Zinc, head: .Flat, width: 0.95, height: 1.5, sill: 0.25 }
+    Roof {
+        bays: [RoofBay { dormer: .Some(if i == bays / 2 { middle } else { side }), light: i % 3 == 1 } for i in 0..bays],
+        court: [RoofBay { dormer: .Some(court), light: i % 4 == 2 } for i in 0..bays],
+        profile: mansard(12.0),
+    }
+}
+
+/// A plain house of about 1865: one zinc slope of 45 degrees with small flat-headed dormers.
+pub fn plain_roof(bays: u64) -> Roof {
+    let small = Dormer { make: .Timber, head: .Flat }
+    Roof {
+        bays: [RoofBay { width: 2.7, dormer: .Some(small), light: i == 2 } for i in 0..bays],
+        court: [RoofBay { width: 2.7, dormer: if i % 2 == 0 { .Some(Dormer { make: .Zinc, ..small }) } else { .None }, light: i % 2 == 1 } for i in 0..bays],
+        depth: 10.0,
+        profile: simple_roof(10.0),
+        covering: .Zinc,
+        eaves: 17.55,
+        strip: 0.3,
+        seed: 11,
+    }
+}

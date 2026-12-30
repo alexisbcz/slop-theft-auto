@@ -1,0 +1,134 @@
+namespace textiles
+
+/// Everything that lies and hangs in the room, made once.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+}
+
+/// The four places, side by side along X.
+const FRENCH: f32 = 0.0
+const PERSIAN: f32 = 6.0
+const RUNNERS: f32 = 11.0
+
+priv fn at(x: f32, y: f32, z: f32) -> math.Vec3 { building.v3(x, y, z) }
+
+const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+
+priv fn put(mut copies: Vec<stage.Placement>, part: stage.PartId, position: math.Vec3, turn: f32, tint: stage.Color) {
+    copies.push(stage.Placement { part, position, rotation: math.Quat.from_rotation_y(turn), tint })
+}
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let copies: Vec<stage.Placement> = []
+    put(mut copies, model.add(oak_floor(), .Solid), math.Vec3.ZERO, 0.0, WHITE)
+    // No rug lies quite parallel to its wall.
+    put(mut copies, model.add(building.woven_rug(3.0, 4.0, .French, 4, .Near), .Solid), at(FRENCH, 0.0, 0.2), 0.012, WHITE)
+    put(mut copies, model.add(building.woven_rug(2.0, 3.0, .Persian, 2, .Near), .Solid), at(PERSIAN, 0.0, 0.3), -0.025, WHITE)
+    put(mut copies, model.add(building.laid_runner(0.70, 3.6, building.RUNNER_PLAIN, 3, .Near), .Solid), at(RUNNERS - 0.75, 0.0, -0.4), 0.004, WHITE)
+    put(mut copies, model.add(building.laid_runner(0.70, 3.6, building.RUNNER_SCROLL, 5, .Near), .Solid), at(RUNNERS + 0.35, 0.0, -0.4), -0.006, WHITE)
+    put(mut copies, model.add(building.coir_doormat(1.30, 0.85, 2, .Near), .Solid), at(RUNNERS - 0.2, 0.0, 2.0), 0.03, WHITE)
+    // A papered wall behind the first carpet, with a pair of heavy curtains over it.
+    let wall = building.Maker.new(building.DAMASK)
+    wall.quad(at(-3.0, 0.0, -2.6), at(3.0, 0.0, -2.6), at(3.0, 3.0, -2.6), at(-3.0, 3.0, -2.6))
+    put(mut copies, model.add(wall.mesh, .Solid), math.Vec3.ZERO, 0.0, building.DAMASK_GREEN)
+    let hung = building.Curtain { width: 0.75, height: 2.9, folds: 7, depth: 0.06, seed: 3 }
+    let curtain = model.add(building.dressed(building.curtain(hung, .Near), building.DAMASK), .Solid)
+    for x in [0.55f32, 1.40] { put(mut copies, curtain, at(x, 2.9, -2.45), 0.0, building.DAMASK_RED) }
+    Scene { model: move model, copies: move copies }
+}
+
+/// Boards 90 mm wide, each its own piece of wood.
+priv fn oak_floor() -> stage.Mesh {
+    let m = building.Maker.new(building.OAK)
+    for row in 0..190u64 {
+        let x = row.to_f32() * 0.09 - 4.0
+        let z = -4.6 - (row * 37 % 11).to_f32() * 0.09
+        for _ in 0..9u64 {
+            m.next_piece()
+            m.block(at(x + 0.0002, -0.02, z + 0.0002), at(x + 0.0898, 0.0, z + 1.1998), 0.0005)
+            z += 1.2
+        }
+    }
+    m.mesh
+}
+
+@derive(Copy)
+pub struct View {
+    pub eye: math.Vec3
+    pub target: math.Vec3
+    pub fov: f32 = 40.0
+}
+
+/// Ticks spent at each view. After the last one the lamps are lit and the tour starts again.
+pub const STAY: u64 = 60
+
+pub fn views() -> [View; 12] {
+    [
+        View { eye: at(-3.1, 2.4, 4.6), target: at(0.1, 0.0, -0.1) },
+        View { eye: at(-0.9, 1.65, 2.9), target: at(-0.2, 0.0, 0.9), fov: 50.0 },
+        View { eye: at(-0.62, 0.26, 1.55), target: at(-0.62, 0.0, 1.37) },
+        View { eye: at(PERSIAN - 2.3, 2.1, 3.7), target: at(PERSIAN, 0.0, 0.2) },
+        View { eye: at(PERSIAN + 0.6, 1.65, 2.7), target: at(PERSIAN + 0.1, 0.0, 0.8), fov: 50.0 },
+        View { eye: at(PERSIAN - 0.72, 0.25, 2.05), target: at(PERSIAN - 0.80, 0.0, 1.83) },
+        View { eye: at(PERSIAN - 1.55, 0.09, 2.10), target: at(PERSIAN - 0.90, 0.01, 1.72), fov: 32.0 },
+        View { eye: at(RUNNERS + 0.8, 1.65, 3.7), target: at(RUNNERS - 0.2, 0.0, 1.2), fov: 50.0 },
+        View { eye: at(RUNNERS + 0.55, 0.24, 2.62), target: at(RUNNERS + 0.35, 0.0, 2.35) },
+        View { eye: at(RUNNERS - 0.2, 0.34, 1.30), target: at(RUNNERS - 0.2, 0.0, 0.95), fov: 50.0 },
+        View { eye: at(-1.2, 1.6, 0.9), target: at(0.4, 1.4, -2.6), fov: 45.0 },
+        View { eye: at(0.42, 1.52, -2.0), target: at(0.42, 1.42, -2.55), fov: 40.0 },
+    ]
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    yaw: f32
+    pitch: f32
+    walk: f32
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo { Demo { ticks: 0, scene: Scene.new(), yaw: 0.0, pitch: 0.0, walk: 0.0 } }
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    // Looking round and stepping forward last until the next view.
+    if d.ticks % STAY == 0 {
+        d.yaw = 0.0
+        d.pitch = 0.0
+        d.walk = 0.0
+    }
+    d.yaw -= input.look_x * 0.03 + input.mouse_x * 0.004
+    d.pitch = std.num.clamp(d.pitch - input.look_y * 0.02 - input.mouse_y * 0.003, -1.2, 1.2)
+    d.walk += input.move_y * 0.02
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let all = views()
+    let stop = d.ticks / STAY
+    let v = all[stop % all.len()]
+    let look = v.target.sub(v.eye).normalize_or_zero()
+    let turned = math.Quat.from_rotation_y(d.yaw).mul_vec3(look).add(at(0.0, d.pitch, 0.0)).normalize_or_zero()
+    let eye = v.eye.add(turned.scale(d.walk))
+    f.camera = stage.Camera { eye, target: eye.add(turned), fov: v.fov, near: 0.02 }
+    let by_lamp = stop / all.len() % 2 == 1
+    f.mood = stage.Mood {
+        sun: at(-0.75, 0.62, 0.50),
+        sun_strength: if by_lamp { 0.0 } else { 1.3 },
+        sky_strength: if by_lamp { 0.03 } else { 0.30 },
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 9.0,
+        far_shadow_area: 40.0,
+        exposure: if by_lamp { 1.5 } else { 1.15 },
+        ..stage.Mood.studio()
+    }
+    if by_lamp {
+        // A table lamp by each group, and one by the wall.
+        for p in [at(FRENCH - 2.0, 1.15, 0.9), at(PERSIAN - 1.6, 1.15, 0.9), at(RUNNERS + 1.3, 1.15, 0.9), at(-0.9, 1.7, -1.7)] {
+            f.lamps.push(stage.Lamp { position: p, reach: 7.0, color: stage.Color { r: 1.9, g: 1.25, b: 0.66 }, size: 0.09 })
+        }
+    }
+    f.place(d.scene.model, d.scene.copies)
+}

@@ -1,0 +1,515 @@
+namespace building
+
+// The inside of a flat, from plan data. A plan uses the axes of the building: X along the street, Z = 0 at the street
+// line and negative going in, Y = 0 on the finished floor of the flat. The other rooms_*.blood files draw from it.
+
+@derive(Copy, Eq)
+pub enum RoomKind { GrandSalon, PetitSalon, Dining, Bedroom, Gallery, Corridor, Kitchen, Pantry, Linen, Bath, Toilet, Stair, Court }
+
+@derive(Copy, Eq)
+pub enum FloorPattern { Chevron, Herringbone, Woven, Boards, ClayTiles, SmallTiles, Bare }
+
+/// Clear space inside the plaster. Stairs and courts are holes in the plan: this file gives them walls and no floor.
+pub struct Room {
+    pub name: str
+    pub kind: RoomKind
+    pub x0: f32
+    pub x1: f32
+    /// Towards the street.
+    pub front: f32
+    pub back: f32
+    pub floor: FloorPattern
+}
+
+@derive(Copy, Eq)
+pub enum DoorKind { Single, SingleGlazed, Double, DoubleGlazed, Entrance, Service }
+
+/// A door in a wall. `along_x` means the wall runs along X and `center` is an X value, otherwise a Z value.
+pub struct RoomDoor {
+    pub name: str
+    pub kind: DoorKind
+    pub along_x: bool
+    pub center: f32
+    /// Clear, between the linings.
+    pub width: f32
+    pub height: f32
+    /// The two faces of the wall, on the side of `rooms.0` and of `rooms.1`.
+    pub near: f32
+    pub far: f32
+    pub rooms: (u64, u64)
+    /// The room the leaves swing into: `rooms.0` or `rooms.1`.
+    pub into: u64
+    /// A single leaf hangs on the right as seen from `into`.
+    pub hung_right: bool
+}
+
+pub struct RoomWindow {
+    pub name: str
+    pub along_x: bool
+    pub center: f32
+    pub width: f32
+    pub height: f32
+    pub sill: f32
+    pub outside: f32
+    pub inside: f32
+    pub room: u64
+    pub street: bool
+}
+
+/// A fireplace: the point of the wall behind the middle of its mantel, and the way it looks.
+@derive(Copy)
+pub struct RoomChimney {
+    pub room: u64
+    pub faces: math.Vec3
+    pub at: math.Vec3
+    pub mantel_width: f32
+    /// How far the wall steps into the room to hold the flues.
+    pub breast: f32
+    /// Hole left in the wall for the firebox.
+    pub hole_width: f32
+    pub hole_height: f32
+    pub hole_depth: f32
+    /// Hole left in the parquet for the slab, measured from the front of the breast.
+    pub hearth_width: f32
+    pub hearth_depth: f32
+}
+
+/// A plain box: for collision and for the cheap version seen from afar.
+@derive(Copy)
+pub struct RoomSolid {
+    pub low: math.Vec3
+    pub high: math.Vec3
+}
+
+pub struct Plan {
+    pub name: str
+    /// Plot edges: low X, high X, street, back.
+    pub plot: (f32, f32, f32, f32)
+    /// Floor to ceiling.
+    pub clear: f32
+    pub rooms: Vec<Room>
+    /// Everything that is not a room, an opening or a court.
+    pub walls: Vec<RoomSolid>
+    pub doors: Vec<RoomDoor>
+    pub windows: Vec<RoomWindow>
+    pub chimneys: Vec<RoomChimney>
+}
+
+/// Thickness under the finished floor and over the ceiling, which together make one slab.
+pub const ROOM_UNDER: f32 = 0.27
+pub const ROOM_OVER: f32 = 0.03
+/// The window frame stands this far behind the outer face. The stone in front of it belongs to the facade.
+pub const WINDOW_BACK: f32 = 0.26
+/// Lining boards of doors, which are also the edge that shows beside the architrave.
+const LINING: f32 = 0.045
+/// How much wider than its opening the recess of a window is at the wall, on each side.
+const SPLAY: f32 = 0.035
+/// Thickness of three folded shutter leaves.
+const SHUTTER_BOX: f32 = 0.095
+
+/// What interrupts a wall face.
+@derive(Copy, Eq)
+priv enum GapKind { Door(u64), Window(u64), Mantel(u64) }
+
+/// `from` and `to` are the edges of the hole in the plaster, `head` its top, `bottom` its foot.
+@derive(Copy)
+priv struct Gap {
+    kind: GapKind
+    from: f32
+    to: f32
+    bottom: f32
+    head: f32
+    depth: f32
+}
+
+/// One flat stretch of wall, seen from inside the room: x to the right, y up, z into the room.
+priv struct Face {
+    frame: Frame
+    length: f32
+    gaps: Vec<Gap>
+    /// The corner at the right-hand end turns towards the room, as in every plain corner of a room.
+    hollow_end: bool
+    /// The front of a chimney breast, which carries the mirror.
+    breast: bool
+}
+
+pub fn Plan.empty(name: str, plot: (f32, f32, f32, f32), clear: f32) -> Plan {
+    Plan { name: name.clone(), plot, clear, rooms: [], walls: [], doors: [], windows: [], chimneys: [] }
+}
+
+pub fn Plan.find(p: Plan, name: str) -> u64 {
+    for i in 0..p.rooms.len() { if p.rooms[i].name == name { return i } }
+    p.rooms.len()
+}
+
+pub fn Plan.room(mut p: Plan, name: str, kind: RoomKind, box: (f32, f32, f32, f32), floor: FloorPattern) {
+    p.rooms.push(Room { name: name.clone(), kind, x0: box.0, x1: box.1, front: box.2, back: box.3, floor })
+}
+
+/// `band` holds the wall's faces on the side of room `a` and of room `b`.
+pub fn Plan.door(mut p: Plan, name: str, kind: DoorKind, along_x: bool, center: f32, size: (f32, f32), band: (f32, f32), a: str, b: str) {
+    let rooms = (p.find(a), p.find(b))
+    let into = if privacy(p.rooms[rooms.1].kind) > privacy(p.rooms[rooms.0].kind) { rooms.1 } else { rooms.0 }
+    let r = p.rooms[into].clone()
+    // Hang the leaf on the side nearest a corner, so that it opens against a wall.
+    let (low, high) = if along_x { (r.x0, r.x1) } else { (r.back, r.front) }
+    let near_low = center - low < high - center
+    // From inside, the right-hand side is +X on a back wall and -Z on a wall at low X.
+    let face = if into == rooms.0 { band.0 } else { band.1 }
+    let right_is_high = if along_x { face < (r.front + r.back) * 0.5 } else { face > (r.x0 + r.x1) * 0.5 }
+    p.doors.push(RoomDoor {
+        name: name.clone(), kind, along_x, center, width: size.0, height: size.1, near: band.0, far: band.1, rooms, into,
+        hung_right: near_low != right_is_high,
+    })
+}
+
+pub fn Plan.window(mut p: Plan, name: str, along_x: bool, center: f32, size: (f32, f32), sill: f32, band: (f32, f32), room: str) {
+    let street = along_x && band.0 == p.plot.2
+    p.windows.push(RoomWindow {
+        name: name.clone(), along_x, center, width: size.0, height: size.1, sill, outside: band.0, inside: band.1,
+        room: p.find(room), street,
+    })
+}
+
+pub fn Plan.chimney(mut p: Plan, room: str, faces: math.Vec3, x: f32, z: f32, mantel_width: f32, breast: f32) {
+    p.chimneys.push(RoomChimney {
+        room: p.find(room), faces, at: v3(x, 0.0, z), mantel_width, breast,
+        hole_width: mantel_width - 0.42, hole_height: 0.86, hole_depth: 0.17 + breast,
+        hearth_width: mantel_width + 0.1, hearth_depth: 0.42,
+    })
+}
+
+/// Leaves open into the more private room.
+priv fn privacy(k: RoomKind) -> u64 {
+    match k {
+        .Stair | .Court => 0
+        .Gallery | .Corridor => 1
+        .Pantry => 2
+        .PetitSalon => 3
+        _ => 4
+    }
+}
+
+pub fn Room.is_open_air(r: Room) -> bool { r.kind == .Court }
+
+pub fn Room.has_floor(r: Room) -> bool { r.kind != .Court && r.kind != .Stair }
+
+/// Middle of the floor.
+pub fn Room.middle(r: Room) -> math.Vec3 { v3((r.x0 + r.x1) * 0.5, 0.0, (r.front + r.back) * 0.5) }
+
+// Exact places for the parts that other files make.
+
+/// Where a fireplace goes. Origin on the floor at the front of the breast, on the mantel's axis; X to the right, Z into
+/// the room. The wall has a hole of `hole_width` x `hole_height` x `hole_depth` and the parquet one for the slab.
+pub fn chimney_frames(p: Plan) -> Vec<Frame> {
+    [Frame { origin: c.at.add(c.faces.scale(c.breast)), x: math.Vec3.Y.cross(c.faces), y: math.Vec3.Y, z: c.faces } for c in p.chimneys]
+}
+
+/// Where a window goes. Origin in the middle of the bottom of its opening, on the outer face of the wall; Z points out
+/// of the house. The frame stands behind z = -`WINDOW_BACK` in walls thick enough, see [[RoomWindow.back]].
+pub fn window_frames(p: Plan) -> Vec<Frame> { [w.outer_frame() for w in p.windows] }
+
+/// Where lamps hang: on the ceiling at the rose of each room with a floor, in the order of `rooms`.
+pub fn lamp_points(p: Plan) -> Vec<math.Vec3> { [ceiling_middle(p, i) for i in 0..p.rooms.len() if p.rooms[i].has_floor()] }
+
+/// Back plates of wall lights: a pair beside each mirror, 1.8 m up. Z points into the room.
+pub fn wall_lamp_frames(p: Plan) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let frames = chimney_frames(p)
+    for i in 0..frames.len() {
+        let c = p.chimneys[i]
+        let k = p.rooms[c.room].kind
+        if k != .GrandSalon && k != .PetitSalon && k != .Dining { continue }
+        let side = c.mantel_width * 0.5 + 0.27
+        for s in [-side, side] { out.push(Frame { origin: frames[i].point(v3(s, 1.8, -c.breast)), ..frames[i] }) }
+    }
+    out
+}
+
+/// The middle of the ceiling inside the cornice, which a chimney breast moves a little.
+priv fn ceiling_middle(p: Plan, room: u64) -> math.Vec3 {
+    let shift = math.Vec3.ZERO
+    for c in p.chimneys { if c.room == room { shift = shift.add(c.faces.scale(c.breast * 0.5)) } }
+    p.rooms[room].middle().add(shift).add(v3(0.0, p.clear, 0.0))
+}
+
+pub fn RoomWindow.outward(w: RoomWindow) -> math.Vec3 {
+    let sign: f32 = if w.outside > w.inside { 1.0 } else { -1.0 }
+    if w.along_x { v3(0.0, 0.0, sign) } else { v3(sign, 0.0, 0.0) }
+}
+
+pub fn RoomWindow.outer_frame(w: RoomWindow) -> Frame {
+    let z = w.outward()
+    let origin = if w.along_x { v3(w.center, w.sill, w.outside) } else { v3(w.outside, w.sill, w.center) }
+    Frame { origin, x: math.Vec3.Y.cross(z), y: math.Vec3.Y, z }
+}
+
+/// Distance from the outer face of the wall to the inner face of the window frame.
+pub fn RoomWindow.back(w: RoomWindow) -> f32 { std.f32.min(WINDOW_BACK, (w.outside - w.inside).abs() * 0.55) }
+
+/// Depth of the recess on the room side.
+pub fn RoomWindow.recess(w: RoomWindow) -> f32 { (w.outside - w.inside).abs() - w.back() }
+
+/// Origin on the floor in the middle of the opening, on the face of the wall the leaves open into. Z into that room.
+pub fn door_frame(p: Plan, d: RoomDoor) -> Frame {
+    let (here, there) = if d.into == d.rooms.0 { (d.near, d.far) } else { (d.far, d.near) }
+    let sign: f32 = if here > there { 1.0 } else { -1.0 }
+    let z = if d.along_x { v3(0.0, 0.0, sign) } else { v3(sign, 0.0, 0.0) }
+    let origin = if d.along_x { v3(d.center, 0.0, here) } else { v3(here, 0.0, d.center) }
+    Frame { origin, x: math.Vec3.Y.cross(z), y: math.Vec3.Y, z }
+}
+
+pub fn RoomDoor.leaves(d: RoomDoor) -> u64 {
+    match d.kind {
+        .Double | .DoubleGlazed | .Entrance => if d.width > 1.05 { 2 } else { 1 }
+        _ => 1
+    }
+}
+
+pub fn RoomDoor.thickness(d: RoomDoor) -> f32 { (d.near - d.far).abs() }
+
+/// The leaf's place when it is open by `angle` radians: 0 is shut, 1.6 square to the wall. Leaf 0 hangs on the left as
+/// seen from the room it opens into, unless the door is `hung_right`; leaf 1 of a pair hangs on the right.
+pub fn door_leaf_frame(p: Plan, d: RoomDoor, leaf: u64, angle: f32) -> Frame {
+    let f = door_frame(p, d)
+    let right = d.leaf_on_right(leaf)
+    let side = if right { d.width * 0.5 } else { d.width * -0.5 }
+    Frame.turned(f.point(v3(side, 0.0, HINGE_OUT)), door_leaf_turn(p, d, leaf, angle))
+}
+
+/// The rotation of [[door_leaf_frame]], for a placement.
+pub fn door_leaf_turn(p: Plan, d: RoomDoor, leaf: u64, angle: f32) -> math.Quat {
+    let swing = if d.leaf_on_right(leaf) { angle } else { -angle }
+    turn_to(door_frame(p, d).z).mul(math.Quat.from_rotation_y(swing))
+}
+
+pub fn RoomDoor.leaf_on_right(d: RoomDoor, leaf: u64) -> bool { if d.leaves() == 2 { leaf == 1 } else { d.hung_right } }
+
+/// The turn round Y that makes a part's Z look along a level direction.
+priv fn turn_to(z: math.Vec3) -> math.Quat { math.Quat.from_rotation_y(std.f32.atan2(z.x, z.z)) }
+
+// Walls.
+
+/// Fills `walls`. Call it once the rooms and openings are in.
+pub fn Plan.close(mut p: Plan) { p.walls = footprints(p, false) }
+
+priv fn is_solid(p: Plan, x: f32, z: f32) -> bool {
+    if x < p.plot.0 || x > p.plot.1 || z > p.plot.2 || z < p.plot.3 { return false }
+    for r in p.rooms { if x > r.x0 && x < r.x1 && z < r.front && z > r.back { return false } }
+    true
+}
+
+/// Cuts the plan along every edge in it, then joins solid cells into as few boxes as it can. With `bare`, openings
+/// are as large as the holes in the plaster, so that the boxes stay hidden behind linings and recesses.
+priv fn footprints(p: Plan, bare: bool) -> Vec<RoomSolid> {
+    let xs: Vec<f32> = [p.plot.0, p.plot.1]
+    let zs: Vec<f32> = [p.plot.2, p.plot.3]
+    for r in p.rooms {
+        for x in [r.x0, r.x1] { xs.push(x) }
+        for z in [r.front, r.back] { zs.push(z) }
+    }
+    // An opening is a hole through its wall: a door from the floor, a window from its sill.
+    let holes: Vec<(f32, f32, f32, f32, f32, f32)> = []
+    let edge = if bare { LINING } else { 0.0 }
+    for d in p.doors { holes.push(opening_box(d.along_x, d.center, d.width + 2.0 * edge, (d.near, d.far), 0.0, d.height + edge)) }
+    for w in p.windows {
+        if bare && p.rooms[w.room].kind != .Stair {
+            holes.push(opening_box(w.along_x, w.center, 2.0 * window_hole_half(p, w), (w.outside, w.inside), 0.0, w.sill + w.height + edge))
+        } else {
+            holes.push(opening_box(w.along_x, w.center, w.width, (w.outside, w.inside), w.sill, w.sill + w.height))
+        }
+    }
+    if bare {
+        for c in p.chimneys {
+            let deep = c.at.sub(c.faces.scale(c.hole_depth - c.breast))
+            let along_x = c.faces.x == 0.0
+            let band = if along_x { (c.at.z, deep.z) } else { (c.at.x, deep.x) }
+            holes.push(opening_box(along_x, if along_x { c.at.x } else { c.at.z }, c.hole_width, band, 0.0, c.hole_height))
+        }
+    }
+    for h in holes {
+        for x in [h.0, h.1] { xs.push(x) }
+        for z in [h.2, h.3] { zs.push(z) }
+    }
+    sort_cuts(mut xs)
+    sort_cuts(mut zs)
+    let (nx, nz) = (xs.len() - 1, zs.len() - 1)
+    // 0 is empty, 1 a full wall, 2 and up an opening.
+    let cells: Vec<u64> = Vec.filled(nx * nz, 0u64)
+    for i in 0..nx {
+        for j in 0..nz {
+            let (x, z) = ((xs[i] + xs[i + 1]) * 0.5, (zs[j] + zs[j + 1]) * 0.5)
+            if !is_solid(p, x, z) { continue }
+            cells[i * nz + j] = 1
+            for k in 0..holes.len() {
+                let h = holes[k]
+                if x > h.0 && x < h.1 && z > h.2 && z < h.3 { cells[i * nz + j] = k + 2 }
+            }
+        }
+    }
+    let out: Vec<RoomSolid> = []
+    for i in 0..nx {
+        for j in 0..nz {
+            let what = cells[i * nz + j]
+            if what == 0 { continue }
+            let j1 = j + 1
+            while j1 < nz && cells[i * nz + j1] == what { j1 += 1 }
+            let i1 = i + 1
+            while i1 < nx && same_row(cells, i1 * nz, j, j1, what) { i1 += 1 }
+            for a in i..i1 { for b in j..j1 { cells[a * nz + b] = 0 } }
+            let (low, high) = (v3(xs[i], -ROOM_UNDER, zs[j]), v3(xs[i1], p.clear + ROOM_OVER, zs[j1]))
+            if what == 1 {
+                out.push(RoomSolid { low, high })
+            } else {
+                let h = holes[what - 2]
+                // The top of a stair window that began on the storey below.
+                let foot = if h.5 > p.clear + ROOM_OVER { v3(low.x, h.5 - p.clear - SLAB, low.z) } else { low }
+                if h.4 > 0.0 { out.push(RoomSolid { low: foot, high: v3(high.x, h.4, high.z) }) }
+                if h.5 < high.y { out.push(RoomSolid { low: v3(low.x, h.5, low.z), high }) }
+            }
+        }
+    }
+    out
+}
+
+priv fn same_row(cells: [u64], base: u64, from: u64, to: u64, what: u64) -> bool {
+    for j in from..to { if cells[base + j] != what { return false } }
+    true
+}
+
+priv fn opening_box(along_x: bool, center: f32, width: f32, band: (f32, f32), bottom: f32, top: f32) -> (f32, f32, f32, f32, f32, f32) {
+    let (a, b) = (std.f32.min(band.0, band.1), std.f32.max(band.0, band.1))
+    let (c, d) = (center - width * 0.5, center + width * 0.5)
+    if along_x { (c, d, a, b, bottom, top) } else { (a, b, c, d, bottom, top) }
+}
+
+priv fn sort_cuts(mut xs: Vec<f32>) {
+    xs.sort_by { (a: f32, b: f32) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<f32> = []
+    for x in xs { if out.is_empty() || x - out[out.len() - 1] > 0.0005 { out.push(x) } }
+    xs = out
+}
+
+/// Boxes for collision and for a cheap version: walls with their openings, chimney breasts, floors and ceilings.
+pub fn room_solids(p: Plan) -> Vec<RoomSolid> {
+    let out: Vec<RoomSolid> = p.walls.clone()
+    for c in p.chimneys {
+        if c.breast <= 0.0 { continue }
+        let side = math.Vec3.Y.cross(c.faces).scale(breast_width(c) * 0.5)
+        let (a, b) = (c.at.sub(side), c.at.add(side).add(c.faces.scale(c.breast)))
+        out.push(RoomSolid { low: a.min(b), high: a.max(b).add(v3(0.0, p.clear, 0.0)) })
+    }
+    for r in p.rooms {
+        if !r.has_floor() { continue }
+        out.push(RoomSolid { low: v3(r.x0, -ROOM_UNDER, r.back), high: v3(r.x1, 0.0, r.front) })
+        out.push(RoomSolid { low: v3(r.x0, p.clear, r.back), high: v3(r.x1, p.clear + ROOM_OVER, r.front) })
+    }
+    out
+}
+
+priv fn breast_width(c: RoomChimney) -> f32 { c.mantel_width + 0.06 }
+
+/// The walls of a room, clockwise as seen from above, starting at the back wall. Chimney breasts are part of the outline.
+priv fn faces_of(p: Plan, room: u64) -> Vec<Face> {
+    let r = p.rooms[room].clone()
+    let corners = [v3(r.x0, 0.0, r.back), v3(r.x1, 0.0, r.back), v3(r.x1, 0.0, r.front), v3(r.x0, 0.0, r.front)]
+    let out: Vec<Face> = []
+    for side in 0..4u64 {
+        let (a, b) = (corners[side], corners[(side + 1) % 4])
+        let x = b.sub(a).normalize_or_zero()
+        let base = Frame { origin: a, x, y: math.Vec3.Y, z: x.cross(math.Vec3.Y) }
+        let length = a.distance(b)
+        let start: f32 = 0.0
+        for i in 0..p.chimneys.len() {
+            let c = p.chimneys[i]
+            if c.room != room || c.faces.dot(base.z) < 0.5 || c.breast <= 0.0 { continue }
+            let middle = c.at.sub(a).dot(x)
+            let (from, to) = (middle - breast_width(c) * 0.5, middle + breast_width(c) * 0.5)
+            out.push(face_part(p, room, base, start, from, true))
+            out.push(Face { frame: Frame { origin: base.point(v3(from, 0.0, 0.0)), x: base.z, y: math.Vec3.Y, z: x.neg() }, length: c.breast, gaps: [], hollow_end: false, breast: false })
+            let front = Frame { origin: base.point(v3(from, 0.0, c.breast)), ..base }
+            let half = c.hole_width * 0.5
+            let mid = (to - from) * 0.5
+            out.push(Face { frame: front, length: to - from, gaps: [Gap { kind: .Mantel(i), from: mid - half, to: mid + half, bottom: 0.0, head: c.hole_height, depth: c.hole_depth }], hollow_end: false, breast: true })
+            out.push(Face { frame: Frame { origin: base.point(v3(to, 0.0, c.breast)), x: base.z.neg(), y: math.Vec3.Y, z: x }, length: c.breast, gaps: [], hollow_end: true, breast: false })
+            start = to
+        }
+        out.push(face_part(p, room, base, start, length, true))
+    }
+    out
+}
+
+/// The stretch of a wall from `from` to `to`, with the openings that lie on it, from left to right.
+priv fn face_part(p: Plan, room: u64, base: Frame, from: f32, to: f32, hollow_end: bool) -> Face {
+    let frame = Frame { origin: base.point(v3(from, 0.0, 0.0)), ..base }
+    let gaps: Vec<Gap> = []
+    for i in 0..p.doors.len() {
+        let d = p.doors[i].clone()
+        if d.rooms.0 != room && d.rooms.1 != room { continue }
+        let at = if d.rooms.0 == room { d.near } else { d.far }
+        let q = if d.along_x { v3(d.center, 0.0, at) } else { v3(at, 0.0, d.center) }
+        let local = q.sub(frame.origin)
+        if local.dot(frame.z).abs() > 0.01 || local.dot(frame.x) < 0.0 || local.dot(frame.x) > to - from { continue }
+        let half = d.width * 0.5 + LINING
+        gaps.push(Gap { kind: .Door(i), from: local.dot(frame.x) - half, to: local.dot(frame.x) + half, bottom: 0.0, head: d.height + LINING, depth: d.thickness() * 0.5 })
+    }
+    for i in 0..p.windows.len() {
+        let w = p.windows[i].clone()
+        let q = if w.along_x { v3(w.center, 0.0, w.inside) } else { v3(w.inside, 0.0, w.center) }
+        if w.room != room {
+            // A court sees the outer side of windows that belong to other rooms.
+            if p.rooms[room].kind != .Court { continue }
+            q = if w.along_x { v3(w.center, 0.0, w.outside) } else { v3(w.outside, 0.0, w.center) }
+        }
+        let local = q.sub(frame.origin)
+        if local.dot(frame.z).abs() > 0.01 || local.dot(frame.x) < 0.0 || local.dot(frame.x) > to - from { continue }
+        let x = local.dot(frame.x)
+        if w.room == room && p.rooms[room].kind == .Stair {
+            // A stair window has no recess of its own: whoever builds the stair dresses it.
+            p.stair_gaps(w, i, x, w.recess(), mut gaps)
+        } else if w.room == room {
+            let half = window_hole_half(p, w)
+            gaps.push(Gap { kind: .Window(i), from: x - half, to: x + half, bottom: 0.0, head: w.sill + w.height + LINING, depth: w.recess() })
+        } else {
+            p.stair_gaps(w, i, x, w.back(), mut gaps)
+        }
+    }
+    for i in 0..p.chimneys.len() {
+        let c = p.chimneys[i]
+        if c.room != room || c.breast > 0.0 { continue }
+        let local = c.at.sub(frame.origin)
+        if c.faces.dot(frame.z) < 0.5 || local.dot(frame.z).abs() > 0.01 { continue }
+        let x = local.dot(frame.x)
+        gaps.push(Gap { kind: .Mantel(i), from: x - c.hole_width * 0.5, to: x + c.hole_width * 0.5, bottom: 0.0, head: c.hole_height, depth: c.hole_depth })
+    }
+    gaps.sort_by { (a: Gap, b: Gap) -> std.Ordering => if a.from < b.from { .Less } else { .Greater } }
+    Face { frame, length: to - from, gaps, hollow_end, breast: false }
+}
+
+/// A plain hole. One that rises past the ceiling shows its upper end above the floor too, cut by the storey below.
+priv fn Plan.stair_gaps(p: Plan, w: RoomWindow, i: u64, x: f32, depth: f32, mut gaps: Vec<Gap>) {
+    let (from, to, head) = (x - w.width * 0.5, x + w.width * 0.5, w.sill + w.height)
+    gaps.push(Gap { kind: .Window(i), from, to, bottom: w.sill, head, depth })
+    if head > p.clear + ROOM_OVER { gaps.push(Gap { kind: .Window(i), from, to, bottom: 0.0, head: head - p.clear - SLAB, depth }) }
+}
+
+/// Half the width of the recess where it meets the wall face.
+priv fn window_hole_half(p: Plan, w: RoomWindow) -> f32 {
+    w.width * 0.5 + SPLAY + if has_shutters(p, w) { SHUTTER_BOX } else { LINING }
+}
+
+/// Only the best rooms on the street have folding shutters, and only where the leaves fit in the recess.
+priv fn has_shutters(p: Plan, w: RoomWindow) -> bool {
+    let k = p.rooms[w.room].kind
+    w.street && w.recess() >= 0.22 && (k == .GrandSalon || k == .PetitSalon || k == .Dining)
+}
+
+/// A repeatable number from 0 to 1 for thing `i` of a seed.
+@overflow(wrap)
+priv fn room_luck(seed: u32, i: u32) -> f32 {
+    let h = (seed * 0x9e37_79b9) ^ (i * 0x85eb_ca6b + 0x2545_f491)
+    h = (h ^ (h >> 15)) * 0x2c1b_3c6d
+    h = (h ^ (h >> 12)) * 0x297a_2d39
+    h = h ^ (h >> 15)
+    (h & 0xffff).to_f32() / 65535.0
+}

@@ -1,0 +1,368 @@
+namespace building
+
+// Shapes that stonework needs: curved sheets, mouldings with returned ends, and single stones of an ashlar wall.
+
+/// A curved sheet through a grid of points. Seen from outside, points of a row run left to right when rows run
+/// upwards. `carved` darkens the hollows, where soot stays.
+pub fn Maker.loft(mut m: Maker, rows: [Vec<math.Vec3>], carved: bool) {
+    if rows.len() < 2 { return }
+    let (nj, ni) = (rows.len() - 1, rows[0].len() - 1)
+    let faces: Vec<math.Vec3> = []
+    for j in 0..nj {
+        for i in 0..ni {
+            let one = rows[j + 1][i + 1].sub(rows[j][i])
+            let two = rows[j + 1][i].sub(rows[j][i + 1])
+            faces.push(one.cross(two).normalize_or_zero())
+        }
+    }
+    let limit = std.f32.cos(m.crease)
+    let base = m.open
+    let v: f32 = 0.0
+    for j in 0..nj {
+        let next_v = v + rows[j][ni / 2].distance(rows[j + 1][ni / 2])
+        let u: f32 = 0.0
+        for i in 0..ni {
+            let own = faces[j * ni + i]
+            let middle = j + 1 - (j + 1) % 2
+            let next_u = u + rows[middle][i].distance(rows[middle][i + 1])
+            if own.length_sq() > 0.0 {
+                let first = m.mesh.vertices.len().to_u32()
+                for (cj, ci, s, t) in [(j, i, u, v), (j, i + 1, next_u, v), (j + 1, i + 1, next_u, next_v), (j + 1, i, u, next_v)] {
+                    let normal = math.Vec3.ZERO
+                    for (fj, fi) in [(cj, ci), (cj, ci + 1), (cj + 1, ci), (cj + 1, ci + 1)] {
+                        if fj == 0 || fi == 0 || fj > nj || fi > ni { continue }
+                        let n = faces[(fj - 1) * ni + fi - 1]
+                        if n.dot(own) > limit { normal = normal.add(n) }
+                    }
+                    normal = normal.normalize_or_zero()
+                    m.open = base * (1.0 - 0.3 * std.f32.max(0.0, -normal.y))
+                    if carved && ci > 0 && ci < ni && cj > 0 && cj < nj {
+                        let p = rows[cj][ci]
+                        let around = rows[cj][ci - 1].add(rows[cj][ci + 1]).add(rows[cj - 1][ci]).add(rows[cj + 1][ci]).scale(0.25)
+                        let size = rows[cj][ci - 1].distance(rows[cj][ci + 1]) + rows[cj - 1][ci].distance(rows[cj + 1][ci]) + 1e-5
+                        m.open *= std.f32.clamp(1.0 - 3.5 * around.sub(p).dot(normal) / size, 0.45, 1.0)
+                    }
+                    let _ = m.vertex(rows[cj][ci], normal, v2(s, t))
+                }
+                let (a, b, c, d) = (rows[j][i], rows[j][i + 1], rows[j + 1][i + 1], rows[j + 1][i])
+                if b.sub(a).cross(c.sub(a)).length_sq() > 1e-14 { m.triangle(first, first + 1, first + 2) }
+                if c.sub(a).cross(d.sub(a)).length_sq() > 1e-14 { m.triangle(first, first + 2, first + 3) }
+            }
+            u = next_u
+        }
+        v = next_v
+    }
+    m.open = base
+}
+
+/// A quad that faces towards `out`, whatever the order of its corners.
+fn Maker.panel(mut m: Maker, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, out: math.Vec3) {
+    let normal = c.sub(a).cross(d.sub(b))
+    if normal.length_sq() < 1e-16 { return }
+    if normal.dot(out) >= 0.0 { m.quad(a, b, c, d) } else { m.quad(a, d, c, b) }
+}
+
+/// How a moulding ends. Open: another piece goes on. Butt: cut flat. Return: it turns back into the wall.
+@derive(Copy, Eq)
+pub enum MouldingEnd { Open, Butt, Return }
+
+/// A straight moulding along X on the wall. The section is `[out, up]`, listed from top to bottom.
+pub fn Maker.moulding(mut m: Maker, section: [math.Vec2], y: f32, x0: f32, x1: f32, left: MouldingEnd, right: MouldingEnd) {
+    let far: f32 = 0.0
+    for p in section { far = std.f32.max(far, p.x) }
+    let rows: Vec<Vec<math.Vec3>> = []
+    // On a returned end each point stops short of the furthest one by as much as it stands behind it: a mitre. On a
+    // short piece the two mitres meet in the middle.
+    let middle = (x1 - x0) * 0.5
+    let start = [if left == .Return { x0 + std.f32.min(far - p.x, middle) } else { x0 } for p in section]
+    let end = [if right == .Return { x1 - std.f32.min(far - p.x, middle) } else { x1 } for p in section]
+    if left == .Return { rows.push([v3(start[i], y + section[i].y, 0.0) for i in 0..section.len()]) }
+    rows.push([v3(start[i], y + section[i].y, section[i].x) for i in 0..section.len()])
+    rows.push([v3(end[i], y + section[i].y, section[i].x) for i in 0..section.len()])
+    if right == .Return { rows.push([v3(end[i], y + section[i].y, 0.0) for i in 0..section.len()]) }
+    m.loft(rows, false)
+    if left != .Butt && right != .Butt { return }
+    let outline: Vec<math.Vec2> = [v2(0.0, y + section[section.len() - 1].y - 0.0001), v2(0.0, y + section[0].y + 0.0001)]
+    for p in section { outline.push(v2(-p.x, y + p.y)) }
+    let side = Frame { origin: v3(x0, 0.0, 0.0), x: math.Vec3.Z.neg(), y: math.Vec3.Y, z: math.Vec3.X }
+    if left == .Butt { m.polygon(outline, side, false) }
+    if right == .Butt { m.polygon(outline, Frame { origin: v3(x1, 0.0, 0.0), ..side }, true) }
+}
+
+/// Pulls the end of a piece onto the mitre plane of a street corner. `side` is 1 at the right end, -1 at the left.
+fn mitre_end(mut mesh: stage.Mesh, x: f32, side: f32) {
+    for i in 0..mesh.vertices.len() {
+        let p = mesh.vertices[i].position
+        if (p.x - x).abs() < 0.0005 { mesh.vertices[i].position = v3(x + side * p.z * CORNER_MITRE, p.y, p.z) }
+    }
+}
+
+/// What lies along one side of a stone.
+@derive(Copy, Eq)
+enum StoneSide {
+    /// A fine joint, almost invisible.
+    Joint
+    /// Half of a deep groove.
+    Groove
+    /// The stone's own side shows: a window reveal, or the end of the wall.
+    Open
+    /// Nothing: the surface goes on.
+    Flush
+}
+
+/// Rustication grooves are 35 wide and 25 deep.
+const GROOVE_HALF: f32 = 0.0175
+const GROOVE_DEPTH: f32 = 0.025
+/// Grooves run this far into a window reveal, to where the frame stands.
+const GROOVE_REACH: f32 = 0.19
+
+/// One stone of a wall: a flat outline without dents, counter-clockwise, and what lies along each of its sides.
+/// `face` is how far its front stands out, `depth` how far back its open sides go.
+fn Maker.stone(mut m: Maker, outline: [math.Vec2], sides: [StoneSide], face: f32, depth: f32, detail: Detail) {
+    let n = outline.len()
+    let near = detail == .Near
+    let gaps = [if near && s == .Groove { GROOVE_HALF } else { 0.0 } for s in sides]
+    let edges = [if near { stone_arris(s) } else if s == .Groove { GROOVE_HALF } else { 0.0 } for s in sides]
+    let front = shrunk(outline, [gaps[i] + edges[i] for i in 0..n])
+    let rim = shrunk(outline, gaps)
+    let first = m.mesh.vertices.len().to_u32()
+    for p in front { let _ = m.vertex(v3(p.x, p.y, face), math.Vec3.Z, p) }
+    for i in 1..n - 1 { m.triangle(first, first + i.to_u32(), first + i.to_u32() + 1) }
+    let open = m.open
+    for i in 0..n {
+        let j = (i + 1) % n
+        let along = outline[j].sub(outline[i]).normalize_or_zero()
+        let out = v3(along.y, -along.x, 0.0)
+        let edge = edges[i]
+        let low = face - if near { edge } else { GROOVE_DEPTH }
+        m.open = open
+        if edge > 0.0 {
+            let start = m.mesh.vertices.len()
+            m.panel(at_depth(front[i], face), at_depth(front[j], face), at_depth(rim[j], low), at_depth(rim[i], low), out.add(math.Vec3.Z))
+            if sides[i] == .Joint {
+                // Lime fills a fine joint almost to the face, so it takes the light nearly like the stone does.
+                for k in start..m.mesh.vertices.len() { m.mesh.vertices[k].normal = out.scale(0.18).add(math.Vec3.Z).normalize_or_zero() }
+            }
+        }
+        if sides[i] == .Open {
+            m.open = open * 0.85
+            m.panel(at_depth(rim[i], face - edge), at_depth(rim[j], face - edge), at_depth(rim[j], -depth), at_depth(rim[i], -depth), out)
+        }
+        if sides[i] == .Groove && near {
+            m.open = open * 0.6
+            let floor = face - GROOVE_DEPTH
+            m.panel(at_depth(rim[i], low), at_depth(rim[j], low), at_depth(rim[j], floor), at_depth(rim[i], floor), out)
+            let (a, b) = (rim[i], rim[j])
+            let (c, d) = (outline[i], outline[j])
+            if sides[(i + n - 1) % n] == .Open {
+                m.groove_turn(a, c, along.neg(), out, floor, depth)
+                a = a.add(along.scale(GROOVE_DEPTH))
+                c = c.add(along.scale(GROOVE_DEPTH))
+            }
+            if sides[j] == .Open {
+                m.groove_turn(b, d, along, out, floor, depth)
+                b = b.sub(along.scale(GROOVE_DEPTH))
+                d = d.sub(along.scale(GROOVE_DEPTH))
+            }
+            m.panel(at_depth(a, floor), at_depth(b, floor), at_depth(d, floor), at_depth(c, floor), math.Vec3.Z)
+        }
+    }
+    m.open = open
+}
+
+/// Carries a groove round the edge of a window and into its reveal.
+fn Maker.groove_turn(mut m: Maker, rim: math.Vec2, line: math.Vec2, towards: math.Vec2, out: math.Vec3, floor: f32, depth: f32) {
+    let back = towards.scale(-GROOVE_DEPTH)
+    let (a, b) = (rim.add(back), line.add(back))
+    let side = v3(towards.x, towards.y, 0.0)
+    m.panel(at_depth(a, floor), at_depth(rim, floor), at_depth(rim, -GROOVE_REACH), at_depth(a, -GROOVE_REACH), out)
+    m.panel(at_depth(a, floor), at_depth(b, floor), at_depth(b, -GROOVE_REACH), at_depth(a, -GROOVE_REACH), side)
+    m.panel(at_depth(a, -GROOVE_REACH), at_depth(rim, -GROOVE_REACH), at_depth(line, -GROOVE_REACH), at_depth(b, -GROOVE_REACH), math.Vec3.Z)
+    m.panel(at_depth(rim, -GROOVE_REACH), at_depth(line, -GROOVE_REACH), at_depth(line, -depth), at_depth(rim, -depth), side)
+}
+
+fn at_depth(p: math.Vec2, z: f32) -> math.Vec3 { v3(p.x, p.y, z) }
+
+/// Width of the cut along a stone's front edge.
+fn stone_arris(side: StoneSide) -> f32 {
+    match side {
+        .Joint => 0.0025
+        .Groove => 0.005
+        .Open => 0.006
+        .Flush => 0.0
+    }
+}
+
+/// Moves each side of an outline inwards by its own distance.
+fn shrunk(outline: [math.Vec2], by: [f32]) -> Vec<math.Vec2> {
+    let n = outline.len()
+    let out: Vec<math.Vec2> = []
+    for i in 0..n {
+        let h = (i + n - 1) % n
+        let d = outline[i].sub(outline[h]).normalize_or_zero()
+        let e = outline[(i + 1) % n].sub(outline[i]).normalize_or_zero()
+        let (nd, ne) = (v2(-d.y, d.x), v2(-e.y, e.x))
+        let bend = d.x * e.y - d.y * e.x
+        if bend.abs() < 0.001 {
+            out.push(outline[i].add(ne.scale(by[i])))
+        } else {
+            // The point that is `by[h]` from the side before and `by[i]` from the side after.
+            let along = (by[h] - by[i] * nd.dot(ne)) / nd.dot(e)
+            out.push(outline[i].add(ne.scale(by[i])).add(e.scale(along)))
+        }
+    }
+    out
+}
+
+/// Points along a smooth curve through the given ones, evenly spread.
+pub fn smooth_curve(points: [math.Vec2], count: u64) -> Vec<math.Vec2> {
+    let fine: Vec<math.Vec2> = []
+    let last = points.len() - 1
+    for i in 0..last {
+        let (b, c) = (points[i], points[i + 1])
+        let a = if i > 0 { points[i - 1] } else { b.scale(2.0).sub(c) }
+        let d = if i + 2 <= last { points[i + 2] } else { c.scale(2.0).sub(b) }
+        for k in 0..12u64 {
+            let t = k.to_f32() / 12.0
+            let bend = a.scale(-t + 2.0 * t * t - t * t * t)
+                .add(b.scale(2.0 - 5.0 * t * t + 3.0 * t * t * t))
+                .add(c.scale(t + 4.0 * t * t - 3.0 * t * t * t))
+                .add(d.scale(-t * t + t * t * t))
+            fine.push(bend.scale(0.5))
+        }
+    }
+    fine.push(points[last])
+    evenly(fine, count)
+}
+
+/// `count` + 1 points at equal steps along a polyline.
+fn evenly(line: [math.Vec2], count: u64) -> Vec<math.Vec2> {
+    let total: f32 = 0.0
+    for i in 1..line.len() { total += line[i].distance(line[i - 1]) }
+    let out: Vec<math.Vec2> = [line[0]]
+    let step = total / count.to_f32()
+    let walked: f32 = 0.0
+    for i in 1..line.len() {
+        let length = line[i].distance(line[i - 1])
+        while out.len() < count && walked + length >= step * out.len().to_f32() {
+            let t = (step * out.len().to_f32() - walked) / length
+            out.push(line[i - 1].lerp(line[i], t))
+        }
+        walked += length
+    }
+    out.push(line[line.len() - 1])
+    out
+}
+
+/// Sections are `[out, up]` in millimetres, from the top edge down.
+fn section_mm(points: [(f32, f32)]) -> Vec<math.Vec2> { [v2(mm(p.0), mm(p.1)) for p in points] }
+
+/// Scales a section to another height and depth.
+fn scaled(section: [math.Vec2], out: f32, up: f32) -> Vec<math.Vec2> { [v2(p.x * out, p.y * up) for p in section] }
+
+/// The main cornice, from the roof line down to the wall.
+fn crown_section(crown: StoneCrown) -> Vec<math.Vec2> {
+    match crown {
+        .Dentils => section_mm([
+            (460.0, 0.0), (460.0, -41.0), (440.0, -54.0), (417.0, -88.0), (382.0, -101.0), (382.0, -136.0), (360.0, -149.0),
+            (272.0, -149.0), (272.0, -265.0), (250.0, -265.0), (194.0, -276.0), (194.0, -298.0), (175.0, -306.0), (155.0, -330.0),
+            (123.0, -352.0), (113.0, -360.0), (113.0, -425.0), (80.0, -427.0), (52.0, -589.0), (23.0, -750.0), (0.0, -754.0),
+        ])
+        .Modillions => section_mm([
+            (431.0, 0.0), (431.0, -67.0), (410.0, -76.0), (379.0, -98.0), (355.0, -128.0), (341.0, -150.0), (341.0, -215.0),
+            (325.0, -222.0), (263.0, -214.0), (140.0, -214.0), (121.0, -232.0), (92.0, -252.0), (70.0, -284.0), (40.0, -310.0), (18.0, -325.0),
+            (18.0, -480.0), (75.0, -485.0), (75.0, -516.0), (50.0, -528.0), (15.0, -568.0), (0.0, -570.0),
+        ])
+        .Cyma => section_mm([
+            (424.0, 0.0), (415.0, -31.0), (386.0, -56.0), (352.0, -85.0), (324.0, -124.0), (307.0, -166.0), (286.0, -184.0),
+            (261.0, -193.0), (225.0, -193.0), (225.0, -296.0), (213.0, -296.0), (196.0, -360.0), (171.0, -418.0), (134.0, -470.0), (90.0, -517.0),
+            (60.0, -575.0), (45.0, -635.0), (32.0, -752.0), (0.0, -753.0),
+        ])
+        .Band => section_mm([(140.0, 0.0), (140.0, -50.0), (110.0, -60.0), (85.0, -95.0), (45.0, -120.0), (45.0, -200.0), (0.0, -205.0)])
+    }
+}
+
+/// The slab of a long balcony with the mouldings under it. The top falls towards the street.
+fn balcony_section(support: StoneSupport, reach: f32, plain: bool) -> Vec<math.Vec2> {
+    let r = reach * 1000.0
+    let fall = SLAB_FALL * 1000.0
+    if plain {
+        return section_mm([
+            (0.0, 0.0), (r - 14.0, 2.0 - fall), (r - 3.0, -4.0 - fall), (r, -16.0 - fall), (r, -82.0), (r - 12.0, -94.0), (r - 26.0, -100.0),
+            (r - 34.0, -118.0), (r - 34.0, -164.0), (r - 80.0, -164.0), (r - 84.0, -150.0), (r - 100.0, -150.0), (r - 104.0, -160.0),
+            (150.0, -160.0), (150.0, -190.0), (118.0, -200.0), (80.0, -222.0), (52.0, -252.0), (40.0, -270.0), (0.0, -272.0),
+        ])
+    }
+    match support {
+        .Consoles => section_mm([
+            (0.0, 0.0), (r - 14.0, 2.0 - fall), (r - 3.0, -4.0 - fall), (r, -16.0 - fall), (r, -82.0), (r - 12.0, -94.0), (r - 26.0, -100.0),
+            (r - 34.0, -118.0), (r - 34.0, -184.0), (r - 84.0, -184.0), (r - 88.0, -164.0), (r - 104.0, -164.0), (r - 108.0, -176.0),
+            (196.0, -170.0), (196.0, -220.0), (176.0, -226.0), (159.0, -240.0), (144.0, -264.0), (133.0, -291.0), (120.0, -350.0),
+            (101.0, -350.0), (62.0, -486.0), (26.0, -625.0), (0.0, -626.0),
+        ])
+        .Modillions => section_mm([
+            (0.0, 0.0), (r - 18.0, 2.0 - fall), (r - 5.0, -5.0 - fall), (r, -18.0 - fall), (r, -80.0), (r - 14.0, -92.0), (r - 34.0, -104.0),
+            (r - 48.0, -124.0), (r - 48.0, -186.0), (r - 100.0, -186.0), (r - 104.0, -168.0), (r - 120.0, -168.0), (r - 124.0, -190.0),
+            (142.0, -190.0), (142.0, -430.0), (120.0, -436.0), (100.0, -452.0), (84.0, -474.0), (72.0, -496.0), (50.0, -500.0), (40.0, -560.0), (0.0, -562.0),
+        ])
+    }
+}
+
+fn string_section(height: f32, reach: f32) -> Vec<math.Vec2> {
+    let s = section_mm([
+        (0.0, 0.0), (92.0, -12.0), (100.0, -20.0), (100.0, -60.0), (85.0, -70.0), (80.0, -84.0), (70.0, -97.0), (56.0, -108.0),
+        (45.0, -115.0), (45.0, -178.0), (38.0, -186.0), (0.0, -200.0),
+    ])
+    scaled(s, reach / 0.1, height / 0.2)
+}
+
+fn single_balcony_section(reach: f32) -> Vec<math.Vec2> {
+    let r = reach * 1000.0
+    section_mm([
+        (0.0, 0.0), (r - 12.0, -4.0), (r, -14.0), (r, -58.0), (r - 14.0, -68.0), (r - 26.0, -72.0), (r - 34.0, -90.0), (r - 52.0, -108.0),
+        (r - 80.0, -120.0), (r - 88.0, -124.0), (r - 88.0, -146.0), (r - 110.0, -160.0), (0.0, -164.0),
+    ])
+}
+
+/// Cornice over a window, 150 high.
+fn window_cornice_section(reach: f32) -> Vec<math.Vec2> {
+    let r = reach * 1000.0
+    section_mm([
+        (0.0, 0.0), (r - 8.0, -8.0), (r, -16.0), (r, -30.0), (r - 14.0, -42.0), (r - 30.0, -60.0), (r - 42.0, -68.0), (r - 42.0, -94.0),
+        (r - 54.0, -96.0), (r - 92.0, -96.0), (r - 98.0, -108.0), (r - 112.0, -124.0), (r - 134.0, -136.0), (r - 140.0, -150.0), (0.0, -151.0),
+    ])
+}
+
+/// Window crown with a thin lip, a deep hollow and a swollen frieze.
+fn swollen_section() -> Vec<math.Vec2> {
+    section_mm([
+        (0.0, 26.0), (45.0, 22.0), (278.0, 0.0), (284.0, -10.0), (280.0, -39.0), (262.0, -58.0), (231.0, -87.0), (220.0, -110.0), (216.0, -126.0),
+        (176.0, -126.0), (164.0, -104.0), (132.0, -104.0), (118.0, -126.0), (118.0, -145.0), (124.0, -165.0), (161.0, -199.0), (178.0, -232.0),
+        (184.0, -271.0), (180.0, -314.0), (168.0, -351.0), (148.0, -390.0), (118.0, -424.0), (84.0, -455.0), (45.0, -482.0), (0.0, -500.0),
+    ])
+}
+
+/// Leaves out the points of a section that a far viewer cannot miss. The outline moves by less than 15 mm.
+fn for_detail(section: [math.Vec2], detail: Detail) -> Vec<math.Vec2> {
+    if detail == .Near { return section.to_vec() }
+    let out: Vec<math.Vec2> = [section[0]]
+    let from: u64 = 0
+    let last = section.len() - 1
+    while from < last {
+        // The furthest point that a straight line reaches without leaving the section.
+        let to = from + 1
+        for k in from + 2..=last {
+            let along = section[k].sub(section[from])
+            let length = std.f32.max(along.length(), 1e-6)
+            let fits = true
+            for q in from + 1..k {
+                let d = section[q].sub(section[from])
+                if (along.x * d.y - along.y * d.x).abs() / length > 0.015 { fits = false }
+            }
+            if fits { to = k }
+        }
+        out.push(section[to])
+        from = to
+    }
+    out
+}

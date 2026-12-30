@@ -1,0 +1,9 @@
+/// `textiles`: our woven carpets, runners, damask and doormat, from far, standing and 30 cm away, by day and by lamp.
+Package {
+    name: "textiles"
+    src: "."
+    entry: "textiles.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

@@ -1,0 +1,249 @@
+namespace building
+
+/// The covered way for carriages from the street door to the court. The origin is the left corner at the court end, on the
+/// paving: X runs right, Y up, and +Z towards the street. Both ends are open; the street door belongs to the facade.
+pub struct Passage {
+    pub width: f32 = 3.0
+    pub length: f32 = 8.0
+    pub height: f32 = 3.55
+    /// Openings in the left and right wall. Their `x` runs along Z.
+    pub left: Vec<StairDoorway> = []
+    pub right: Vec<StairDoorway> = []
+    /// Kerbs that keep wheels off the walls.
+    pub kerb: f32 = 0.27
+    /// Smooth stone for the wheels.
+    pub track: f32 = 0.4
+    /// From the middle of one track to the middle of the other.
+    pub gauge: f32 = 1.5
+}
+
+@derive(Copy)
+pub struct PassageColors {
+    pub wall: stage.Color = stage.Color { r: 1.0, g: 0.94, b: 0.83 }
+    pub ceiling: stage.Color = stage.Color { r: 0.98, g: 0.95, b: 0.88 }
+    pub iron: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+}
+
+/// Height of the kerbs, and of the step up into the hall.
+pub const PASSAGE_KERB: f32 = 0.12
+
+pub fn stair_passage(p: Passage, colors: PassageColors) -> StairKit {
+    let k = StairKit.new()
+    k.join(p.paving())
+    let wall = Maker.new(STONE)
+    let joint = Maker.new(STONE)
+    for right in [false, true] {
+        let f = if right {
+            Frame { origin: v3(p.width, 0.0, 0.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.NEG_X }
+        } else {
+            Frame { origin: v3(0.0, 0.0, p.length), x: math.Vec3.NEG_Z, y: math.Vec3.Y, z: math.Vec3.X }
+        }
+        let doors: Vec<StairDoorway> = if right { [d for d in p.right] } else { [StairDoorway { x: p.length - d.x, ..d } for d in p.left] }
+        stair_ashlar(mut wall, mut joint, f, p.length, p.height, doors)
+        // A plinth course that knees and wheels may knock.
+        let at: f32 = 0.0
+        let cuts: Vec<(f32, f32)> = []
+        for d in doors {
+            cuts.push((at, d.x - d.width * 0.5 - 0.12))
+            at = d.x + d.width * 0.5 + 0.12
+        }
+        cuts.push((at, p.length))
+        for (a, b) in cuts {
+            if b - a < 0.1 { continue }
+            wall.next_piece()
+            wall.sweep(Sweep { section: stair_section([(0.0, 0.0), (45.0, 0.0), (45.0, 430.0), (40.0, 440.0), (30.0, 446.0), (26.0, 460.0), (12.0, 474.0), (0.0, 476.0)]), path: [f.point(v3(a, PASSAGE_KERB - 0.02, 0.0)), f.point(v3(b, PASSAGE_KERB - 0.02, 0.0))] })
+        }
+    }
+    k.add(move joint.mesh, .Solid, stage.Color { r: colors.wall.r * 0.55, g: colors.wall.g * 0.52, b: colors.wall.b * 0.48 })
+    k.add(move wall.mesh, .Solid, colors.wall)
+
+    // The ceiling in bays between beams that are cased in plaster.
+    let top = Maker.new(PLASTER)
+    top.quad(v3(0.0, p.height, 0.0), v3(p.width, p.height, 0.0), v3(p.width, p.height, p.length), v3(0.0, p.height, p.length))
+    let bays = std.num.max(std.f32.round(p.length / 2.6).to_u64(), 1)
+    let beam: f32 = 0.3
+    for i in 0..bays {
+        let (z0, z1) = (p.length * i.to_f32() / bays.to_f32() + beam * 0.5, p.length * (i + 1).to_f32() / bays.to_f32() - beam * 0.5)
+        top.next_piece()
+        let corners: Vec<math.Vec3> = [v3(0.0, p.height, z0), v3(p.width, p.height, z0), v3(p.width, p.height, z1), v3(0.0, p.height, z1)]
+        top.sweep(Sweep {
+            section: stair_section([(0.0, -190.0), (10.0, -190.0), (12.0, -178.0), (20.0, -170.0), (22.0, -150.0), (30.0, -140.0), (38.0, -112.0), (56.0, -88.0), (84.0, -70.0), (92.0, -66.0), (96.0, -52.0), (108.0, -44.0), (110.0, -20.0), (118.0, -14.0), (118.0, 0.0)]),
+            section_closed: false,
+            path: corners,
+            path_closed: true,
+        })
+    }
+    for i in 0..=bays {
+        let z = p.length * i.to_f32() / bays.to_f32()
+        top.next_piece()
+        top.block(v3(-0.01, p.height - 0.19, std.f32.max(z - beam * 0.5, 0.0)), v3(p.width + 0.01, p.height + 0.01, std.f32.min(z + beam * 0.5, p.length)), 0.004)
+    }
+    k.add(move top.mesh, .Solid, colors.ceiling)
+
+    let guard = k.part(wheel_guard(), .Solid, colors.iron)
+    for (x, z, turn) in [(0.0f32, 0.0f32, 0.25f32), (p.width, 0.0f32, -0.25f32), (0.0f32, p.length, 0.25f32), (p.width, p.length, -0.25f32)] {
+        k.copies.push(StairCopy { part: guard, position: v3(x, 0.0, z + if z > 0.0 { -0.16 } else { 0.16 }), rotation: math.Quat.from_rotation_y(turn * TURN) })
+    }
+    k
+}
+
+/// Cast iron stump that leans against the wall and pushes wheels away. The origin is on the ground at the wall, which is
+/// behind -Z.
+pub fn wheel_guard() -> stage.Mesh {
+    let m = Maker.new(IRON)
+    m.crease = 0.8
+    let shape = [(0.175f32, 0.0f32), (0.18f32, 0.05f32), (0.155f32, 0.075f32), (0.135f32, 0.1f32), (0.128f32, 0.2f32), (0.115f32, 0.38f32), (0.12f32, 0.42f32), (0.125f32, 0.45f32), (0.115f32, 0.49f32), (0.085f32, 0.535f32), (0.04f32, 0.565f32), (0.0f32, 0.57f32)]
+    // Columns go up the outline and rows go around, so that the surface faces out.
+    let turned = StairGrid.new(shape.len())
+    for i in 0..15u64 {
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() / 14.0 - 0.5) * STAIR_PI)
+        for s in shape {
+            // The upper part leans back to the wall.
+            let back = s.1 * 0.1
+            turned.put(v3(s.0 * sn, s.1, s.0 * cs * 1.25 - back + 0.03), v2(s.0 * i.to_f32() * 0.2, s.1), 1.0)
+        }
+    }
+    m.stair_grid(turned)
+    move m.mesh
+}
+
+/// Dressed stones in level courses with thin sunk joints, around openings.
+priv fn stair_ashlar(mut m: Maker, mut joint: Maker, f: Frame, long: f32, height: f32, doors: [StairDoorway]) {
+    let holes: Vec<Vec<math.Vec2>> = []
+    for d in doors {
+        let (a, b) = (d.x - d.width * 0.5, d.x + d.width * 0.5)
+        holes.push([v2(a, 0.0001), v2(b, 0.0001), v2(b, d.height), v2(a, d.height)])
+    }
+    let back = Frame { origin: f.point(v3(0.0, 0.0, -0.004)), ..f }
+    joint.polygon_with_holes([v2(0.0, 0.0), v2(long, 0.0), v2(long, height), v2(0.0, height)], holes, back, true)
+    let rows = std.f32.round(height / 0.33).to_u64()
+    let count = std.f32.round(long / 0.8).to_u64()
+    for r in 0..rows {
+        let (low, high) = (height * r.to_f32() / rows.to_f32(), height * (r + 1).to_f32() / rows.to_f32())
+        for i in 0..=count {
+            let shift: f32 = if r % 2 == 0 { 0.0 } else { 0.5 }
+            let (a, b) = (std.f32.max((i.to_f32() - shift) / count.to_f32() * long, 0.0), std.f32.min((i.to_f32() + 1.0 - shift) / count.to_f32() * long, long))
+            if b - a < 0.01 { continue }
+            // What a door leaves of this stone: a piece on either side and one above.
+            let left: Vec<(f32, f32, f32)> = [(a, b, low)]
+            for d in doors {
+                if d.height <= low { continue }
+                let (x0, x1) = (d.x - d.width * 0.5, d.x + d.width * 0.5)
+                let next: Vec<(f32, f32, f32)> = []
+                for q in left {
+                    if q.1 <= x0 || q.0 >= x1 {
+                        next.push(q)
+                        continue
+                    }
+                    if q.0 < x0 { next.push((q.0, x0, q.2)) }
+                    if d.height < high { next.push((std.f32.max(q.0, x0), std.f32.min(q.1, x1), d.height)) }
+                    if q.1 > x1 { next.push((x1, q.1, q.2)) }
+                }
+                left = next
+            }
+            for q in left { if q.1 - q.0 > 0.012 && high - q.2 > 0.012 { m.stair_stone(f, v2(q.0 + 0.0025, q.2 + 0.0025), v2(q.1 - 0.0025, high - 0.0025), -0.004, 0.0, 0.003) } }
+        }
+    }
+}
+
+/// The five faces of a stone that can be seen: a flat top at z = `high` with sloping edges down to `low`.
+priv fn Maker.stair_stone(mut m: Maker, f: Frame, a: math.Vec2, b: math.Vec2, low: f32, high: f32, edge: f32) {
+    m.next_piece()
+    let c = [v2(a.x, a.y), v2(b.x, a.y), v2(b.x, b.y), v2(a.x, b.y)]
+    let t = [v2(a.x + edge, a.y + edge), v2(b.x - edge, a.y + edge), v2(b.x - edge, b.y - edge), v2(a.x + edge, b.y - edge)]
+    m.quad(f.point(v3(t[0].x, t[0].y, high)), f.point(v3(t[1].x, t[1].y, high)), f.point(v3(t[2].x, t[2].y, high)), f.point(v3(t[3].x, t[3].y, high)))
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        m.quad(f.point(v3(c[i].x, c[i].y, low)), f.point(v3(c[j].x, c[j].y, low)), f.point(v3(t[j].x, t[j].y, high)), f.point(v3(t[i].x, t[i].y, high)))
+    }
+}
+
+/// Setts, two smooth wheel tracks, and kerbs.
+priv fn Passage.paving(p: Passage) -> StairKit {
+    let k = StairKit.new()
+    let up = Frame { origin: math.Vec3.ZERO, x: math.Vec3.X, y: math.Vec3.NEG_Z, z: math.Vec3.Y }
+    let bed = Maker.new(STONE)
+    bed.quad(v3(0.0, -0.014, p.length), v3(p.width, -0.014, p.length), v3(p.width, -0.014, 0.0), v3(0.0, -0.014, 0.0))
+    k.add(move bed.mesh, .Solid, stage.Color { r: 0.3, g: 0.28, b: 0.25 })
+    let middle = p.width * 0.5
+    let (track_in, track_out) = (p.gauge * 0.5 - p.track * 0.5, p.gauge * 0.5 + p.track * 0.5)
+    // One metre of setts, repeated.
+    let meters = std.f32.ceil(p.length).to_u64()
+    let unit = p.length / meters.to_f32()
+    let setts = Maker.new(GRANITE)
+    let rows: u64 = 9
+    let bands: Vec<(f32, f32)> = [(p.kerb, middle - track_out), (middle - track_in, middle + track_in), (middle + track_out, p.width - p.kerb)]
+    for band in 0..bands.len() {
+        let (a, b) = bands[band]
+        if b - a < 0.05 { continue }
+        for r in 0..rows {
+            let n = std.num.max(std.f32.round((b - a) / 0.165).to_u64(), 1)
+            for i in 0..=n {
+                let shift: f32 = if r % 2 == 0 { 0.0 } else { 0.5 }
+                let x0 = std.f32.max(a + (i.to_f32() - shift) / n.to_f32() * (b - a) + if i > 0 { stair_wobble(i, r, band) } else { 0.0 }, a)
+                let x1 = std.f32.min(a + (i.to_f32() + 1.0 - shift) / n.to_f32() * (b - a) + if i < n { stair_wobble(i + 1, r, band) } else { 0.0 }, b)
+                if x1 - x0 < 0.03 { continue }
+                let (z0, z1) = (unit * r.to_f32() / rows.to_f32(), unit * (r + 1).to_f32() / rows.to_f32())
+                let top = -0.001 - stair_luck(i + 77, r + band * 9) * 0.005
+                setts.stair_stone(up, v2(x0 + 0.004, 0.004 - z1), v2(x1 - 0.004, -z0 - 0.004), -0.016, top, 0.009)
+            }
+        }
+    }
+    let part = k.part(move setts.mesh, .Solid, stage.Color { r: 0.85, g: 0.83, b: 0.8 })
+    for i in 0..meters { k.copies.push(StairCopy { part, position: v3(0.0, 0.0, unit * i.to_f32()), seed: i.to_u32() }) }
+    let slabs = Maker.new(GRANITE)
+    let long = std.f32.round(p.length / 1.15).to_u64()
+    for side in [-1.0f32, 1.0f32] {
+        let x = middle + side * p.gauge * 0.5
+        for i in 0..long {
+            let (z0, z1) = (p.length * i.to_f32() / long.to_f32(), p.length * (i + 1).to_f32() / long.to_f32())
+            slabs.stair_stone(up, v2(x - p.track * 0.5 + 0.003, -z1 + 0.002), v2(x + p.track * 0.5 - 0.003, -z0 - 0.002), -0.016, 0.002, 0.004)
+            let kerb = if side < 0.0 { 0.0f32 } else { p.width - p.kerb }
+            slabs.next_piece()
+            slabs.block(v3(kerb, -0.02, z0 + 0.0015), v3(kerb + p.kerb, PASSAGE_KERB, z1 - 0.0015), 0.012)
+        }
+    }
+    k.add(move slabs.mesh, .Solid, stage.Color { r: 1.25, g: 1.22, b: 1.16 })
+    k
+}
+
+/// No two setts are cut to the same width.
+priv fn stair_wobble(i: u64, row: u64, band: u64) -> f32 { (stair_luck(i + row * 31, band + 5) - 0.5) * 0.02 }
+
+/// Letter boxes in an oak case, for a present-day scene only: houses before 1914 had none. The origin is on the wall in the
+/// middle of the lower edge, and +Z comes out of the wall.
+pub fn letter_boxes(columns: u64, rows: u64) -> StairKit {
+    let k = StairKit.new()
+    let (wide, tall, deep): (f32, f32, f32) = (0.26, 0.26, 0.34)
+    let (w, h) = (wide * columns.to_f32() + 0.05, tall * rows.to_f32() + 0.05)
+    let case = Maker.new(OAK)
+    case.block(v3(-w * 0.5, 0.0, 0.0), v3(w * 0.5, h, deep - 0.022), 0.002)
+    // A frame around the doors, and a small cornice.
+    for x in [-w * 0.5, w * 0.5 - 0.025] { case.block_on(Frame { origin: math.Vec3.ZERO, x: math.Vec3.Y, y: math.Vec3.NEG_X, z: math.Vec3.Z }, v3(0.0, -x - 0.025, deep - 0.03), v3(h, -x, deep), 0.002) }
+    for y in [0.0f32, h - 0.025] { case.block(v3(-w * 0.5, y, deep - 0.03), v3(w * 0.5, y + 0.025, deep), 0.002) }
+    case.sweep(Sweep { section: stair_section([(0.0, 0.0), (4.0, 0.0), (8.0, 10.0), (18.0, 18.0), (22.0, 20.0), (22.0, 32.0), (0.0, 34.0)]), path: [v3(-w * 0.5, h, 0.0), v3(-w * 0.5, h, deep), v3(w * 0.5, h, deep), v3(w * 0.5, h, 0.0)] })
+    case.block(v3(-w * 0.5, h, 0.0), v3(w * 0.5, h + 0.032, deep), 0.0)
+    k.add(move case.mesh, .Solid, stage.Color { r: 0.8, g: 0.62, b: 0.48 })
+    let door = Maker.new(OAK)
+    door.block(v3(-wide * 0.5 + 0.0015, 0.0015, deep - 0.022), v3(wide * 0.5 - 0.0015, tall - 0.0015, deep - 0.004), 0.002)
+    door.stair_panel(Frame.at(v3(0.0, 0.0, deep - 0.004)), [v2(-0.1, 0.03), v2(0.1, 0.03)], [v2(-0.1, tall - 0.03), v2(0.1, tall - 0.03)], stair_section([(8.0, 0.0), (8.0, 3.0), (4.0, 6.0), (-2.0, 5.0), (-6.0, 2.0), (-8.0, 0.0)]))
+    let doors = k.part(move door.mesh, .Solid, stage.Color { r: 0.9, g: 0.7, b: 0.54 })
+    let metal = Maker.new(BRASS)
+    let face = deep - 0.004
+    // Flap over the slot, name holder and lock.
+    metal.block(v3(-0.085, 0.165, face), v3(0.085, 0.205, face + 0.004), 0.0015)
+    metal.block(v3(-0.08, 0.196, face), v3(0.08, 0.203, face + 0.008), 0.002)
+    metal.stair_panel(Frame.at(v3(0.0, 0.0, face)), [v2(-0.04, 0.105), v2(0.04, 0.105)], [v2(-0.04, 0.128), v2(0.04, 0.128)], stair_section([(3.0, 0.0), (3.0, 3.0), (-1.0, 3.0), (-1.0, 0.0)]))
+    metal.lathe(stair_out(v3(0.0, 0.066, face)), stair_section([(10.0, 0.0), (10.0, 2.0), (7.0, 4.0), (0.0, 4.0)]), 18)
+    let brass = k.part(move metal.mesh, .Solid, stair_white())
+    let card = Maker.new(PAINT)
+    card.block(v3(-0.04, 0.105, face), v3(0.04, 0.128, face + 0.001), 0.0)
+    let name = k.part(move card.mesh, .Solid, stage.Color { r: 1.0, g: 0.97, b: 0.88 })
+    for c in 0..columns {
+        for r in 0..rows {
+            let position = v3((c.to_f32() + 0.5) * wide - wide * columns.to_f32() * 0.5, 0.025 + r.to_f32() * tall, 0.0)
+            for part in [doors, brass, name] { k.copies.push(StairCopy { part, position, seed: (c * 7 + r).to_u32() }) }
+        }
+    }
+    k
+}
