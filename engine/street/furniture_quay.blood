@@ -1,0 +1,115 @@
+namespace streets
+
+/// A bookseller's box on a river wall, shut for the night. y = 0 is the top of the wall and z = 0 its street face; the
+/// box is 2.0 long and reaches 0.75 back over the wall. No two are the same height, slope or green.
+pub fn book_box(seed: u32) -> Vec<Piece> {
+    let o = building.Frame {}
+    let (back, front) = (0.545 + chance(seed, 1) * 0.045, 0.285 + chance(seed, 2) * 0.055)
+    let (half, deep, lift) = (0.985f32, 0.70f32, 0.045f32)
+    let tilt = building.Frame.turned(building.v3(0.0, lift, 0.0), math.Quat.from_axis_angle(math.Vec3.Z, jitter(seed, 3, 0.006)))
+    let wood = building.Maker.new(DIRT)
+    for i in 0..3u64 {
+        let x = (i.to_f32() - 1.0) * 0.78 + jitter(seed, 5 + i.to_u32(), 0.05)
+        wood.block(building.v3(x - 0.03, 0.0, -deep), building.v3(x + 0.03, 0.045, 0.012 + jitter(seed, 8 + i.to_u32(), 0.02)), 0.003)
+        wood.next_piece()
+    }
+    let sides = building.Maker.new(STEEL)
+    let profile = [building.v2(0.0, 0.0), building.v2(deep, 0.0), building.v2(deep, back), building.v2(0.0, front)]
+    // The section lies in z and y, back over the wall.
+    slab(mut sides, profile, [], building.Frame { origin: tilt.point(building.v3(-half, 0.0, 0.0)), x: tilt.z.neg(), y: tilt.y, z: tilt.x }, half * 2.0, 0.004)
+    // The front is boards behind sheet: two seams and a frame.
+    for x in [-half + 0.02, -0.33, 0.33, half - 0.02] { sides.block_on(tilt, building.v3(x - 0.018, 0.012, 0.0), building.v3(x + 0.018, front - 0.012, 0.006), 0.002) }
+    for y in [0.022f32, front - 0.024] { sides.block_on(tilt, building.v3(-half, y - 0.016, 0.0), building.v3(half, y + 0.016, 0.007), 0.002) }
+
+    // The lid hangs over on every side and sags a little between its ends.
+    let lid = building.Maker.new(STEEL)
+    let slope = std.f32.atan2(back - front, deep)
+    let (s, c) = std.f32.sin_cos(slope)
+    let along = building.Frame { origin: tilt.point(building.v3(0.0, front, 0.0)), x: tilt.x, y: tilt.y.scale(s).sub(tilt.z.scale(c)), z: tilt.y.scale(c).add(tilt.z.scale(s)) }
+    let long = deep / c
+    let wide = half + 0.022
+    let count: u64 = 10
+    for i in 0..count {
+        let (a, b) = (-wide + 2.0 * wide * i.to_f32() / count.to_f32(), -wide + 2.0 * wide * (i + 1).to_f32() / count.to_f32())
+        let (za, zb) = (sagging(seed, a / wide), sagging(seed, b / wide))
+        let (low, high) = (-0.034f32, long + 0.012)
+        let top: f32 = 0.022
+        lid.quad(along.point(building.v3(a, low, za + top)), along.point(building.v3(b, low, zb + top)), along.point(building.v3(b, high, zb + top)), along.point(building.v3(a, high, za + top)))
+        lid.quad(along.point(building.v3(a, low, za - 0.012)), along.point(building.v3(b, low, zb - 0.012)), along.point(building.v3(b, low, zb + top)), along.point(building.v3(a, low, za + top)))
+        lid.quad(along.point(building.v3(b, high, zb - 0.012)), along.point(building.v3(a, high, za - 0.012)), along.point(building.v3(a, high, za + top)), along.point(building.v3(b, high, zb + top)))
+        lid.quad(along.point(building.v3(a, low, za - 0.012)), along.point(building.v3(a, high, za - 0.012)), along.point(building.v3(b, high, zb - 0.012)), along.point(building.v3(b, low, zb - 0.012)))
+    }
+    for side in [-1.0f32, 1.0f32] {
+        let x = side * wide
+        lid.block_on(along, building.v3(x - 0.004, -0.034, -0.026), building.v3(x + 0.004, long + 0.012, 0.0245), 0.001)
+        // A folded seam near each end.
+        lid.block_on(along, building.v3(side * wide * 0.36 - 0.006, -0.034, 0.012), building.v3(side * wide * 0.36 + 0.006, long + 0.010, 0.028), 0.002)
+    }
+    let iron = building.Maker.new(STEEL)
+    let steel = building.Maker.new(STEEL)
+    // One long bar across the front, held by two loops, with a padlock.
+    let bar = front * 0.55
+    iron.block_on(tilt, building.v3(-half + 0.05, bar - 0.018, 0.014), building.v3(half - 0.05, bar + 0.018, 0.020), 0.0015)
+    for x in [-0.62f32, 0.62f32] {
+        iron.block_on(tilt, building.v3(x - 0.018, bar - 0.045, 0.004), building.v3(x + 0.018, bar + 0.045, 0.011), 0.0015)
+        iron.block_on(tilt, building.v3(x - 0.006, bar - 0.030, 0.010), building.v3(x + 0.006, bar + 0.030, 0.034), 0.0015)
+        let hang = building.Frame.turned(tilt.point(building.v3(x, bar - 0.030, 0.030)), math.Quat.from_axis_angle(math.Vec3.Z, jitter(seed + x.abs().to_u32(), 12, 0.15)))
+        let bow: Vec<math.Vec3> = [building.v3(-0.013, -0.03, 0.0)]
+        for p in building.arc(building.v2(0.0, -0.002), 0.013, std.f32.PI, 0.0, 6) { bow.push(p.extend(0.0)) }
+        bow.push(building.v3(0.013, -0.03, 0.0))
+        let shackle = building.Maker.new(STEEL)
+        shackle.tube(bow, 0.0035, 7, math.Vec3.Z)
+        shackle.block(building.v3(-0.021, -0.064, -0.009), building.v3(0.021, -0.028, 0.009), 0.003)
+        steel.append(shackle.mesh, hang)
+    }
+    // Flat iron legs come down the face of the wall.
+    for x in [-0.86f32, 0.86f32] {
+        let foot = -0.62 - chance(seed, 20 + (x + 1.0).to_u32()) * 0.18
+        iron.block(building.v3(x - 0.02, foot, 0.012), building.v3(x + 0.02, lift + 0.10, 0.018), 0.0015)
+        iron.block(building.v3(x - 0.02, foot, 0.012), building.v3(x + 0.02, foot + 0.006, 0.070), 0.0015)
+    }
+    let pen = building.Maker.new(FILM)
+    let other = building.Maker.new(FILM)
+    for i in 0..1 + (chance(seed, 13) * 3.0).to_u32() {
+        let k = seed * 19 + i
+        let x = jitter(k, 6, 0.6)
+        if chance(k, 7) < 0.5 { scribble(mut pen, k, 0.12 + chance(k, 8) * 0.06) { a, b => tilt.point(building.v3(x + a, front * 0.5 + b, 0.0215)) } }
+        else { scribble(mut other, k, 0.12 + chance(k, 8) * 0.06) { a, b => tilt.point(building.v3(x + a, front * 0.5 + b, 0.0215)) } }
+    }
+    // Dust and droppings on the lid, moss where water stays under it.
+    let dust = building.Maker.new(DIRT)
+    for i in 0..26u32 {
+        let k = seed * 29 + i
+        let r = 0.004 + chance(k, 1) * chance(k, 2) * 0.013
+        blot(mut dust, k, jitter(k, 3, 0.92), 0.02 + chance(k, 4) * (long - 0.06), r, r * (0.8 + chance(k, 5) * 1.8), jitter(k, 6, 0.4), 11) { a, b => along.point(building.v3(a, b, 0.0235 + sagging(seed, a / wide))) }
+    }
+    let moss = building.Maker.new(DIRT)
+    for i in 0..70u32 {
+        // Small tufts crowd together under the ends of the box, where water runs off, and thin out downwards.
+        let k = seed * 331 + i
+        let side = if chance(k, 1) < 0.5 { -1.0f32 } else { 1.0f32 }
+        let down = chance(k, 2) * chance(k, 5) * 0.17
+        let r = 0.005 + chance(k, 3) * 0.012 * (1.0 - down * 3.0)
+        blot(mut moss, k, side * (0.90 + jitter(k, 6, 0.09) * (1.0 - down * 4.0)), -0.030 - down, r, r * (0.7 + chance(k, 4) * 0.8), 0.0, 9) { a, b => building.v3(a, b, 0.0015) }
+    }
+    let k = 0.75 + chance(seed, 14) * 0.7
+    let blue = chance(seed, 15)
+    let green = rgb(0.0075 * k + 0.004, 0.044 * k + 0.004, (0.026 + blue * 0.016) * k + 0.004)
+    // Sun and rain bleach the lid far more than the sides.
+    let pale = 0.25 + chance(seed, 16) * 0.6
+    let faded = rgb(green.r + (0.075 - green.r) * pale, green.g + (0.135 - green.g) * pale, green.b + (0.120 - green.b) * pale)
+    let out: Vec<Piece> = []
+    put_piece(mut out, wood, rgb(0.20, 0.165, 0.120), o)
+    put_piece(mut out, sides, green, o)
+    put_piece(mut out, lid, faded, o)
+    put_piece(mut out, iron, rgb(green.r * 0.8, green.g * 0.8, green.b * 0.8), o)
+    put_piece(mut out, steel, rgb(0.34, 0.29, 0.18), o)
+    put_piece(mut out, pen, rgb(0.45, 0.46, 0.46), o)
+    put_piece(mut out, other, rgb(0.30, 0.42, 0.06), o)
+    put_piece(mut out, dust, rgb(0.27, 0.28, 0.25), o)
+    put_piece(mut out, moss, rgb(0.085, 0.080, 0.045), o)
+    out
+}
+
+/// How low a lid hangs at `x`, from -1 to 1 along it.
+priv fn sagging(seed: u32, x: f32) -> f32 { (0.002 + chance(seed, 17) * 0.012) * (x * x - 1.0) + 0.003 * std.f32.sin(x * 7.0 + chance(seed, 18) * 6.0) }

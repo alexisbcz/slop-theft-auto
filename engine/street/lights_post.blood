@@ -1,0 +1,185 @@
+namespace streets
+
+// The eight-sided steel post that carries light signals, and what a street does to it.
+
+/// What the top of a post carries.
+@derive(Copy, Eq)
+pub enum PostTop {
+    /// A flat cap.
+    Cap
+    /// A thin tube, with a head hung beside it.
+    Tube
+    /// A collar for a head that stands on the post.
+    Collar
+}
+
+/// Usual heights in metres: a post for drivers, and one for people or cycles only.
+pub const POST_TALL: f32 = 3.10
+pub const POST_LOW: f32 = 2.30
+const TUBE_RADIUS: f32 = 0.040
+const TUBE_LENGTH: f32 = 0.70
+const COLLAR: f32 = 0.05
+
+/// From the axis to the middle of a face, above the foot sleeve. The post narrows evenly.
+priv fn post_radius(y: f32) -> f32 { 0.075 - (y - 0.372) / 2.728 * 0.007 }
+
+/// One of the eight faces: 0 looks at the reader, 2 to their right, 4 away from them, 6 to their left. `lift` is the
+/// distance from the paint.
+priv fn post_face(face: u64, y: f32, lift: f32) -> building.Frame {
+    let (s, c) = std.f32.sin_cos(face.to_f32() * 0.7853982)
+    let r = if y < 0.36 { 0.100f32 } else { post_radius(y) } + lift
+    building.Frame { origin: building.v3(s * r, y, c * r), x: building.v3(c, 0.0, -s), y: math.Vec3.Y, z: building.v3(s, 0.0, c) }
+}
+
+/// Eight faces with narrow bevels between them, seen from above. Goes from front to right.
+priv fn eight(r: f32) -> Vec<math.Vec2> {
+    let half = r * 0.41421356 - 0.005
+    let out: Vec<math.Vec2> = []
+    for i in 0..8u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 0.7853982)
+        for x in [-half, half] { out.push(building.v2(s * r + c * x, c * r - s * x)) }
+    }
+    out
+}
+
+/// Flat faces between rings of (radius, height).
+priv fn eight_sided(mut m: building.Maker, levels: [math.Vec2]) {
+    for k in 0..levels.len() - 1 {
+        let (a, b) = (eight(levels[k].x), eight(levels[k + 1].x))
+        let (ya, yb) = (levels[k].y, levels[k + 1].y)
+        for i in 0..a.len() {
+            let j = (i + 1) % a.len()
+            m.quad(building.v3(a[i].x, ya, a[i].y), building.v3(a[j].x, ya, a[j].y), building.v3(b[j].x, yb, b[j].y), building.v3(b[i].x, yb, b[i].y))
+        }
+    }
+}
+
+/// A post on the pavement. Its door is on face `door`; `seed` chooses stickers, chips and dirt.
+pub fn signal_post(top: PostTop, height: f32, door: u64, seed: u32) -> Vec<Piece> {
+    let m = building.Maker.new(STEEL)
+    let r = post_radius(height)
+    eight_sided(mut m, [mm2(100.0, 0.0), mm2(100.0, 350.0), mm2(92.0, 365.0), mm2(75.0, 372.0), building.v2(r, height - 0.004), building.v2(r - 0.004, height)])
+    let lid = eight(r - 0.004)
+    m.polygon([building.v2(p.y, p.x) for p in lid], building.Frame { origin: building.v3(0.0, height, 0.0), x: math.Vec3.Z, y: math.Vec3.X, z: math.Vec3.Y }, true)
+    m.next_piece()
+    // The door over the terminals, and pairs of small screws up one face.
+    let hatch = rounded(mm2(-25.0, 0.0), mm2(25.0, 400.0), 0.006, 3)
+    m.plate(hatch, post_face(door, 0.500, -0.001), 0.004)
+    for y in [0.540f32, 0.860f32] { bolt(mut m, post_face(door, y, 0.003), 0.006) }
+    for i in 0..4u32 {
+        let y = 1.05 + i.to_f32() * 0.42 + jitter(seed, 60 + i, 0.05)
+        if y + 0.05 < height { for d in [0.0f32, 0.035f32] { bolt(mut m, post_face(1, y + d, 0.0), 0.004) } }
+    }
+    let black = building.Maker.new(DIRT)
+    match top {
+        .Cap => {}
+        .Tube => {
+            m.lathe(building.Frame {}, [building.v2(0.052, height), building.v2(0.052, height + 0.012), building.v2(TUBE_RADIUS, height + 0.02), building.v2(TUBE_RADIUS, height + TUBE_LENGTH), building.v2(0.034, height + TUBE_LENGTH), building.v2(0.034, height + TUBE_LENGTH - 0.02)], 20)
+            // The tube is open at the top.
+            black.lathe(building.Frame {}, [building.v2(0.034, height + TUBE_LENGTH - 0.02), building.v2(0.0, height + TUBE_LENGTH - 0.02)], 16)
+            for y in [0.16f32, 0.58f32] { m.block(building.v3(-0.100, height + y, -0.022), building.v3(-0.020, height + y + 0.050, 0.022), 0.003) }
+        }
+        .Collar => m.lathe(building.Frame {}, [building.v2(0.062, height), building.v2(0.062, height + 0.014), building.v2(0.045, height + 0.018), building.v2(0.045, height + COLLAR + 0.03)], 20)
+    }
+
+    // Dirt splashed up the foot, with a ragged edge, and a ring where the paving meets the steel.
+    let foot = eight(0.1012)
+    for i in 0..foot.len() {
+        let j = (i + 1) % foot.len()
+        let (hi, hj) = (0.03 + chance(seed, 100 + i.to_u32()) * 0.06, 0.03 + chance(seed, 100 + j.to_u32()) * 0.06)
+        black.quad(building.v3(foot[i].x, 0.0, foot[i].y), building.v3(foot[j].x, 0.0, foot[j].y), building.v3(foot[j].x, hj, foot[j].y), building.v3(foot[i].x, hi, foot[i].y))
+    }
+    let ring: Vec<math.Vec2> = []
+    for i in 0..24u32 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / 24.0 * building.TURN)
+        let far = 0.118 + chance(seed, 130 + i) * 0.030
+        ring.push(building.v2(c * far, s * far))
+    }
+    black.polygon(ring, building.Frame { origin: building.v3(0.0, 0.003, 0.0), x: math.Vec3.Z, y: math.Vec3.X, z: math.Vec3.Y }, true)
+
+    let steel = building.Maker.new(STEEL)
+    let bands: Vec<f32> = [1.36 + jitter(seed, 70, 0.04), height - 0.075]
+    if chance(seed, 71) > 0.4 { bands.push(2.42 + jitter(seed, 72, 0.1)) }
+    for y in bands {
+        if y > height - 0.03 { continue }
+        let at = post_radius(y) + 0.0012
+        eight_sided(mut steel, [building.v2(at - 0.001, y), building.v2(at, y), building.v2(at, y + 0.019), building.v2(at - 0.001, y + 0.019)])
+        steel.block_on(post_face(5, y + 0.0095, 0.0), building.v3(-0.012, -0.013, 0.0), building.v3(0.012, 0.013, 0.006), 0.001)
+    }
+
+    let out: Vec<Piece> = [
+        Piece { mesh: m.mesh, tint: SIGNAL_BROWN },
+        Piece { mesh: black.mesh, tint: rgb(0.018, 0.016, 0.014) },
+        Piece { mesh: steel.mesh, tint: rgb(0.42, 0.42, 0.41) },
+    ]
+    for p in stickers(height, door, seed) { out.push(Piece { mesh: p.mesh.clone(), tint: p.tint }) }
+    out
+}
+
+priv fn bolt(mut m: building.Maker, face: building.Frame, radius: f32) {
+    let axis = building.Frame { origin: face.origin, x: face.x, y: face.z, z: face.y.neg() }
+    m.lathe(axis, [building.v2(radius, 0.0), building.v2(radius * 0.9, radius * 0.4), building.v2(0.0, radius * 0.5)], 8)
+}
+
+/// Paper and film at hand height, what was left when some of it was torn off, and chips down to the primer.
+priv fn stickers(height: f32, door: u64, seed: u32) -> Vec<Piece> {
+    let paper = building.Maker.new(DIRT)
+    let film = building.Maker.new(FILM)
+    let ink = building.Maker.new(FILM)
+    let chips = building.Maker.new(DIRT)
+    for i in 0..7u32 {
+        let n = 200 + i * 40
+        let face = (chance(seed, n) * 8.0).to_u64() % 8
+        let y = 1.10 + chance(seed, n + 1) * 0.85
+        if y + 0.12 > height || (face == door && y < 1.2) { continue }
+        // Each lies a little higher than the one before, so that overlaps stay clean.
+        let at = tilted(post_face(face, y, 0.0009 + i.to_f32() * 0.0002), jitter(seed, n + 2, 0.12))
+        let (w, h) = (0.018 + chance(seed, n + 3) * 0.009, 0.020 + chance(seed, n + 4) * 0.035)
+        if i < 3 {
+            // A torn corner of a poster.
+            let edge: Vec<math.Vec2> = []
+            for k in 0..14u32 {
+                let (s, c) = std.f32.sin_cos(k.to_f32() / 14.0 * building.TURN)
+                let far = 0.62 + chance(seed, n + 5 + k) * 0.38
+                edge.push(building.v2(c * w * far, s * h * 1.2 * far))
+            }
+            paper.polygon(edge, at, true)
+            continue
+        }
+        film.polygon(rounded(building.v2(-w, -h), building.v2(w, h), 0.003, 2), at, true)
+        let over = building.Frame { origin: at.origin.add(at.z.scale(0.0001)), ..at }
+        if chance(seed, n + 20) > 0.45 {
+            ink.polygon(building.rectangle(building.v2(-w * 0.86, h * 0.1), building.v2(w * 0.86, h * 0.86)), over, true)
+            for k in 0..3u64 { ink.polygon(building.rectangle(building.v2(-w * 0.8, -h * (0.2 + k.to_f32() * 0.22)), building.v2(w * (0.8 - k.to_f32() * 0.25), -h * (0.1 + k.to_f32() * 0.22))), over, true) }
+        } else {
+            ink.polygon(building.circle(building.v2(0.0, h * 0.15), w * 0.62, 14), over, true)
+        }
+    }
+    for i in 0..9u32 {
+        let n = 600 + i * 20
+        let y = 0.42 + chance(seed, n) * (height - 0.55)
+        let at = post_face((chance(seed, n + 1) * 8.0).to_u64() % 8, y, 0.0007)
+        let x = jitter(seed, n + 2, 0.018)
+        let size = 0.003 + chance(seed, n + 3) * 0.007
+        let edge: Vec<math.Vec2> = []
+        for k in 0..6u32 {
+            let (s, c) = std.f32.sin_cos(k.to_f32() / 6.0 * building.TURN)
+            let far = size * (0.5 + chance(seed, n + 4 + k) * 0.5)
+            edge.push(building.v2(x + c * far, s * far * 1.7))
+        }
+        chips.polygon(edge, at, true)
+    }
+    let inks = [rgb(0.42, 0.03, 0.03), rgb(0.03, 0.10, 0.30), rgb(0.50, 0.32, 0.02)]
+    [
+        Piece { mesh: paper.mesh, tint: rgb(0.42, 0.40, 0.35) },
+        Piece { mesh: film.mesh, tint: rgb(0.62, 0.62, 0.60) },
+        Piece { mesh: ink.mesh, tint: inks[(seed % 3).to_u64()] },
+        Piece { mesh: chips.mesh, tint: rgb(0.20, 0.19, 0.18) },
+    ]
+}
+
+/// A frame turned in its own plane.
+priv fn tilted(f: building.Frame, turn: f32) -> building.Frame {
+    let (s, c) = std.f32.sin_cos(turn)
+    building.Frame { x: f.x.scale(c).add(f.y.scale(s)), y: f.y.scale(c).sub(f.x.scale(s)), ..f }
+}

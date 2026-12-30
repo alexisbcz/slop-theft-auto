@@ -1,0 +1,10 @@
+namespace streets
+
+/// One mesh in one colour. Objects of several colours are lists of these.
+pub struct Piece {
+    pub mesh: stage.Mesh
+    pub tint: stage.Color
+    pub layer: stage.Layer = .Solid
+}
+
+priv fn rgb(r: f32, g: f32, b: f32) -> stage.Color { stage.Color { r, g, b } }

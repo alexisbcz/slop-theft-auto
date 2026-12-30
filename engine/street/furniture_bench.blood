@@ -1,0 +1,144 @@
+namespace streets
+
+// The double bench: two seats back to back that share one board to lean on.
+
+priv const DEEP_GREEN: stage.Color = stage.Color { r: 0.0060, g: 0.038, b: 0.0245 }
+
+/// The right half of an outline, from its foot to its top, joined to its mirror image.
+priv fn mirrored_mm(flat: [f32]) -> Vec<math.Vec2> {
+    let out = turned_mm(flat)
+    let n = out.len()
+    for i in 0..n {
+        let p = out[n - 1 - i]
+        if p.x > 0.0005 { out.push(building.v2(-p.x, p.y)) }
+    }
+    out
+}
+
+/// One cast end, on the plane of `f`, whose x runs across the bench. Open between its scrolls, under the seats and up
+/// the back. The leaves and the shield are our own.
+priv fn bench_end(mut m: building.Maker, f: building.Frame) {
+    let thick: f32 = 0.032
+    let back = building.Frame { origin: f.point(building.v3(0.0, 0.0, thick * -0.5)), ..f }
+    // Foot: two round scrolls with open eyes and a pointed opening between them.
+    let foot = mirrored_mm([170.0, 14.0, 160.0, 32.0, 168.0, 52.0, 178.0, 72.0, 181.0, 94.0, 178.0, 116.0, 168.0, 136.0, 152.0, 150.0, 130.0, 158.0, 100.0, 168.0, 78.0, 184.0, 62.0, 206.0, 53.0, 230.0, 54.0, 260.0])
+    let gap = mirrored_mm([40.0, 36.0, 49.0, 60.0, 50.0, 92.0, 42.0, 124.0, 24.0, 152.0, 0.0, 168.0])
+    let eye = building.circle(building.v2(0.117, 0.092), 0.027, 11)
+    let other = building.circle(building.v2(-0.117, 0.092), 0.027, 11)
+    slab(mut m, foot, [gap, eye, other, building.circle(building.v2(0.0, 0.222), 0.015, 12)], back, thick, 0.003)
+    // Arms under the seats.
+    let arms = mirrored_mm([54.0, 260.0, 120.0, 263.0, 176.0, 272.0, 220.0, 300.0, 262.0, 338.0, 300.0, 350.0, 338.0, 348.0, 352.0, 360.0, 354.0, 378.0, 344.0, 394.0, 366.0, 400.0, 368.0, 409.5, 80.0, 409.5, 80.0, 452.0, 77.0, 466.0])
+    let openings: Vec<Vec<math.Vec2>> = []
+    for side in [-1.0f32, 1.0f32] {
+        openings.push(building.circle(building.v2(side * 0.126, 0.338), 0.036, 12))
+        openings.push(building.circle(building.v2(side * 0.212, 0.360), 0.020, 10))
+    }
+    slab(mut m, arms, openings, back, thick, 0.003)
+    // The upright: a long opening, then the narrow loop that holds the board.
+    let upright = mirrored_mm([77.0, 466.0, 60.0, 475.0, 54.0, 496.0, 60.0, 514.0, 68.0, 526.0, 53.0, 647.0, 38.0, 768.0, 48.0, 780.0, 60.0, 792.0, 60.0, 806.0, 46.0, 820.0, 39.0, 896.0, 33.0, 960.0, 27.0, 982.0, 15.0, 996.0, 0.0, 1000.0])
+    let long = mirrored_mm([20.0, 540.0, 38.0, 556.0, 37.0, 590.0, 26.0, 680.0, 17.0, 744.0, 0.0, 758.0])
+    let loop_hole = mirrored_mm([17.5, 829.0, 17.5, 935.0, 14.0, 954.0, 0.0, 966.0])
+    slab(mut m, upright, [long, loop_hole], back, thick, 0.003)
+    for face in [1.0f32, -1.0f32] {
+        // Relief, the same on both faces.
+        let g = building.Frame { origin: f.point(building.v3(0.0, 0.0, face * thick * 0.5)), x: f.x.scale(face), y: f.y, z: f.z.scale(face) }
+        for side in [-1.0f32, 1.0f32] {
+            let turns = if side > 0.0 { -1.35f32 } else { 1.35 }
+            let from = if side > 0.0 { 2.2f32 } else { 0.94 }
+            relief(mut m, g, spiral(building.v2(side * 0.117, 0.092), 0.057, 0.034, from, turns, 11), 0.010, 0.0055)
+            relief(mut m, g, building.arc(building.v2(side * 0.126, 0.338), 0.042, 0.0, building.TURN, 8), 0.009, 0.005)
+            m.lathe(building.Frame { origin: g.point(building.v3(side * 0.052, 0.799, -0.004)), x: g.x, y: g.z, z: g.y.neg() }, turned_mm([13.0, 0.0, 12.0, 7.0, 0.0, 13.0]), 6)
+            m.lathe(building.Frame { origin: g.point(building.v3(side * 0.345, 0.372, -0.004)), x: g.x, y: g.z, z: g.y.neg() }, turned_mm([18.0, 0.0, 16.0, 8.0, 0.0, 14.0]), 6)
+            relief(mut m, g, [building.v2(side * 0.046, 0.532), building.v2(side * 0.0405, 0.600), building.v2(side * 0.030, 0.690), building.v2(side * 0.0235, 0.764)], 0.008, 0.0045)
+        }
+        let shield = mirrored_mm([0.0, 278.0, 18.0, 288.0, 34.0, 312.0, 40.0, 344.0, 40.0, 392.0, 44.0, 404.0, 24.0, 400.0, 0.0, 410.0])
+        slab(mut m, shield, [], building.Frame { origin: g.point(building.v3(0.0, 0.0, -0.001)), ..g }, 0.008, 0.002)
+        for y in [0.335f32, 0.360] { relief(mut m, building.Frame { origin: g.point(building.v3(0.0, 0.0, 0.007)), ..g }, [building.v2(-0.028, y), building.v2(0.028, y)], 0.009, 0.004) }
+    }
+    // Leaves fill the openings and are seen from both sides.
+    for face in [1.0f32, -1.0f32] {
+        let g = building.Frame { origin: f.point(building.v3(0.0, 0.0, face * 0.004)), x: f.x.scale(face), y: f.y, z: f.z.scale(face) }
+        for (turn, size) in [(0.0f32, 0.125f32), (0.65, 0.092), (-0.65, 0.092)] {
+            let (s, c) = std.f32.sin_cos(turn)
+            leaf(mut m, building.Frame { origin: g.point(building.v3(0.0, 0.034, 0.0)), x: g.x.scale(c).sub(g.y.scale(s)), y: g.y.scale(c).add(g.x.scale(s)), z: g.z }, size * 0.32, size, 0.0)
+        }
+        for (y, wide, tall) in [(0.532f32, 0.070f32, 0.090f32), (0.608, 0.058, 0.085), (0.680, 0.044, 0.080)] { leaf(mut m, building.Frame { origin: g.point(building.v3(0.0, y, 0.0)), ..g }, wide, tall, 0.0) }
+    }
+    // A flat iron sole joins the scrolls.
+    slab(mut m, round_box(0.20, 0.025, 0.004, 2), [], building.Frame { origin: f.origin, x: f.x, y: f.z.neg(), z: f.y }, 0.016, 0.002)
+}
+
+/// 2.25 long, 0.75 deep, 1.0 high, along x. Four slats to sit on, two on each side, and one board between them.
+pub fn double_bench(seed: u32) -> Vec<Piece> {
+    let iron = building.Maker.new(STEEL)
+    let ends = [-0.92f32, 0.92f32]
+    for x in ends {
+        bench_end(mut iron, building.Frame { origin: building.v3(x, 0.0, 0.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X.neg() })
+    }
+    let wood = building.Maker.new(STEEL)
+    let bare = building.Maker.new(DIRT)
+    let bolts = building.Maker.new(STEEL)
+    let flat = building.Frame { origin: math.Vec3.ZERO, x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }
+    for (i, z) in [(0u32, -0.297f32), (1, -0.145), (2, 0.145), (3, 0.297)] {
+        let k = seed * 23 + i
+        // Slats warp and are bolted down by hand.
+        let tilt = math.Quat.from_axis_angle(math.Vec3.X, jitter(k, 1, 0.012))
+        let at = building.v3(jitter(k, 2, 0.004), 0.410, z)
+        let g = building.Frame { origin: at, x: tilt.mul_vec3(flat.x), y: tilt.mul_vec3(flat.y), z: tilt.mul_vec3(flat.z) }
+        slab(mut wood, round_box(1.125, 0.070, 0.020, 2), [], g, 0.040, 0.004)
+        wood.next_piece()
+        for x in ends {
+            for y in [-0.035f32, 0.035f32] { bolts.lathe(building.Frame { origin: g.point(building.v3(x, y, 0.0398)), x: g.x, y: g.z, z: g.y.neg() }, turned_mm([9.5, 0.4, 0.0, 3.6]), 6) }
+        }
+        // Paint goes along the edges first, then in the middle where people slide.
+        for j in 0..11u32 {
+            let q = k * 101 + j
+            let edge = if chance(q, 1) < 0.5 { -1.0f32 } else { 1.0f32 }
+            let on_edge = chance(q, 2) < 0.7
+            let half = 0.006 + chance(q, 3) * chance(q, 4) * 0.11
+            let thin = if on_edge { 0.0014 + chance(q, 5) * 0.0035 } else { 0.0010 + chance(q, 5) * chance(q, 8) * 0.008 }
+            let y = if on_edge { edge * (0.0655 - thin) } else { jitter(q, 6, 0.055) }
+            blot(mut bare, q, jitter(q, 7, 1.08 - half), y, half, thin, 0.0, 7) { a, b => g.point(building.v3(a, b, 0.0405)) }
+        }
+    }
+    let board = building.Frame { origin: building.v3(0.0, 0.890, -0.015), ..building.Frame {} }
+    slab(mut wood, round_box(1.125, 0.055, 0.016, 2), [], board, 0.030, 0.004)
+    for face in [1.0f32, -1.0f32] {
+        let g = building.Frame { origin: building.v3(0.0, 0.890, face * 0.0155), x: building.v3(face, 0.0, 0.0), y: math.Vec3.Y, z: building.v3(0.0, 0.0, face) }
+        for j in 0..5u32 {
+            let q = seed * 107 + j + if face > 0.0 { 50 } else { 0 }
+            let half = 0.006 + chance(q, 3) * chance(q, 4) * 0.07
+            let thin = 0.0010 + chance(q, 5) * 0.0025
+            blot(mut bare, q, jitter(q, 7, 1.05 - half), if chance(q, 1) < 0.7 { 0.0505 - thin } else { jitter(q, 2, 0.045) }, half, thin, 0.0, 7) { a, b => g.point(building.v3(a, b, 0.0)) }
+        }
+    }
+    // Pigeons.
+    let white = building.Maker.new(DIRT)
+    for j in 0..3 + (chance(seed, 5) * 4.0).to_u32() {
+        let q = seed * 109 + j
+        let (x, z) = (jitter(q, 1, 1.0), (0.10 + chance(q, 2) * 0.22) * if chance(q, 3) < 0.5 { -1.0 } else { 1.0 })
+        if (z.abs() - 0.221).abs() < 0.022 { continue }
+        for d in 0..3u32 {
+            let r = 0.0035 + chance(q, 4 + d) * 0.009
+            blot(mut white, q + d, x + jitter(q, 8 + d, 0.012), -z + jitter(q, 11 + d, 0.008), r, r * 0.8, 0.3, 8) { a, b => building.v3(a, 0.4522, -b) }
+        }
+    }
+    let out: Vec<Piece> = []
+    for x in ends {
+        let ring: Vec<Piece> = []
+        footing(mut ring, seed + if x > 0.0 { 5 } else { 0 }, 0.025, 0.20, 0.004, 0.022)
+        for p in ring {
+            let m = building.Maker.new(DIRT)
+            m.append(p.mesh, building.Frame {})
+            put_piece(mut out, m, p.tint, building.Frame.at(building.v3(x, 0.0, 0.0)))
+        }
+    }
+    let paint = aged(DEEP_GREEN, seed)
+    put_piece(mut out, iron, paint, building.Frame {})
+    // Wood fades to a greyer green than iron.
+    put_piece(mut out, wood, rgb(paint.r * 1.2 + 0.006, paint.g * 1.10 + 0.004, paint.b * 1.2 + 0.006), building.Frame {})
+    put_piece(mut out, bare, rgb(0.150, 0.128, 0.098), building.Frame {})
+    put_piece(mut out, bolts, rgb(0.055, 0.075, 0.060), building.Frame {})
+    put_piece(mut out, white, rgb(0.42, 0.42, 0.38), building.Frame {})
+    out
+}

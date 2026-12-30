@@ -1,0 +1,424 @@
+namespace streets
+
+// Light signals: posts, heads, lenses. Every part stands on its origin and faces +Z, towards its reader. The road is
+// on the reader's left, -X. Lenses are parts of their own, so that a scene shows the lit or the unlit copy.
+
+/// Dark brown paint that has seen some sun.
+const SIGNAL_BROWN: stage.Color = stage.Color { r: 0.056, g: 0.046, b: 0.045 }
+const SIGNAL_BLACK: stage.Color = stage.Color { r: 0.006, g: 0.006, b: 0.007 }
+/// Lined with matt black, which still takes the colour of a lit lamp.
+const HOOD_INSIDE: stage.Color = stage.Color { r: 0.012, g: 0.012, b: 0.013 }
+
+@derive(Copy, Eq)
+pub enum LampColor { Red, Amber, Green }
+
+/// Linear light of a lit lamp, brightest part 1. Green leans to blue.
+pub fn LampColor.light(c: LampColor) -> stage.Color {
+    match c {
+        .Red => rgb(1.0, 0.015, 0.005)
+        .Amber => rgb(1.0, 0.197, 0.0)
+        .Green => rgb(0.0, 1.0, 0.30)
+    }
+}
+
+/// Tint that makes `building.GLOW` send out `color` times `strength`. Undoes the colour and strength of that material.
+/// `white` is added to every part, as when a camera is dazzled.
+priv fn glow(color: stage.Color, strength: f32, white: f32) -> stage.Color {
+    let k = strength / 9.0
+    rgb((color.r + white) * k, (color.g + white) * k / 0.80, (color.b + white) * k / 0.55)
+}
+
+priv fn mm2(x: f32, y: f32) -> math.Vec2 { building.v2(x * 0.001, y * 0.001) }
+
+/// A frame at `origin` whose lathe axis points at the reader.
+priv fn towards_reader(origin: math.Vec3) -> building.Frame {
+    building.Frame { origin, x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }
+}
+
+/// Rounded rectangle, counter-clockwise from the reader's side.
+priv fn rounded(low: math.Vec2, high: math.Vec2, radius: f32, steps: u64) -> Vec<math.Vec2> {
+    let quarter: f32 = 1.5707964
+    let out: Vec<math.Vec2> = []
+    for (x, y, from) in [
+        (high.x - radius, low.y + radius, -quarter),
+        (high.x - radius, high.y - radius, 0.0f32),
+        (low.x + radius, high.y - radius, quarter),
+        (low.x + radius, low.y + radius, quarter * 2.0),
+    ] {
+        for p in building.arc(building.v2(x, y), radius, from, from + quarter, steps) {
+            // Where two corners meet in a half circle they share a point.
+            if out.is_empty() || (out[out.len() - 1].distance(p) > 1e-5 && out[0].distance(p) > 1e-5) { out.push(p) }
+        }
+    }
+    out
+}
+
+/// The skin of a flat body, from back to front: each level is (how far in from the outline, z).
+priv fn skin(mut m: building.Maker, outline: [math.Vec2], levels: [math.Vec2]) {
+    let path = [building.v3(p.x, p.y, 0.0) for p in outline]
+    let section = [building.v2(-l.x, l.y) for l in levels]
+    m.sweep(building.Sweep { section: move section, section_closed: false, path: move path, path_closed: true, up: math.Vec3.Z, caps: false })
+}
+
+/// The plane across the reader's view at `x`: drawn with z to the right and y up, it faces the reader's left.
+priv fn from_the_side(x: f32) -> building.Frame {
+    building.Frame { origin: building.v3(x, 0.0, 0.0), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X.neg() }
+}
+
+priv fn facing_plane(z: f32) -> building.Frame { building.Frame.at(building.v3(0.0, 0.0, z)) }
+
+// ---- Vehicle head ----
+
+const HEAD_WIDTH: f32 = 0.350
+const HEAD_HEIGHT: f32 = 1.0
+/// Lens centres above the underside.
+pub const HEAD_LENSES: [f32; 3] = [0.165, 0.490, 0.815]
+const HEAD_DEPTH: f32 = 0.232
+const LENS_RADIUS: f32 = 0.100
+
+/// The big box for drivers, without hoods and lenses. Its underside is at y = 0 and its face at z = 0.
+pub fn vehicle_head() -> Vec<Piece> {
+    let m = building.Maker.new(STEEL)
+    let (low, high) = (building.v2(-HEAD_WIDTH * 0.5, 0.0), building.v2(HEAD_WIDTH * 0.5, HEAD_HEIGHT))
+    let outline = rounded(low, high, 0.035, 5)
+    // The back shell. Its lower back edge is cut away to clear the post.
+    skin(mut m, outline, [mm2(15.0, -232.0), mm2(5.0, -222.0), mm2(5.0, -172.0), mm2(5.0, -52.0), mm2(16.0, -52.0)])
+    m.polygon(rounded(building.v2(low.x + 0.015, 0.015), building.v2(high.x - 0.015, HEAD_HEIGHT - 0.015), 0.020, 5), facing_plane(-HEAD_DEPTH), false)
+    for v in mut m.mesh.vertices {
+        let behind = -0.1721 - v.position.z
+        if behind > 0.0 && v.position.y < 0.060 {
+            v.position.y = std.f32.max(v.position.y, behind)
+            if v.normal.y < -0.3 { v.normal = building.v3(v.normal.x, -0.7, -0.7).normalize_or_zero() }
+        }
+    }
+    m.next_piece()
+    skin(mut m, outline, [mm2(16.0, -48.0), mm2(0.0, -48.0), mm2(0.0, -6.0), mm2(1.8, -1.8), mm2(6.0, 0.0)])
+    m.polygon(rounded(building.v2(low.x + 0.006, 0.006), building.v2(high.x - 0.006, HEAD_HEIGHT - 0.006), 0.029, 5), facing_plane(0.0), true)
+    for y in [0.110f32, 0.890f32] {
+        for side in [-1.0f32, 1.0f32] {
+            let at = building.v3(side * 0.169, y, -0.130)
+            m.lathe(building.Frame { origin: at, x: building.v3(0.0, side, 0.0), y: building.v3(side, 0.0, 0.0), z: building.v3(0.0, 0.0, -1.0) }, [mm2(14.0, 0.0), mm2(14.0, 4.0), mm2(11.0, 6.0), mm2(0.0, 6.0)], 12)
+        }
+    }
+
+    let dark = building.Maker.new(DIRT)
+    // The joint between shell and face.
+    skin(mut dark, outline, [mm2(14.0, -53.0), mm2(14.0, -47.0)])
+    for y in HEAD_LENSES {
+        dark.lathe(towards_reader(building.v3(0.0, y, 0.0)), [mm2(120.0, 0.0), mm2(120.0, 7.0), mm2(116.0, 10.0), mm2(101.0, 10.0), mm2(99.0, 2.0)], 40)
+        for i in 0..4u64 {
+            let (s, c) = std.f32.sin_cos(0.785 + i.to_f32() * 1.5707964)
+            m.lathe(towards_reader(building.v3(s * 0.131, y + c * 0.131, 0.0)), [mm2(5.0, 0.0), mm2(4.5, 3.0), mm2(0.0, 3.5)], 8)
+        }
+    }
+    // Square holes in the plugs, for the key.
+    for y in [0.110f32, 0.890f32] {
+        for side in [-1.0f32, 1.0f32] {
+            let x = side * 0.1753
+            dark.block(building.v3(x - 0.0004, y - 0.004, -0.134), building.v3(x + 0.0004, y + 0.004, -0.126), 0.0)
+        }
+    }
+    [Piece { mesh: m.mesh, tint: SIGNAL_BROWN }, Piece { mesh: dark.mesh, tint: SIGNAL_BLACK }]
+}
+
+// ---- Hoods ----
+
+/// A bent sheet over a lens. Angles go round the lens from the top, positive to the reader's right. `reach` lists
+/// (height, how far out the free edge is there) from low to high, for the left and the right side.
+priv struct Hood {
+    angles: Vec<f32>
+    radius: f32
+    /// Sideways squeeze: the sheet is a little narrower than high.
+    squeeze: f32
+    /// How much the top falls for each metre outwards.
+    fall: f32
+    left: Vec<math.Vec2>
+    right: Vec<math.Vec2>
+}
+
+priv fn between(table: [math.Vec2], y: f32) -> f32 {
+    if y <= table[0].x { return table[0].y }
+    for i in 1..table.len() {
+        let (a, b) = (table[i - 1], table[i])
+        if y <= b.x { return std.f32.lerp(a.y, b.y, (y - a.x) / std.f32.max(b.x - a.x, 1e-6)) }
+    }
+    table[table.len() - 1].y
+}
+
+priv fn Hood.point(h: Hood, angle: f32, z: f32, thin: f32) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(angle)
+    let r = h.radius - thin
+    building.v3(r * s * h.squeeze, r * c - h.fall * z * std.f32.max(c, 0.0), z)
+}
+
+/// Where the sheet ends at this angle.
+priv fn Hood.end(h: Hood, angle: f32) -> f32 {
+    let table: [math.Vec2] = if angle < 0.0 { h.left } else { h.right }
+    let (near, far) = (0.0f32, 0.4f32)
+    for _i in 0..24u64 {
+        let z = (near + far) * 0.5
+        if z < between(table, h.point(angle, z, 0.0).y) { near = z } else { far = z }
+    }
+    near
+}
+
+priv fn Hood.pieces(h: Hood) -> Vec<Piece> {
+    let thin: f32 = 0.0025
+    let outside = building.Maker.new(STEEL)
+    let inside = building.Maker.new(DIRT)
+    for i in 0..h.angles.len() - 1 {
+        let (a, b) = (h.angles[i], h.angles[i + 1])
+        let (ea, eb) = (h.end(a), h.end(b))
+        let (na, nb) = (h.normal(a), h.normal(b))
+        let p = [h.point(a, 0.0, 0.0), h.point(a, ea, 0.0), h.point(b, eb, 0.0), h.point(b, 0.0, 0.0)]
+        let q = [h.point(a, 0.0, thin), h.point(a, ea, thin), h.point(b, eb, thin), h.point(b, 0.0, thin)]
+        let first = outside.mesh.vertices.len().to_u32()
+        for (at, n) in [(p[0], na), (p[1], na), (p[2], nb), (p[3], nb)] { let _ = outside.vertex(at, n, building.v2(at.x, at.z)) }
+        outside.triangle(first, first + 1, first + 2)
+        outside.triangle(first, first + 2, first + 3)
+        let start = inside.mesh.vertices.len().to_u32()
+        for (at, n) in [(q[0], na), (q[1], na), (q[2], nb), (q[3], nb)] { let _ = inside.vertex(at, n.neg(), building.v2(at.x, at.z)) }
+        inside.triangle(start, start + 2, start + 1)
+        inside.triangle(start, start + 3, start + 2)
+        // The cut edge, which catches the light.
+        outside.quad(p[1], q[1], q[2], p[2])
+    }
+    [Piece { mesh: outside.mesh, tint: SIGNAL_BROWN }, Piece { mesh: inside.mesh, tint: HOOD_INSIDE }]
+}
+
+priv fn Hood.normal(h: Hood, angle: f32) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(angle)
+    building.v3(s, c, h.fall * std.f32.max(c, 0.0)).normalize_or_zero()
+}
+
+/// The hood of one big lens, with its origin at the middle of the lens. Short towards the road on the left, so that
+/// drivers beside it still see the light; deep on the right, so that nobody on the pavement does.
+pub fn vehicle_hood() -> Vec<Piece> {
+    let angles: Vec<f32> = [-1.501, -1.43, -1.33, -1.2]
+    for i in 0..=22u64 { angles.push(-1.05 + i.to_f32() * 0.19) }
+    Hood {
+        angles: move angles,
+        radius: 0.143,
+        squeeze: 0.945,
+        fall: 0.195,
+        left: [mm2(10.0, 0.0), mm2(18.0, 259.0), mm2(35.0, 285.0), mm2(60.0, 298.0), mm2(86.0, 298.0)],
+        right: [mm2(-142.0, 10.0), mm2(-120.0, 202.0), mm2(-80.0, 234.0), mm2(-40.0, 239.0), mm2(18.0, 259.0), mm2(35.0, 285.0), mm2(60.0, 296.0), mm2(86.0, 298.0)],
+    }.pieces()
+}
+
+/// The short half tube over a lens of a low signal.
+pub fn small_hood() -> Vec<Piece> {
+    let edge = [mm2(0.0, 15.0), mm2(48.0, 60.0)]
+    Hood {
+        angles: [-1.6 + i.to_f32() * 0.2 for i in 0..=16u64],
+        radius: 0.0525,
+        squeeze: 1.0,
+        fall: 0.05,
+        left: edge.to_vec(),
+        right: edge.to_vec(),
+    }.pieces()
+}
+
+// ---- Lenses ----
+
+priv fn dome(radius: f32, proud: f32, r: f32) -> f32 {
+    let t = r / radius
+    0.003 + (proud - 0.003) * (1.0 - t * t)
+}
+
+/// An unlit lens: a clear grey dome over a fine net of rings and spokes. Its middle is the origin.
+pub fn dark_lens(radius: f32) -> Vec<Piece> {
+    let m = building.Maker.new(LENS)
+    let proud = radius * 0.25
+    m.lathe(towards_reader(math.Vec3.ZERO), [building.v2(radius * (1.0 - i.to_f32() / 5.0), dome(radius, proud, radius * (1.0 - i.to_f32() / 5.0))) for i in 0..=5u64], 32)
+    let net = building.Maker.new(LENS)
+    let (lift, line) = (radius * 0.012, radius * 0.013)
+    let rings: u64 = if radius > 0.06 { 9 } else { 6 }
+    for i in 1..=rings {
+        let r = radius * i.to_f32() / (rings + 1).to_f32()
+        net.lathe(towards_reader(building.v3(0.0, 0.0, lift)), [building.v2(r + line, dome(radius, proud, r + line)), building.v2(r - line, dome(radius, proud, r - line))], 24)
+    }
+    spokes(mut net, radius, 16, line * 0.6, 0.0)
+    [Piece { mesh: m.mesh, tint: rgb(0.070, 0.070, 0.072) }, Piece { mesh: net.mesh, tint: rgb(0.190, 0.190, 0.195) }]
+}
+
+/// Lines from the middle of a dome outwards, `half` wide at the middle and `spread` wider for each metre.
+priv fn spokes(mut m: building.Maker, radius: f32, count: u64, half: f32, spread: f32) {
+    let proud = radius * 0.25
+    let lift = radius * 0.012
+    for i in 0..count {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / count.to_f32() * building.TURN)
+        let (out, side) = (building.v3(s, c, 0.0), building.v3(c, -s, 0.0))
+        for k in 0..3u64 {
+            let (r0, r1) = (radius * (0.20 + k.to_f32() * 0.25), radius * (0.42 + k.to_f32() * 0.25))
+            let (w0, w1) = (r0 * spread + half, r1 * spread + half)
+            let p = out.scale(r0).add(building.v3(0.0, 0.0, dome(radius, proud, r0) + lift))
+            let q = out.scale(r1).add(building.v3(0.0, 0.0, dome(radius, proud, r1) + lift))
+            m.quad(p.sub(side.scale(w0)), p.add(side.scale(w0)), q.add(side.scale(w1)), q.sub(side.scale(w1)))
+        }
+    }
+}
+
+/// A lit lens: a glowing dome, and brighter rays that spread from its middle.
+pub fn lit_lens(radius: f32, color: LampColor) -> Vec<Piece> {
+    let proud = radius * 0.25
+    let m = building.Maker.new(building.GLOW)
+    m.lathe(towards_reader(math.Vec3.ZERO), [building.v2(radius * (1.0 - i.to_f32() / 5.0), dome(radius, proud, radius * (1.0 - i.to_f32() / 5.0))) for i in 0..=5u64], 32)
+    let rays = building.Maker.new(building.GLOW)
+    let lift: f32 = radius * 0.012
+    rays.lathe(towards_reader(building.v3(0.0, 0.0, lift)), [building.v2(radius * 0.13, dome(radius, proud, radius * 0.13)), building.v2(0.0, proud)], 12)
+    spokes(mut rays, radius, 18, radius * 0.008, 0.055)
+    [
+        Piece { mesh: m.mesh, tint: glow(color.light(), 0.55, 0.0) },
+        Piece { mesh: rays.mesh, tint: glow(color.light(), 1.7, 0.035) },
+    ]
+}
+
+/// A flat figure that is either clear glass or alight. `color` is empty for the unlit copy.
+priv fn figure(outline: [math.Vec2], size: f32, color: Option<LampColor>, grey: f32) -> Piece {
+    let m = building.Maker.new(if color is .Some(_) { building.GLOW } else { LENS })
+    let shape = [p.scale(size) for p in outline]
+    m.polygon(shape, facing_plane(0.0), true)
+    let tint = match color {
+        .Some(c) => glow(c.light(), 0.85, 0.01)
+        .None => rgb(grey, grey, grey * 0.97)
+    }
+    Piece { mesh: m.mesh, tint }
+}
+
+/// The lens of a signal for cycles: black, with a cycle that alone lets light through. Its middle is the origin.
+pub fn cycle_lens(color: Option<LampColor>) -> Vec<Piece> {
+    let m = building.Maker.new(LENS)
+    m.lathe(towards_reader(math.Vec3.ZERO), [mm2(45.0, 1.0), mm2(30.0, 2.5), mm2(0.0, 3.0)], 28)
+    let shape = cycle_figure().map { p => building.v2(p.x, p.y - 0.041) }
+    let f = figure(shape, 0.64, color, 0.16)
+    for v in mut f.mesh.vertices { v.position.z = 0.0042 }
+    [Piece { mesh: m.mesh, tint: SIGNAL_BLACK }, move f]
+}
+
+// ---- Low signal ----
+
+const LOW_WIDTH: f32 = 0.150
+const LOW_HEIGHT: f32 = 0.430
+const LOW_DEPTH: f32 = 0.165
+pub const LOW_LENSES: [f32; 3] = [0.078, 0.215, 0.352]
+const LOW_RADIUS: f32 = 0.045
+
+priv fn low_outline(inside: f32) -> Vec<math.Vec2> {
+    let half = LOW_WIDTH * 0.5 - inside
+    rounded(building.v2(-half, inside), building.v2(half, LOW_HEIGHT - inside), LOW_WIDTH * 0.5 - inside, 10)
+}
+
+/// The rounded capsule for the first driver, or for cycles. Underside at y = 0, face at z = 0, no hoods or lenses.
+pub fn low_head() -> Vec<Piece> {
+    let m = building.Maker.new(STEEL)
+    let outline = low_outline(0.0)
+    skin(mut m, outline, [mm2(16.0, -165.0), mm2(8.0, -157.0), mm2(6.0, -27.0), mm2(6.0, -25.0), mm2(0.0, -25.0), mm2(0.0, -8.0), mm2(2.4, -2.4), mm2(8.0, 0.0)])
+    m.polygon(low_outline(0.016), facing_plane(-LOW_DEPTH), false)
+    m.polygon(low_outline(0.008), facing_plane(0.0), true)
+    let dark = building.Maker.new(DIRT)
+    for y in LOW_LENSES {
+        dark.lathe(towards_reader(building.v3(0.0, y, 0.0)), [mm2(52.0, 0.0), mm2(52.0, 3.0), mm2(50.0, 4.0), mm2(46.5, 4.0), mm2(45.0, 0.5)], 28)
+        // Small rivets round each lens.
+        for i in 0..3u64 {
+            let (s, c) = std.f32.sin_cos(i.to_f32() * 2.0944 + 3.1415927)
+            m.lathe(towards_reader(building.v3(s * 0.058, y + c * 0.058, 0.0)), [mm2(3.0, 0.0), mm2(2.0, 1.0), mm2(0.0, 1.2)], 6)
+        }
+    }
+    [Piece { mesh: m.mesh, tint: SIGNAL_BROWN }, Piece { mesh: dark.mesh, tint: SIGNAL_BLACK }]
+}
+
+// ---- Signal for people ----
+
+const BOX: f32 = 0.340
+/// Middle of each window from the middle of the box: red on the left, green on the right.
+const WINDOW_X: f32 = 0.0715
+const WINDOW_LOW: f32 = 0.062
+/// From the face of the box back to the axis of its post.
+const BOX_TO_POST: f32 = 0.280
+
+priv fn box_outline(inside: f32) -> Vec<math.Vec2> {
+    let half = BOX * 0.5 - inside
+    rounded(building.v2(-half, inside), building.v2(half, BOX - inside), 0.0251 - inside, 5)
+}
+
+/// The square box with two windows, its hood and its brackets. Underside at y = 0, front lip at z = 0. The brackets
+/// reach back to a post whose axis is `BOX_TO_POST` behind the lip.
+pub fn people_head() -> Vec<Piece> {
+    let m = building.Maker.new(STEEL)
+    let outline = box_outline(0.0)
+    skin(mut m, outline, [mm2(14.0, -150.0), mm2(4.0, -140.0), mm2(4.0, -31.0), mm2(0.0, -29.0), mm2(0.0, -4.0), mm2(3.0, 0.0), mm2(14.0, 0.0), mm2(14.0, -18.0)])
+    m.polygon(box_outline(0.014), facing_plane(-0.150), false)
+    for (y, up) in [(BOX - 0.004, 1.0f32), (0.004f32, -1.0f32)] {
+        m.next_piece()
+        let axis = building.Frame { origin: building.v3(0.0, y, -0.075), x: math.Vec3.X, y: building.v3(0.0, up, 0.0), z: building.v3(0.0, 0.0, up) }
+        m.lathe(axis, [mm2(30.0, 0.0), mm2(30.0, 8.0), mm2(22.0, 40.0), mm2(16.0, 44.0), mm2(0.0, 44.0)], 16)
+        let level = y + up * 0.026
+        m.tube([building.v3(0.0, level, -0.075), building.v3(0.0, level, -BOX_TO_POST + 0.02)], 0.017, 12, math.Vec3.Y)
+    }
+    // Hood: two triangular cheeks and a lid.
+    m.next_piece()
+    let cheek = [mm2(-10.0, 32.0), mm2(0.0, 32.0), mm2(95.0, 322.0), mm2(100.0, 336.0), mm2(-10.0, 336.0)]
+    m.plate(cheek, from_the_side(-0.1525), 0.003)
+    m.plate(cheek, from_the_side(0.1555), 0.003)
+    m.block(building.v3(-0.1555, 0.3325, -0.010), building.v3(0.1555, 0.3355, 0.100), 0.0)
+
+    let dark = building.Maker.new(DIRT)
+    dark.polygon(cheek, from_the_side(-0.1520), false)
+    dark.polygon(cheek, from_the_side(0.1520), true)
+    dark.quad(building.v3(-0.152, 0.332, -0.01), building.v3(0.152, 0.332, -0.01), building.v3(0.152, 0.332, 0.098), building.v3(-0.152, 0.332, 0.098))
+    let holes: Vec<Vec<math.Vec2>> = []
+    for x in [-WINDOW_X, WINDOW_X] { holes.push(rounded(building.v2(x - 0.0565, WINDOW_LOW), building.v2(x + 0.0565, WINDOW_LOW + 0.230), 0.006, 2)) }
+    dark.polygon_with_holes(box_outline(0.014), holes, facing_plane(-0.018), true)
+    let glass = building.Maker.new(LENS)
+    for h in holes {
+        glass.polygon(h, facing_plane(-0.038), true)
+        let ring = h.clone()
+        ring.reverse()
+        dark.wall(ring, building.Frame {}, -0.038, -0.018)
+    }
+    m.lathe(towards_reader(building.v3(0.0, 0.040, -0.018)), [mm2(7.0, 0.0), mm2(6.0, 3.0), mm2(0.0, 4.0)], 10)
+    [
+        Piece { mesh: m.mesh, tint: SIGNAL_BROWN },
+        Piece { mesh: dark.mesh, tint: SIGNAL_BLACK },
+        Piece { mesh: glass.mesh, tint: rgb(0.008, 0.008, 0.009) },
+    ]
+}
+
+@derive(Copy, Eq)
+pub enum Figure { Waits, Walks }
+
+/// The person who waits or the one who walks, feet on the origin. Unlit figures are pale grey, not coloured.
+pub fn person_lens(who: Figure, lit: bool) -> Piece {
+    let walks = who is .Walks
+    let color: LampColor = if walks { .Green } else { .Red }
+    let shape = if walks { walking_figure() } else { standing_figure() }
+    figure(shape, 1.0, if lit { .Some(color) } else { .None }, 0.30)
+}
+
+// ---- Call box ----
+
+/// The small ivory box that makes the signal speak to blind people. Its back is at z = 0, its underside at y = 0, and
+/// the button is on the slope at the top.
+pub fn call_box() -> Vec<Piece> {
+    let m = building.Maker.new(ENAMEL)
+    // The side view, drawn with z to the right.
+    let side = [mm2(0.0, 0.0), mm2(72.0, 0.0), mm2(80.0, 8.0), mm2(80.0, 80.0), mm2(76.0, 89.0), mm2(36.0, 145.0), mm2(30.0, 150.0), mm2(0.0, 150.0)]
+    let inner = [mm2(0.0, 4.0), mm2(70.0, 4.0), mm2(76.0, 10.0), mm2(76.0, 78.0), mm2(72.0, 87.0), mm2(33.0, 142.0), mm2(28.0, 146.0), mm2(0.0, 146.0)]
+    m.wall(side, from_the_side(0.0), -0.031, 0.031)
+    m.polygon(inner, from_the_side(-0.035), true)
+    m.polygon(inner, from_the_side(0.035), false)
+    for i in 0..side.len() - 1 {
+        let (p, q, a, b) = (side[i], side[i + 1], inner[i], inner[i + 1])
+        m.quad(building.v3(0.031, p.y, p.x), building.v3(0.035, a.y, a.x), building.v3(0.035, b.y, b.x), building.v3(0.031, q.y, q.x))
+        m.quad(building.v3(-0.031, q.y, q.x), building.v3(-0.035, b.y, b.x), building.v3(-0.035, a.y, a.x), building.v3(-0.031, p.y, p.x))
+    }
+    // The slope runs from (80, 80) to (30, 150).
+    let along = building.v3(0.0, 0.814, -0.581)
+    let out = math.Vec3.X.cross(along)
+    let slope = building.Frame { origin: building.v3(0.0, 0.117, 0.0562), x: math.Vec3.X, y: along, z: out }
+    let dark = building.Maker.new(DIRT)
+    dark.polygon(rounded(mm2(-27.0, -30.0), mm2(27.0, 22.0), 0.004, 3), building.Frame { origin: slope.point(building.v3(0.0, 0.0, 0.0012)), ..slope }, true)
+    m.lathe(building.Frame { origin: slope.point(building.v3(0.0, -0.004, 0.001)), x: slope.x, y: slope.z, z: slope.y.neg() }, [mm2(14.0, 0.0), mm2(14.0, 3.0), mm2(12.0, 5.0), mm2(0.0, 6.0)], 20)
+    [Piece { mesh: m.mesh, tint: rgb(0.72, 0.58, 0.41) }, Piece { mesh: dark.mesh, tint: rgb(0.02, 0.02, 0.022) }]
+}

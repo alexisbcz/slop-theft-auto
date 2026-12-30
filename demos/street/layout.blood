@@ -1,0 +1,68 @@
+namespace street
+
+// The plan: a one-way quay road seen from its cycle track. x counts metres before the crossing, so everybody drives
+// towards -x. z runs from the building line across the road.
+
+const NEAR: f32 = 4.8
+const FAR: f32 = 16.8
+const FAR_WALL: f32 = 19.8
+/// Kerb line of the side street, and its other side.
+const SIDE: f32 = -9.0
+const SIDE_FAR: f32 = -16.5
+const TURN: f32 = 4.0
+const WEST: f32 = -60.0
+const EAST: f32 = 60.0
+
+priv fn quay() -> streets.Profile { streets.Profile { pavement: NEAR, road: FAR - NEAR } }
+
+priv fn near_dips() -> Vec<streets.Dip> {
+    [streets.Dip { from: -3.0, to: -1.0 }, streets.Dip { from: 18.71, to: 21.71 }]
+}
+
+priv fn far_dips() -> Vec<streets.Dip> { [streets.Dip { from: -3.0, to: -1.0 }] }
+
+/// How far a point of the corner pavement is from the kerb face, whichever kerb is nearer.
+priv fn from_kerb(x: f32, z: f32) -> f32 {
+    let (a, b) = (x - SIDE, NEAR - z)
+    if a < TURN && b < TURN { TURN - building.v2(TURN - a, TURN - b).length() } else { std.f32.min(a, b) }
+}
+
+/// Height of the near pavement.
+priv fn near_walk(x: f32, z: f32) -> f32 {
+    let p = quay()
+    let away = from_kerb(x, z)
+    let lost = p.kerb_height - p.upstand(x, near_dips())
+    p.kerb_top() + std.f32.clamp(away, 0.0, NEAR) * p.pavement_fall
+        - lost * std.f32.clamp(1.0 - (away - p.kerb_width) / 1.5, 0.0, 1.0)
+}
+
+priv fn far_walk(x: f32, z: f32) -> f32 {
+    let p = quay()
+    let lost = p.kerb_height - p.upstand(x, far_dips())
+    p.kerb_top() + (z - FAR) * p.pavement_fall - lost * std.f32.clamp(1.0 - (z - FAR - p.kerb_width) / 1.5, 0.0, 1.0)
+}
+
+/// Height of both roads, with small waves from settling.
+priv fn road_height(x: f32, z: f32) -> f32 {
+    let p = quay()
+    let wave = streets.bumps(x * 0.6, z * 0.8, 11) * 0.004
+    if z >= NEAR { return p.road_height(z) + wave }
+    let edge = std.f32.max(0.0, std.f32.min(x - SIDE_FAR, SIDE - x))
+    let steep = std.f32.min(edge, p.gutter)
+    let crown = steep * p.gutter_fall + (edge - steep) * p.road_fall
+    p.gutter_line() + crown * std.f32.min((NEAR - z) / 3.0, 1.0) + wave
+}
+
+/// How new the road surface is at a place: tyres polish two paths in each lane.
+priv fn road_condition(x: f32, z: f32) -> f32 {
+    let worn: f32 = 0.0
+    if z > 8.0 {
+        for lane in [9.75f32, 13.15f32] {
+            for side in [-0.82f32, 0.82f32] {
+                let d = ((z - lane - side) / 0.38).abs()
+                worn = std.f32.max(worn, std.f32.max(0.0, 1.0 - d * d * 0.5))
+            }
+        }
+    }
+    std.f32.clamp(0.50 - worn * 0.42 + streets.bumps(x * 0.21, z * 0.5, 21) * 0.12, 0.0, 1.0)
+}

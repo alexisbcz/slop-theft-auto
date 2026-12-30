@@ -1,0 +1,7 @@
+/// `streets`: roads, kerbs, paint, signs, lights and street furniture made by code. Every size is in metres.
+Package {
+    name: "streets"
+    src: "."
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+}

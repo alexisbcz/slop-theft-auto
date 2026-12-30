@@ -1,0 +1,120 @@
+namespace streets
+
+/// Triangles must face the way their corners say, or they are drawn from behind. Tight curls of iron may fold a few
+/// specks over. Gives the box that holds the object.
+priv fn faces_out(pieces: [Piece]) -> (math.Vec3, math.Vec3) {
+    let (low, high) = (building.v3(99.0, 99.0, 99.0), building.v3(-99.0, -99.0, -99.0))
+    let (all, wrong) = (0.0f32, 0.0f32)
+    for p in pieces {
+        let i: u64 = 0
+        while i < p.mesh.indices.len() {
+            let a = p.mesh.vertices[p.mesh.indices[i].to_u64()]
+            let b = p.mesh.vertices[p.mesh.indices[i + 1].to_u64()]
+            let c = p.mesh.vertices[p.mesh.indices[i + 2].to_u64()]
+            let flat = b.position.sub(a.position).cross(c.position.sub(a.position))
+            all += flat.length()
+            if a.normal.add(b.normal).add(c.normal).dot(flat) < 0.0 { wrong += flat.length() }
+            i += 3
+        }
+        for v in p.mesh.vertices {
+            low = low.min(v.position)
+            high = high.max(v.position)
+        }
+    }
+    assert wrong <= all * 0.002
+    (low, high)
+}
+
+test "bollards face out, are slim, and stay small" {
+    for seed in 0..8u32 {
+        for height in [0.8f32, 1.2f32] {
+            let b = ball_bollard(height, height > 1.0, seed)
+            let (_low, high) = faces_out(b)
+            assert (high.y - height).abs() < 0.02
+            assert triangles_in(b) < 2000
+        }
+    }
+}
+
+test "marker posts face out and stand 750 high" {
+    for seed in 0..4u32 {
+        let (_a, white) = faces_out(island_post(seed))
+        let (_b, black) = faces_out(flexible_post(seed))
+        assert (white.y - 0.756).abs() < 0.02
+        assert (black.y - 0.75).abs() < 0.02
+    }
+}
+
+test "lamps face out and keep their heights" {
+    for seed in 0..3u32 {
+        let old = old_street_lamp(seed)
+        let (_a, top) = faces_out(old)
+        assert (top.y - 4.77).abs() < 0.02
+        assert triangles_in(old) < 16000
+        let (low, high) = faces_out(wall_lantern(seed))
+        assert low.z > -0.001
+        assert (high.z - 1.66).abs() < 0.03
+        let (_b, mast) = faces_out(steel_mast(seed))
+        assert mast.y > 7.0 && mast.y < 7.6
+    }
+}
+
+test "small pieces keep to their triangle budgets" {
+    for seed in 0..5u32 {
+        assert triangles_in(ball_bollard(1.2, true, seed)) < 1500
+        assert triangles_in(ball_bollard(0.8, false, seed)) < 1500
+        assert triangles_in(island_post(seed)) < 1500
+        assert triangles_in(flexible_post(seed)) < 1700
+        assert triangles_in(double_bench(seed)) < 6200
+    }
+}
+
+test "bent tube faces out and keeps its sizes" {
+    for seed in 0..5u32 {
+        let (low, high) = faces_out(cross_barrier(seed == 1, seed))
+        assert (high.y - 0.81).abs() < 0.03
+        assert high.x - low.x < 1.6
+        let rack = cycle_rack(seed)
+        let (_a, top) = faces_out(rack)
+        assert (top.y - 0.70).abs() < 0.02
+        let (_b, fence) = faces_out(tree_fence(1.41, seed))
+        assert fence.y < 0.72
+    }
+}
+
+test "bins face out and keep their sizes" {
+    for (fill, seed) in [(BagFill.Empty, 1u32), (.Half, 2), (.Full, 3), (.Over, 4)] {
+        let (_a, wire) = faces_out(wire_bin(fill, seed))
+        assert wire.y > 0.86 && wire.y < 1.1
+        let (low, _b) = faces_out(ring_bin(fill, seed == 2, seed))
+        assert low.y > -0.03
+        let (_c, box) = faces_out(box_bin(fill, seed))
+        assert box.x < 0.37 && box.z < 0.37
+    }
+}
+
+test "bench and meter face out and fill their official boxes" {
+    for seed in 0..3u32 {
+        let (low, high) = faces_out(double_bench(seed))
+        assert (high.x - low.x - 2.25).abs() < 0.02
+        assert (high.y - 1.0).abs() < 0.01
+        let (a, b) = faces_out(parking_meter(seed))
+        assert (b.y - 1.89).abs() < 0.03
+        assert b.z < 0.21 && a.x > -0.24
+    }
+}
+
+test "landmarks face out and keep their heights" {
+    for seed in 0..2u32 {
+        let (_a, column) = faces_out(advertising_column(seed))
+        assert (column.y - 6.38).abs() < 0.02
+        let (_b, fountain) = faces_out(drinking_fountain(seed))
+        assert (fountain.y - 2.42).abs() < 0.02
+        let (_c, stop) = faces_out(bus_stop(seed))
+        assert (stop.y - 3.63).abs() < 0.03
+        let (low, box) = faces_out(book_box(seed))
+        assert (box.x - low.x - 2.02).abs() < 0.03 && box.y < 0.72 && low.z > -0.75
+        let (_d, metro) = faces_out(metro_entrance(seed))
+        assert (metro.y - 4.126).abs() < 0.02
+    }
+}

@@ -1,0 +1,195 @@
+namespace streets
+
+/// Thickness of the enamelled steel.
+const PLATE_SHEET: f32 = 0.002
+/// Every printed layer lies this much above the one below it.
+const PLATE_LAYER: f32 = 0.00012
+
+/// An enamelled sheet while it is being drawn. Drawings use x to the right and y up; the mesh is made lying on its
+/// back, with the enamel facing up, and is stood on its feet by `finish`.
+pub struct PlateSheet {
+    skin: Land
+    paints: Vec<(stage.Color, building.Maker)>
+}
+
+/// `dome` is how far the middle stands out. Enamel is fired, so a sheet is never quite even: `seed` bends it a little.
+pub fn PlateSheet.new(low: math.Vec2, high: math.Vec2, step: f32, dome: f32, seed: u32) -> PlateSheet {
+    let middle = low.lerp(high, 0.5)
+    let half = high.sub(low).scale(0.5)
+    let skin = Land.new(low, high, step) { x, y =>
+        let (u, v) = ((x - middle.x) / half.x, (y - middle.y) / half.y)
+        PLATE_SHEET + dome * (1.0 - u * u) * (1.0 - v * v) + bumps(x * 6.0 + 40.0, y * 6.0 + 40.0, seed) * 0.0004
+    }
+    PlateSheet { skin, paints: [] }
+}
+
+/// The paint pot of one colour and one material.
+pub fn PlateSheet.pot(mut s: PlateSheet, material: u32, tint: stage.Color) -> u64 {
+    for i in 0..s.paints.len() {
+        let c = s.paints[i].0
+        if c.r == tint.r && c.g == tint.g && c.b == tint.b && s.paints[i].1.material == material { return i }
+    }
+    s.paints.push((tint, building.Maker.new(material)))
+    s.paints.len() - 1
+}
+
+pub fn PlateSheet.print(mut s: PlateSheet, pot: u64, outline: [math.Vec2], holes: [Vec<math.Vec2>], layer: f32) {
+    s.skin.lay(mut s.paints[pot].1, outline, holes, layer * PLATE_LAYER) { _x, _y => 1.0 }
+}
+
+/// Like `print` for a large shape without holes or hollow sides: whole cells of the grid stay whole, so it takes few triangles.
+pub fn PlateSheet.cover(mut s: PlateSheet, pot: u64, outline: [math.Vec2], layer: f32) {
+    let (low, step) = (s.skin.low, s.skin.step)
+    for j in 0..s.skin.nz {
+        for i in 0..s.skin.nx {
+            let a = building.v2(low.x + i.to_f32() * step.x, low.y + j.to_f32() * step.y)
+            let c = a.add(step)
+            for half in [[a, building.v2(c.x, a.y), c], [a, c, building.v2(a.x, c.y)]] {
+                let part = clipped(outline, half)
+                if part.len() > 2 && building.signed_area(part) > 1.0e-9 { s.stick(pot, part, [], layer) }
+            }
+        }
+    }
+}
+
+/// Fills an arch with a level foot and hollow sides: the round middle by whole cells, the two ends by themselves.
+pub fn PlateSheet.arch(mut s: PlateSheet, pot: u64, outline: [math.Vec2], layer: f32) {
+    let (reach, foot) = (0.0f32, 1.0f32)
+    for p in outline {
+        foot = std.f32.min(foot, p.y)
+        // The middle ends where the outline starts to turn the other way.
+        if p.x.abs() < 0.1335 && p.y > 0.035 { reach = std.f32.max(reach, p.x.abs()) }
+    }
+    let middle: Vec<math.Vec2> = [building.v2(-reach, foot), building.v2(reach, foot)]
+    let (left, right): (Vec<math.Vec2>, Vec<math.Vec2>) = ([building.v2(-reach, foot)], [])
+    for p in outline {
+        let round = p.y > 0.035
+        if round && p.x.abs() <= reach { middle.push(p) }
+        if p.x >= reach { right.push(p) }
+        if p.x <= -reach { left.push(p) }
+    }
+    right.push(building.v2(reach, foot))
+    s.cover(pot, middle, layer)
+    s.print(pot, right, [], layer)
+    s.print(pot, left, [], layer)
+}
+
+/// Like `print` for shapes of a few centimetres. They are not cut along the sheet's grid, which saves triangles, so
+/// they need a few layers of room to stay clear of its folds.
+pub fn PlateSheet.stick(mut s: PlateSheet, pot: u64, outline: [math.Vec2], holes: [Vec<math.Vec2>], layer: f32) {
+    let flat = building.Maker.new(s.paints[pot].1.material)
+    flat.polygon_with_holes(outline, holes, building.Frame { y: math.Vec3.Z, z: math.Vec3.Y }, false)
+    for v in mut flat.mesh.vertices {
+        let (x, y) = (v.position.x, v.position.z)
+        v.position.y = s.skin.height(x, y) + layer * PLATE_LAYER
+        v.normal = s.skin.normal(x, y)
+    }
+    s.paints[pot].1.append(flat.mesh, building.Frame {})
+}
+
+pub fn PlateSheet.print_line(mut s: PlateSheet, pot: u64, line: SetLine, foot: math.Vec2, layer: f32) {
+    for r in line.shapes {
+        let outer = shift_points(r.outer, foot)
+        let holes = [shift_points(h, foot) for h in r.holes]
+        if line.height > 0.07 { s.print(pot, outer, holes, layer) } else { s.stick(pot, outer, holes, layer) }
+    }
+}
+
+priv fn shift_points(points: [math.Vec2], by: math.Vec2) -> Vec<math.Vec2> { change_each(points) { p => p.add(by) } }
+
+/// The bare sheet: enamel in front with a soft edge that wraps round the steel, dark ground enamel behind.
+pub fn PlateSheet.body(mut s: PlateSheet, outline: [math.Vec2], front: u64, back: u64) {
+    let rim: f32 = 0.0009
+    let edge = cut_outline(outline, 0.05)
+    let n = edge.len()
+    let inner: Vec<math.Vec2> = []
+    let out: Vec<math.Vec2> = []
+    for i in 0..n {
+        let a = edge[i].sub(edge[(i + n - 1) % n]).normalize_or_zero()
+        let b = edge[(i + 1) % n].sub(edge[i]).normalize_or_zero()
+        let (na, nb) = (building.v2(a.y, -a.x), building.v2(b.y, -b.x))
+        let away = na.add(nb).scale(1.0 / std.f32.max(0.5, 1.0 + na.dot(nb)))
+        inner.push(edge[i].sub(away.scale(rim)))
+        out.push(away.normalize_or_zero())
+    }
+    // The rectangle has whole cells. The cap has hollow sides, which `cover` cannot cut.
+    let body: Vec<math.Vec2> = []
+    let cap: Vec<math.Vec2> = []
+    let line = -rim + 0.00001
+    for i in 0..n {
+        if inner[i].y <= line { body.push(inner[i]) }
+        if inner[i].y > line || inner[(i + n - 1) % n].y > line || inner[(i + 1) % n].y > line { cap.push(inner[i]) }
+    }
+    s.cover(front, body, 0.0)
+    if cap.len() > 2 { s.arch(front, cap, 0.0) }
+    // From the face over the round edge to the back.
+    for i in 0..n {
+        let j = (i + 1) % n
+        let rings: Vec<(math.Vec3, math.Vec3, math.Vec3, math.Vec3)> = []
+        for (inside, drop, lean) in [(true, 0.0f32, 0.0f32), (false, rim, 0.85), (false, PLATE_SHEET, 1.0)] {
+            let (p, q) = if inside { (inner[i], inner[j]) } else { (edge[i], edge[j]) }
+            let (hp, hq) = (s.skin.height(p.x, p.y) - drop, s.skin.height(q.x, q.y) - drop)
+            rings.push((building.v3(p.x, hp, p.y), building.v3(q.x, hq, q.y), edge_normal(out[i], lean), edge_normal(out[j], lean)))
+        }
+        for k in 0..2u64 {
+            let (a, b) = (rings[k], rings[k + 1])
+            enamel_band(mut s.paints[front].1, a, b)
+        }
+    }
+    let flat = building.Maker.new(ENAMEL)
+    // Seen from behind, the sheet lies on its face: x to the right and y towards the reader face down.
+    flat.polygon(edge, building.Frame { y: math.Vec3.Z, z: math.Vec3.Y }, true)
+    for v in mut flat.mesh.vertices { v.position.y = s.skin.height(v.position.x, v.position.z) - PLATE_SHEET }
+    s.paints[back].1.append(flat.mesh, building.Frame {})
+}
+
+/// A strip between two edges, each two points and their two normals. The first edge is the inner one.
+priv fn enamel_band(mut m: building.Maker, a: (math.Vec3, math.Vec3, math.Vec3, math.Vec3), b: (math.Vec3, math.Vec3, math.Vec3, math.Vec3)) {
+    let first = m.mesh.vertices.len().to_u32()
+    for (at, normal) in [(a.0, a.2), (b.0, b.2), (b.1, b.3), (a.1, a.3)] { let _ = m.vertex(at, normal, building.v2(at.x, at.z)) }
+    m.triangle(first, first + 2, first + 1)
+    m.triangle(first, first + 3, first + 2)
+}
+
+priv fn edge_normal(out: math.Vec2, lean: f32) -> math.Vec3 {
+    building.v3(out.x * lean, std.f32.sqrt(1.0 - lean * lean), out.y * lean)
+}
+
+/// The same outline with extra points, so that no step is longer than `step`.
+priv fn cut_outline(outline: [math.Vec2], step: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()])
+        let parts = std.f32.max(1.0, std.f32.ceil(a.distance(b) / step - 0.01))
+        for k in 0..parts.to_u64() { out.push(a.lerp(b, k.to_f32() / parts)) }
+    }
+    out
+}
+
+/// A turned part on the face, such as a screw. `outline` is distance from the axis and height above the enamel.
+pub fn PlateSheet.turned(mut s: PlateSheet, pot: u64, at: math.Vec2, outline: [math.Vec2], sides: u64) {
+    let foot = building.v3(at.x, s.skin.height(at.x, at.y), at.y)
+    s.paints[pot].1.next_piece()
+    s.paints[pot].1.lathe(building.Frame.at(foot), outline, sides)
+}
+
+/// Stands the sheet up in front of a wall at z = 0, its lowest point at y = 0, turned a little by hand.
+pub fn PlateSheet.finish(move s: PlateSheet, foot: f32, gap: f32, tilt: f32, lean: f32) -> Vec<Piece> {
+    let turn = math.Quat.from_axis_angle(math.Vec3.Z, tilt).mul(math.Quat.from_axis_angle(math.Vec3.X, lean))
+    let up = building.Frame.turned(math.Vec3.ZERO, turn)
+    let frame = building.Frame { origin: up.point(building.v3(0.0, -foot, gap)), x: up.x, y: up.z, z: up.y }
+    let out: Vec<Piece> = []
+    for (tint, made) in s.paints {
+        if made.mesh.indices.is_empty() { continue }
+        let m = building.Maker.new(made.material)
+        m.append(made.mesh, frame)
+        out.push(Piece { mesh: m.mesh, tint })
+    }
+    out
+}
+
+pub fn piece_triangles(pieces: [Piece]) -> u64 {
+    let sum: u64 = 0
+    for p in pieces { sum += p.mesh.triangles() }
+    sum
+}

@@ -1,0 +1,314 @@
+namespace street
+
+/// Everything that stands in the street, made once.
+pub struct Scene {
+    pub model: stage.Model
+    pub copies: Vec<stage.Placement>
+    plan: streets.Plan
+    signals: streets.Signals
+}
+
+/// Adds a mesh that is already in its place.
+pub fn Scene.put(mut s: Scene, mesh: stage.Mesh, r: f32, g: f32, b: f32) {
+    let part = s.model.add(mesh, .Solid)
+    s.copies.push(stage.Placement { part, position: math.Vec3.ZERO, tint: stage.Color { r, g, b } })
+}
+
+pub fn Scene.new() -> Scene {
+    let model = stage.Model.new()
+    let signals = streets.Signals.new(mut model)
+    let s = Scene { model, copies: [], plan: streets.Plan.two_streets(streets.Junction {}), signals }
+    let p = quay()
+
+    let land = streets.Land.new(building.v2(WEST, -24.0), building.v2(EAST, FAR), 0.25) { x, z => road_height(x, z) }
+    let road = building.Maker.new(streets.ROAD)
+    land.draw(mut road) { x, z => road_condition(x, z) }
+    s.put(road.mesh, 1.0, 1.0, 1.0)
+    s.repairs(land)
+
+    let paint = building.Maker.new(streets.ROAD_PAINT)
+    white_paint(land, mut paint)
+    s.put(paint.mesh, 0.50, 0.49, 0.46)
+
+    s.pavements()
+
+    let stone = building.Maker.new(streets.KERB)
+    let corner = std.f32.PI * 0.5 * TURN
+    let side = NEAR - TURN + 24.0
+    let near = building.Maker.new(streets.KERB)
+    streets.kerb(mut near, streets.DIRT, p.kerb_width, side + corner + EAST - SIDE - TURN, { d => near_edge(d, side, corner) }, 5)
+    stone.append(near.mesh, building.Frame {})
+    stone.append(near.mesh, across_the_side_street())
+    streets.kerb(mut stone, streets.DIRT, p.kerb_width, EAST - WEST, { d =>
+        let x = EAST - d
+        building.v3(x, p.gutter_line() + p.upstand(x, far_dips()), FAR)
+    }, 6)
+    streets.separator(mut stone, streets.DIRT, 4.3, 17.71, 7.5, 0.4, (true, true), { x => land.height(x, 7.5) }, 7)
+    streets.separator(mut stone, streets.DIRT, 22.71, 58.0, 7.5, 0.4, (true, false), { x => land.height(x, 7.5) }, 8)
+    streets.separator(mut stone, streets.DIRT, -58.0, -29.0, 7.5, 0.4, (false, true), { x => land.height(x, 7.5) }, 9)
+    s.put(stone.mesh, 0.23, 0.22, 0.20)
+
+    let studs = building.Maker.new(streets.ENAMEL)
+    streets.tactile_strip(mut studs, 2.4) { a, b =>
+        let (x, z) = (-0.8 - a, NEAR - 0.49 - b)
+        building.v3(x, near_walk(x, z) + 0.004, z)
+    }
+    s.put(studs.mesh, 0.50, 0.50, 0.47)
+    s.litter(land)
+    s.plates()
+    s.signs()
+    s.furniture()
+    s.walls()
+    s
+}
+
+/// Top edge of the near kerb: up the side street, round the corner, then along the road.
+priv fn near_edge(d: f32, side: f32, corner: f32) -> math.Vec3 {
+    let p = quay()
+    if d < side { return building.v3(SIDE, p.kerb_top(), d - 24.0) }
+    if d < side + corner {
+        let (sin, cos) = std.f32.sin_cos((d - side) / TURN)
+        return building.v3(SIDE + TURN - TURN * cos, p.kerb_top(), NEAR - TURN + TURN * sin)
+    }
+    let x = SIDE + TURN + d - side - corner
+    building.v3(x, p.gutter_line() + p.upstand(x, near_dips()), NEAR)
+}
+
+/// The light signals at one moment. `tick` runs through the plan, so cars and people can be asked to obey it.
+pub fn Scene.lights(s: Scene, tick: u64) -> streets.Shown {
+    let out = streets.Shown.new()
+    let cars = s.plan.light(.CarsA, .Running, tick)
+    let people = s.plan.light(.PeopleA, .Running, tick)
+    let toward = math.Vec3.X
+    let near = building.v3(0.55, near_walk(0.55, 4.18), 4.18)
+    s.signals.main_post(mut out, streets.Stand { at: near, facing: toward, seed: 1 }, cars, .Some(people), streets.Fit { call_box: true })
+    let far = building.v3(0.55, far_walk(0.55, 17.42), 17.42)
+    s.signals.main_post(mut out, streets.Stand { at: far, facing: toward, seed: 2 }, cars, .None, streets.Fit { low: false })
+    let across = building.v3(-4.5, far_walk(-4.5, 17.4), 17.4)
+    s.signals.people_post(mut out, streets.Stand { at: across, facing: math.Vec3.Z.scale(-1.0), seed: 3 }, people, true)
+    out
+}
+
+/// The street's name by the corner, and the number of the first house.
+pub fn Scene.plates(mut s: Scene) {
+    let name = streets.NamePlate { lines: ["QUAI", "AUX OSIERS"], district: 5, age: 0.2, seed: 4 }
+    s.hang(name.build(), building.v3(-4.75, 2.25, 0.0), 0.0)
+    s.hang(streets.number_plate("17", .Old, 0.35, 6), building.v3(2.4, 2.35, 0.0), 0.0)
+}
+
+/// Puts an object of several colours at one place, turned about the upright.
+priv fn Scene.hang(mut s: Scene, pieces: [streets.Piece], at: math.Vec3, yaw: f32) {
+    for p in pieces {
+        if p.mesh.indices.is_empty() { continue }
+        s.copies.push(stage.Placement { part: s.model.add(p.mesh, p.layer), position: at, rotation: math.Quat.from_rotation_y(yaw), tint: p.tint })
+    }
+}
+
+/// The same object at several places.
+priv fn Scene.row(mut s: Scene, pieces: [streets.Piece], places: [math.Vec3], yaw: f32) {
+    for p in pieces {
+        if p.mesh.indices.is_empty() { continue }
+        let part = s.model.add(p.mesh, p.layer)
+        for at in places {
+            s.copies.push(stage.Placement { part, position: at, rotation: math.Quat.from_rotation_y(yaw), tint: p.tint })
+        }
+    }
+}
+
+pub fn Scene.furniture(mut s: Scene) {
+    let quarter: f32 = 1.5707964
+    // White balls stand on both sides of a lowered kerb, so that people who see badly find it.
+    let balls: Vec<math.Vec3> = []
+    for x in [17.5f32, 22.92, 1.2, -4.3] { balls.push(building.v3(x, near_walk(x, 4.35), 4.35)) }
+    s.row(streets.ball_bollard(1.2, true, 3), balls, 0.0)
+    let racks: Vec<math.Vec3> = []
+    for i in 0..5u64 {
+        let x = 6.0 + i.to_f32() * 0.75
+        racks.push(building.v3(x, road_height(x, 15.75), 15.75))
+    }
+    s.row(streets.cycle_rack(5), racks, quarter)
+    let white: Vec<math.Vec3> = []
+    for z in [15.35f32, 16.15] { white.push(building.v3(9.7, road_height(9.7, z), z)) }
+    s.row(streets.island_post(2), white, 0.0)
+    s.row(streets.old_street_lamp(4), [building.v3(11.6, far_walk(11.6, 17.45), 17.45), building.v3(33.0, far_walk(33.0, 17.45), 17.45)], 0.0)
+    s.row(streets.ring_bin(.Half, true, 7), [building.v3(5.6, near_walk(5.6, 4.2), 4.2)], 0.0)
+    s.row(streets.double_bench(3), [building.v3(16.0, far_walk(16.0, 18.3), 18.3)], 0.0)
+    let boxes: Vec<math.Vec3> = []
+    for i in 0..4u64 { boxes.push(building.v3(19.5 + i.to_f32() * 2.1, 0.918, FAR_WALL + 0.22)) }
+    s.row(streets.book_box(6), boxes, 2.0 * quarter)
+}
+
+/// Traffic on the quay drives towards -x, so its signs look along +x.
+pub fn Scene.signs(mut s: Scene) {
+    let quarter: f32 = 1.5707964
+    let along = [(streets.RoadSign.NoParking, 18.6f32, 3u32), (.ZoneThirty, 13.6, 8), (.Direction, 8.4, 5)]
+    for (kind, x, seed) in along {
+        s.hang(streets.road_sign(kind, seed), building.v3(x, near_walk(x, 4.2), 4.2), quarter)
+    }
+    // The side street runs towards the quay. Nobody but cycles may turn into it.
+    s.hang(streets.no_entry_sign(12), building.v3(-8.35, near_walk(-8.35, -1.2), -1.2), 0.0)
+    // Seen from behind here: it speaks to drivers who come down the side street.
+    s.hang(streets.two_way_cycling_sign(17), building.v3(-8.35, near_walk(-8.35, -14.0), -14.0), 2.0 * quarter)
+}
+
+/// Leaves lie anywhere, but wind and water sweep most of them into the gutter.
+pub fn Scene.litter(mut s: Scene, land: streets.Land) {
+    let shades = [(0.30f32, 0.185f32, 0.045f32), (0.15, 0.085, 0.035), (0.21, 0.18, 0.055)]
+    let seed: u32 = 90
+    for (r, g, b) in shades {
+        let m = building.Maker.new(streets.STEEL)
+        streets.leaves(mut m, 90, seed) { a, b =>
+            let x = -4.0 + a * 50.0
+            let z = NEAR + 0.03 + b * b * b * 0.5
+            building.v3(x, land.height(x, z), z)
+        }
+        streets.leaves(mut m, 26, seed + 1) { a, b =>
+            let (x, z) = (-4.0 + a * 40.0, NEAR + b * 11.0)
+            building.v3(x, land.height(x, z), z)
+        }
+        streets.leaves(mut m, 40, seed + 2) { a, b =>
+            let (x, z) = (-4.0 + a * 40.0, 0.1 + b * 4.3)
+            building.v3(x, near_walk(x, z) + 0.002, z)
+        }
+        s.put(m.mesh, r, g, b)
+        seed += 10
+    }
+}
+
+/// The far corner is the near one seen in a mirror that stands in the middle of the side street.
+priv fn across_the_side_street() -> building.Frame {
+    building.Frame { origin: building.v3(SIDE + SIDE_FAR, 0.0, 0.0), x: math.Vec3.X.scale(-1.0) }
+}
+
+pub fn Scene.pavements(mut s: Scene) {
+    let k = quay().kerb_width - 0.002
+    let near = streets.Land.new(building.v2(SIDE, -24.0), building.v2(EAST, NEAR), 0.25) { x, z =>
+        near_walk(x, z) + streets.bumps(x, z, 12) * 0.002
+    }
+    let edge: Vec<math.Vec2> = [building.v2(EAST, -0.3), building.v2(EAST, NEAR - k)]
+    for q in building.arc(building.v2(SIDE + TURN, NEAR - TURN), TURN - k, 1.5707964, 3.1415927, 16) { edge.push(q) }
+    edge.push(building.v2(SIDE + k, -24.0))
+    edge.push(building.v2(-5.7, -24.0))
+    edge.push(building.v2(-5.7, -0.3))
+    let walk = building.Maker.new(streets.WALK)
+    near.lay(mut walk, edge, [], 0.0) { x, z => 0.45 + streets.bumps(x * 0.4, z * 0.4, 15) * 0.15 }
+    let both = building.Maker.new(streets.WALK)
+    both.append(walk.mesh, building.Frame {})
+    both.append(walk.mesh, across_the_side_street())
+    let far = streets.Land.new(building.v2(WEST, FAR + k), building.v2(EAST, FAR_WALL + 0.3), 0.25) { x, z =>
+        far_walk(x, z) + streets.bumps(x, z, 13) * 0.002
+    }
+    far.draw(mut both) { x, z => 0.4 + streets.bumps(x * 0.4, z * 0.4, 16) * 0.15 }
+    s.put(both.mesh, 1.02, 1.0, 0.96)
+
+    // Pavements are poured in strips and cut open again and again: seams, then patches of another grey.
+    let seams = building.Maker.new(streets.DIRT)
+    let x: f32 = -3.9
+    let i: u32 = 0
+    while x < 40.0 {
+        x += 1.7 + streets.chance(41, i) * 1.8
+        i += 1
+        let lean = streets.jitter(42, i, 0.03)
+        near.lay(mut seams, [building.v2(x, 0.0), building.v2(x + 0.007, 0.0), building.v2(x + 0.007 + lean, NEAR - k), building.v2(x + lean, NEAR - k)], [], 0.0008) { _x, _z => 1.0 }
+    }
+    s.put(seams.mesh, 0.030, 0.030, 0.031)
+    let patch = building.Maker.new(streets.WALK)
+    for (a, b, c, d) in [(8.2f32, 10.9f32, 1.6f32, 2.5f32), (13.4, 14.3, 0.02, 4.49), (24.6, 27.9, 2.9, 4.2), (1.0, 2.3, 1.1, 2.0)] {
+        near.lay(mut patch, building.rectangle(building.v2(a, c), building.v2(b, d)), [], 0.001) { x, z => 0.74 + streets.bumps(x, z, 83) * 0.1 }
+    }
+    s.put(patch.mesh, 0.95, 0.94, 0.91)
+    s.covers(near)
+}
+
+/// Iron in the ground: a sewer cover, small lids that gather near the kerb, and the grate where the gutter empties.
+priv fn Scene.covers(mut s: Scene, walk: streets.Land) {
+    let c = streets.Cover.new()
+    c.sewer(walk, building.v2(11.6, 1.9), 0.07)
+    c.sewer(walk, building.v2(-3.9, 1.4), -0.11)
+    c.small(walk, building.v2(6.0, 3.8), building.v2(0.2, 0.2), 0.05)
+    c.small(walk, building.v2(6.75, 3.72), building.v2(0.15, 0.22), -0.09)
+    c.small(walk, building.v2(16.2, 3.3), building.v2(0.3, 0.3), 0.03)
+    c.small(walk, building.v2(23.6, 2.1), building.v2(0.22, 0.16), 0.12)
+    s.put(c.cut.mesh, 0.95, 0.97, 1.0)
+    s.put(c.iron.mesh, 0.105, 0.11, 0.12)
+    s.put(c.dark.mesh, 0.022, 0.021, 0.020)
+}
+
+/// Gutters, trenches filled with newer asphalt, and seams sealed with tar.
+pub fn Scene.repairs(mut s: Scene, land: streets.Land) {
+    let gutter = building.Maker.new(streets.WALK)
+    for (from, to) in [(SIDE + TURN, EAST), (WEST, SIDE_FAR - TURN)] {
+        land.lay(mut gutter, building.rectangle(building.v2(from, NEAR), building.v2(to, NEAR + 0.4)), [], 0.0012) { x, z =>
+            0.25 + streets.bumps(x * 0.5, z, 17) * 0.15
+        }
+    }
+    land.lay(mut gutter, building.rectangle(building.v2(WEST, FAR - 0.4), building.v2(EAST, FAR)), [], 0.0012) { _x, _z => 0.3 }
+    s.put(gutter.mesh, 0.92, 0.91, 0.88)
+
+    let drain = streets.Cover.new()
+    drain.grate(land, 2.5, NEAR)
+    s.put(drain.cut.mesh, 0.9, 0.9, 0.9)
+    s.put(drain.iron.mesh, 0.075, 0.068, 0.062)
+    s.put(drain.dark.mesh, 0.004, 0.004, 0.004)
+
+    let newer = building.Maker.new(streets.ROAD)
+    let holes: Vec<(f32, f32, f32, f32)> = [(13.6, 14.5, 5.2, 7.28), (13.6, 14.5, 7.72, 16.4), (26.2, 31.4, 8.6, 9.8), (6.3, 9.1, 12.2, 13.3), (24.4, 25.6, 5.25, 6.4), (-2.9, -1.7, 7.4, 9.0)]
+    let age: u32 = 0
+    for (a, b, c, d) in holes {
+        let new = 0.62 + streets.chance(81, age) * 0.28
+        land.lay(mut newer, building.rectangle(building.v2(a, c), building.v2(b, d)), [], 0.001) { x, z => new + streets.bumps(x, z, 82) * 0.08 }
+        age += 1
+    }
+    s.put(newer.mesh, 0.95, 0.96, 0.98)
+
+    let tar = building.Maker.new(streets.DIRT)
+    for (a, b, c, d) in holes {
+        for (x0, x1, z0, z1) in [(a - 0.012, a + 0.006, c, d), (b - 0.006, b + 0.012, c, d), (a, b, c - 0.012, c + 0.006), (a, b, d - 0.006, d + 0.012)] {
+            land.lay(mut tar, building.rectangle(building.v2(x0, z0), building.v2(x1, z1)), [], 0.0015) { _x, _z => 1.0 }
+        }
+    }
+    land.lay(mut tar, building.rectangle(building.v2(SIDE + TURN, NEAR + 0.392), building.v2(EAST, NEAR + 0.408)), [], 0.0015) { _x, _z => 1.0 }
+    // Cracks wander along the road.
+    for c in 0..5u32 {
+        let x = 1.0 + streets.chance(51, c) * 24.0
+        let z = 8.6 + streets.chance(52, c) * 5.6
+        for k in 0..26u32 {
+            let nx = x + 0.11 + streets.chance(53 + c, k) * 0.12
+            let nz = z + streets.jitter(63 + c, k, 0.075)
+            let w = 0.0022 + streets.chance(73 + c, k) * 0.004
+            land.lay(mut tar, [building.v2(x, z - w), building.v2(nx, nz - w), building.v2(nx, nz + w), building.v2(x, z + w)], [], 0.0015) { _x, _z => 1.0 }
+            x = nx
+            z = nz
+        }
+    }
+    s.put(tar.mesh, 0.030, 0.030, 0.031)
+}
+
+/// Plain stand-ins until real facades are placed: they give the light something to bounce from.
+pub fn Scene.walls(mut s: Scene) {
+    let wall = building.Maker.new(building.STONE)
+    let row: u64 = 0
+    while row < 34 {
+        let y = row.to_f32() * 0.42 - 0.12
+        let x = -5.7 - if row % 2 == 0 { 0.0 } else { 0.55 }
+        while x < EAST {
+            wall.next_piece()
+            wall.block(building.v3(std.f32.max(x, -5.7) + 0.0015, y + 0.0015, -0.5), building.v3(x + 1.0985, y + 0.4185, 0.0), 0.004)
+            x += 1.1
+        }
+        row += 1
+    }
+    let west = building.Maker.new(building.STONE)
+    west.append(wall.mesh, building.Frame {})
+    west.append(wall.mesh, across_the_side_street())
+    for row2 in 0..3u64 {
+        let y = row2.to_f32() * 0.34 - 0.1
+        let x = WEST - row2.to_f32() * 0.4
+        while x < EAST {
+            west.next_piece()
+            west.block(building.v3(x + 0.002, y + 0.002, FAR_WALL), building.v3(x + 1.298, y + 0.338, FAR_WALL + 0.45), 0.01)
+            x += 1.3
+        }
+    }
+    s.put(west.mesh, 1.0, 1.0, 1.0)
+}

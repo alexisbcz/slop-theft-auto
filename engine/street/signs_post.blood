@@ -1,0 +1,187 @@
+namespace streets
+
+/// Bare metal outside the film, all round, in millimetres.
+priv const RIM: f32 = 13.0
+priv const POST_RADIUS: f32 = 0.030
+/// From the axis of a post to the face of a sign: half the post, the bracket and the folded edge.
+priv const STAND_OFF: f32 = 0.0535
+
+/// The metal of a sign: a sheet with its edge folded back and hemmed, a dark line where the film stops, the plain back.
+/// `film` is the outline of the coloured part.
+pub fn SignKit.panel(mut k: SignKit, film: [math.Vec2], ground: u64, face: building.Frame) {
+    let path = [face.point(building.v3(p.x * 0.001, p.y * 0.001, 0.0)) for p in film]
+    k.coats[ON_METAL].crease = 0.75
+    k.coats[ON_METAL].sweep(building.Sweep {
+        section: metres(points([8.0, -1.5, 11.5, -5.0, 11.5, -17.0, 1.0, -18.5, 1.0, -20.0, 9.0, -20.0, 11.5, -19.0, 13.0, -16.5, 13.0, -4.5, 11.8, -1.8, 9.0, -0.4, 3.5, -0.05, 3.0, -0.6])),
+        section_closed: false,
+        path: path.clone(),
+        path_closed: true,
+        up: face.z,
+    })
+    k.coats[ON_METAL].crease = 0.6
+    k.coats[ON_GROOVE].sweep(building.Sweep {
+        section: metres(points([3.0, -0.6, 2.0, -0.6, 0.0, 0.0])),
+        section_closed: false,
+        path: move path,
+        path_closed: true,
+        up: face.z,
+    })
+    let back = building.Frame { origin: face.point(building.v3(0.0, 0.0, -0.0015)), ..face }
+    k.coats[ON_METAL].polygon(metres(grown(film, 8.0)), back, false)
+    k.fill(ground, film, face, 0)
+}
+
+/// The certification label, on the back. Maker, place and numbers are invented. `x` and `y` as seen from behind.
+pub fn SignKit.label(mut k: SignKit, x: f32, y: f32, face: building.Frame, seed: u32) {
+    let tilt = math.Quat.from_rotation_z(jitter(seed, 71, 0.05))
+    let turned = building.Frame.turned(math.Vec3.ZERO, tilt)
+    let origin = face.point(building.v3(-x * 0.001, y * 0.001, -0.0019))
+    let back = building.Frame {
+        origin,
+        x: face.direction(building.v3(-turned.x.x, turned.x.y, 0.0)),
+        y: face.direction(building.v3(-turned.y.x, turned.y.y, 0.0)),
+        z: face.z.neg(),
+    }
+    k.fill(ON_LABEL, rounded_box(150.0, 32.0, 3.0), back, 0)
+    k.centre(ON_BLACK, "ATELIER 7", false, -38.0, -1.0, 8.0, back, 1)
+    k.centre(ON_BLACK, "2${(chance(seed, 72) * 5.99).to_u32()}", false, 21.0, -5.0, 11.0, back, 1)
+    for (x0, x1, y0, y1) in [
+        (-69.0f32, -16.0f32, -9.0f32, -7.0f32), (6.0, 7.0, -13.0, 13.0), (35.0, 36.0, -13.0, 13.0), (36.0, 70.0, -0.5, 0.5),
+        (40.0, 66.0, 7.0, 9.5), (40.0, 58.0, 3.0, 5.0), (40.0, 62.0, -8.0, -5.0),
+    ] {
+        k.fill(ON_BLACK, building.rectangle(building.v2(x0, y0), building.v2(x1, y1)), back, 1)
+    }
+}
+
+/// A plate bolted across the folded edge, and a strap round the post that is bolted to it. `y` is the middle, `half`
+/// the plate's half length, both in millimetres.
+pub fn SignKit.clamp(mut k: SignKit, y: f32, half: f32) {
+    let z = POST_RADIUS + 0.003
+    k.coats[ON_METAL].next_piece()
+    k.coats[ON_METAL].block(building.v3(-building.mm(half), building.mm(y - 17.0), POST_RADIUS), building.v3(building.mm(half), building.mm(y + 17.0), z), 0.0008)
+    k.coats[ON_METAL].next_piece()
+    // Seen from above: x to the right, y towards the back.
+    let front = -0.0295
+    let outer = building.arc(math.Vec2.ZERO, 0.0335, std.f32.PI, 0.0, 9)
+    let inner = building.arc(math.Vec2.ZERO, 0.0304, 0.0, std.f32.PI, 9)
+    let plan: Vec<math.Vec2> = [building.v2(-0.050, front), building.v2(-0.050, front + 0.003), building.v2(-0.0335, front + 0.003)]
+    for p in outer { plan.push(p) }
+    for p in [building.v2(0.0335, front + 0.003), building.v2(0.050, front + 0.003), building.v2(0.050, front), building.v2(0.0304, front)] { plan.push(p) }
+    for p in inner { plan.push(p) }
+    plan.push(building.v2(-0.0304, front))
+    let up = building.Frame { origin: building.v3(0.0, building.mm(y - 17.0), 0.0), x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }
+    k.coats[ON_METAL].plate(plan, up, 0.034)
+    for side in [-1.0f32, 1.0f32] {
+        k.bolt(building.v3(side * 0.0418, building.mm(y), 0.0268), math.Vec3.Z.neg())
+        if half > 60.0 { k.bolt(building.v3(side * building.mm(half - 9.0), building.mm(y), POST_RADIUS), math.Vec3.Z.neg()) }
+    }
+}
+
+/// A six-sided nut with the end of its bolt, standing out along `out`.
+pub fn SignKit.bolt(mut k: SignKit, at: math.Vec3, out: math.Vec3) {
+    let f = building.Frame.turned(at, math.Quat.from_rotation_arc(math.Vec3.Z, out))
+    k.coats[ON_METAL].next_piece()
+    let nut = building.circle(math.Vec2.ZERO, 0.0088, 6)
+    k.coats[ON_METAL].wall(nut, f, 0.0, 0.0065)
+    k.coats[ON_METAL].polygon(nut, building.Frame { origin: f.point(building.v3(0.0, 0.0, 0.0065)), ..f }, true)
+    let end = building.circle(math.Vec2.ZERO, 0.0048, 6)
+    k.coats[ON_METAL].wall(end, f, 0.0065, 0.014)
+    k.coats[ON_METAL].polygon(end, building.Frame { origin: f.point(building.v3(0.0, 0.0, 0.014)), ..f }, true)
+}
+
+/// A steel band round a mast that is thicker than a sign post, with its screw box at the back.
+pub fn SignKit.band(mut k: SignKit, y: f32, radius: f32) {
+    k.coats[ON_METAL].next_piece()
+    let low = building.Frame.at(building.v3(0.0, building.mm(y), 0.0))
+    let r = radius + 0.0012
+    k.coats[ON_METAL].lathe(low, [building.v2(radius, -0.010), building.v2(r, -0.010), building.v2(r, 0.010), building.v2(radius, 0.010)], 24)
+    k.coats[ON_METAL].block(building.v3(-0.016, building.mm(y) - 0.012, -r - 0.012), building.v3(0.016, building.mm(y) + 0.012, -r), 0.002)
+    k.coats[ON_METAL].block(building.v3(-0.030, building.mm(y) - 0.013, radius - 0.012), building.v3(0.030, building.mm(y) + 0.013, radius + 0.003), 0.001)
+}
+
+priv fn on_circle(degrees: f32, r: f32) -> math.Vec2 {
+    let (s, c) = std.f32.sin_cos(degrees * std.f32.PI / 180.0)
+    building.v2(c * r, s * r)
+}
+
+/// How the surface of a post is made.
+@derive(Copy, Eq)
+pub enum PostSkin { Smooth, Fluted, Ribbed }
+
+priv fn post_plan(skin: PostSkin, radius: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    match skin {
+        .Smooth => for i in 0..20u64 { out.push(on_circle(i.to_f32() * 18.0, radius)) }
+        .Fluted => for i in 0..60u64 { out.push(on_circle(i.to_f32() * 6.0, if i % 2 == 0 { radius } else { radius - 0.0013 })) }
+        .Ribbed => for i in 0..8u64 {
+            let a = i.to_f32() * 45.0
+            out.push(on_circle(a - 15.5, radius))
+            out.push(on_circle(a + 15.5, radius))
+            out.push(on_circle(a + 17.5, radius - 0.0015))
+            out.push(on_circle(a + 27.5, radius - 0.0015))
+        }
+    }
+    out
+}
+
+/// A round post of `height` metres with its cap, the pale band, scratches, and the dirty ring where it enters the ground.
+pub fn SignKit.stand(mut k: SignKit, height: f32, radius: f32, skin: PostSkin, banded: bool, seed: u32) {
+    let up = building.Frame { x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }
+    k.coats[ON_POST].wall(post_plan(skin, radius), up, -0.05, height)
+    let top = building.Frame.at(building.v3(0.0, height, 0.0))
+    let cap = [(1.0f32, -12.0f32), (1.0, 0.0), (0.5, 3.0), (-6.0, 9.0), (-18.0, 13.0)]
+    let outline = [building.v2(radius + 0.001 * p.0, 0.001 * p.1) for p in cap]
+    outline.push(building.v2(0.0, 0.014))
+    k.coats[ON_POST].next_piece()
+    k.coats[ON_POST].lathe(top, outline, 16)
+    if banded {
+        let y = 1.22 + chance(seed, 41) * 0.05
+        k.coats[ON_WHITE].lathe(building.Frame {}, [building.v2(radius + 0.0005, y), building.v2(radius + 0.0005, y + 0.11)], 20)
+    }
+    // Locks and carts leave pale lines between the knee and the hip.
+    for i in 0..9u32 {
+        let y = 0.28 + chance(seed, 100 + i) * 0.75
+        let turn = chance(seed, 120 + i) * building.TURN
+        let length = 0.03 + chance(seed, 140 + i) * chance(seed, 141 + i) * 0.22
+        k.patch(ON_WORN, turn, turn + 0.04 + chance(seed, 160 + i) * 0.07, y, y + length, radius + 0.0003, jitter(seed, 180 + i, 0.05), 1)
+    }
+    // Splashed dirt, higher in some places than in others.
+    let sides: u32 = 14
+    for i in 0..sides {
+        let (a, b) = (i.to_f32() / sides.to_f32() * building.TURN, (i + 1).to_f32() / sides.to_f32() * building.TURN)
+        let (tall_a, tall_b) = (0.02 + chance(seed, 200 + i) * 0.055, 0.02 + chance(seed, 200 + (i + 1) % sides) * 0.055)
+        let r = radius + 0.0004
+        k.coats[ON_SOIL].quad(around(a, r, 0.0), around(b, r, 0.0), around(b, r, tall_b), around(a, r, tall_a))
+        let (wide_a, wide_b) = (radius + 0.012 + chance(seed, 220 + i) * 0.030, radius + 0.012 + chance(seed, 220 + (i + 1) % sides) * 0.030)
+        k.coats[ON_SOIL].quad(around(a, wide_a, 0.0005), around(b, wide_b, 0.0005), around(b, radius - 0.001, 0.009), around(a, radius - 0.001, 0.009))
+    }
+}
+
+priv fn around(turn: f32, radius: f32, y: f32) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(turn)
+    building.v3(s * radius, y, c * radius)
+}
+
+/// Something thin that lies on a round post, from one angle to another. `lean` turns it out of the upright.
+pub fn SignKit.patch(mut k: SignKit, coat: u64, from: f32, to: f32, low: f32, high: f32, radius: f32, lean: f32, steps: u64) {
+    for i in 0..steps {
+        let a = std.f32.lerp(from, to, i.to_f32() / steps.to_f32())
+        let b = std.f32.lerp(from, to, (i + 1).to_f32() / steps.to_f32())
+        k.coats[coat].quad(around(a, radius, low), around(b, radius, low + (b - a) * radius * lean), around(b + lean, radius, high + (b - a) * radius * lean), around(a + lean, radius, high))
+    }
+}
+
+/// Paper stuck on a post at the height of a hand, some of it torn off again.
+pub fn SignKit.post_stickers(mut k: SignKit, radius: f32, seed: u32) {
+    let count = (chance(seed, 300) * 3.6).to_u32()
+    for i in 0..count {
+        let y = 1.42 + chance(seed, 310 + i) * 0.5
+        let turn = jitter(seed, 320 + i, 1.8)
+        let (w, h) = (0.8 + chance(seed, 330 + i) * 0.9, 0.05 + chance(seed, 340 + i) * 0.055)
+        let lean = jitter(seed, 350 + i, 0.08)
+        k.patch(ON_PAPER, turn, turn + w, y, y + h, radius + 0.0006, lean, 5)
+        let coat = [ON_BLACK, ON_RED, ON_BLUE, ON_YELLOW][(chance(seed, 360 + i) * 3.99).to_u64()]
+        let part = 0.35 + chance(seed, 370 + i) * 0.4
+        k.patch(coat, turn + 0.08, turn + w - 0.08, y + h * (1.0 - part), y + h - 0.006, radius + 0.0009, lean, 5)
+    }
+}

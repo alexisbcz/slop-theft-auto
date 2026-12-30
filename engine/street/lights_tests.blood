@@ -1,0 +1,100 @@
+namespace streets
+
+priv fn light_parts() -> Vec<(Vec<Piece>, u64)> {
+    [
+        (signal_post(.Tube, POST_TALL, 2, 1), 2500),
+        (signal_post(.Collar, POST_TALL, 2, 2), 2500),
+        (signal_post(.Cap, POST_LOW, 4, 3), 2500),
+        (vehicle_head(), 3000),
+        (vehicle_hood(), 400),
+        (dark_lens(0.1), 2000),
+        (lit_lens(0.1, .Red), 700),
+        (dark_lens(0.045), 1500),
+        (low_head(), 2500),
+        (small_hood(), 400),
+        (cycle_lens(.None), 400),
+        (people_head(), 2500),
+        ([person_lens(.Walks, true)], 100),
+        (call_box(), 400),
+    ]
+}
+
+test "lights: triangles face the way their normals say, and are few" {
+    for part in light_parts() {
+        let count: u64 = 0
+        for p in part.0 {
+            count += p.mesh.triangles()
+            let i: u64 = 0
+            while i < p.mesh.indices.len() {
+                let a = p.mesh.vertices[p.mesh.indices[i].to_u64()]
+                let b = p.mesh.vertices[p.mesh.indices[i + 1].to_u64()]
+                let c = p.mesh.vertices[p.mesh.indices[i + 2].to_u64()]
+                let cross = b.position.sub(a.position).cross(c.position.sub(a.position))
+                if cross.length() > 1e-9 { assert a.normal.dot(cross) > 0.0 }
+                i += 3
+            }
+        }
+        assert count <= part.1
+    }
+}
+
+priv fn size(pieces: [Piece]) -> math.Vec3 {
+    let (low, high) = (math.Vec3.splat(100.0), math.Vec3.splat(-100.0))
+    for p in pieces {
+        for v in p.mesh.vertices {
+            low = low.min(v.position)
+            high = high.max(v.position)
+        }
+    }
+    high.sub(low)
+}
+
+test "lights: heads have the sizes that were measured" {
+    let head = size(vehicle_head())
+    assert (head.x - 0.3516).abs() < 0.003 && (head.y - 1.0).abs() < 0.001
+    let low = size(low_head())
+    assert (low.x - 0.150).abs() < 0.001 && (low.y - 0.430).abs() < 0.001
+    let call = size(call_box())
+    assert (call.x - 0.070).abs() < 0.001 && (call.y - 0.150).abs() < 0.002
+}
+
+test "lights: hoods are short to the road and deep to the pavement" {
+    let (left, right) = (0.0f32, 0.0f32)
+    for v in vehicle_hood()[0].mesh.vertices {
+        if v.position.x < -0.05 { left = std.f32.min(left, v.position.y) }
+        if v.position.x > 0.05 { right = std.f32.min(right, v.position.y) }
+    }
+    assert left > -0.01 && right < -0.10
+}
+
+test "lights: a post shows exactly the lamps of its state" {
+    let model = stage.Model.new()
+    let s = Signals.new(mut model)
+    let stand = Stand { at: math.Vec3.ZERO, facing: math.Vec3.Z, seed: 4 }
+    let whole: u64 = 0
+    // The big head and the low one burn together; the signal for people adds one lamp unless it is dark.
+    for state in [(Light.Green, Light.Red, 3u64), (.Amber, .Red, 3), (.Red, .Green, 3), (.Blinking { lit: true }, .Dark, 2), (.Blinking { lit: false }, .Dark, 0)] {
+        let out = Shown.new()
+        s.main_post(mut out, stand, state.0, .Some(state.1), Fit {})
+        assert out.lamps.len() == state.2
+        for c in out.copies { assert c.part.index.to_u64() < model.parts.len() }
+        whole = std.num.max(whole, out.copies.len())
+    }
+    assert whole < 60
+    // The lamp stays above free height for the big head.
+    let out = Shown.new()
+    s.main_post(mut out, stand, .Green, .None, Fit { low: false })
+    assert out.lamps.len() == 1 && out.lamps[0].position.y > 3.1 && out.lamps[0].position.y < 3.4
+    assert out.lamps[0].position.z > 0.1 && out.lamps[0].position.x < -0.15
+}
+
+test "lights: a signal turns with the direction it faces" {
+    let model = stage.Model.new()
+    let s = Signals.new(mut model)
+    for facing in [math.Vec3.X, math.Vec3.Z, math.Vec3.Z.neg(), building.v3(-1.0, 0.0, 0.0)] {
+        let out = Shown.new()
+        s.people_post(mut out, Stand { at: building.v3(5.0, 0.0, 7.0), facing, seed: 2 }, .Red, false)
+        assert out.lamps.len() == 1
+        assert out.lamps[0].position.sub(building.v3(5.0, 0.0, 7.0)).dot(facing) > 0.25
+    }
+}

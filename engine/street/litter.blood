@@ -1,0 +1,24 @@
+namespace streets
+
+/// Fallen leaves, a little curled. Colour comes from the placement, so make one mesh per shade.
+pub fn leaves(mut m: building.Maker, count: u32, seed: u32, place: (f32, f32) -> math.Vec3) {
+    for i in 0..count {
+        let at = place(chance(seed, i * 5), chance(seed, i * 5 + 1))
+        let (s, c) = std.f32.sin_cos(chance(seed, i * 5 + 2) * 6.2831855)
+        let long = 0.028 + chance(seed, i * 5 + 3) * 0.030
+        let wide = long * 0.55
+        let curl = 0.003 + chance(seed, i * 5 + 4) * 0.012
+        let spot = building.Frame { origin: at.add(building.v3(0.0, 0.003, 0.0)), x: building.v3(c, 0.0, s), z: building.v3(-s, 0.0, c) }
+        let middle = spot.point(building.v3(0.0, 0.0, 0.0))
+        m.next_piece()
+        // Pointed at both ends, widest a little behind the middle.
+        let rim: Vec<math.Vec3> = []
+        for (u, v) in [(-1.0f32, 0.0f32), (-0.6, 0.72), (-0.1, 1.0), (0.5, 0.66), (1.0, 0.0), (0.5, -0.66), (-0.1, -1.0), (-0.6, -0.72)] {
+            rim.push(spot.point(building.v3(u * long, curl * (u * u + v.abs() * 0.8), v * wide)))
+        }
+        for k in 0..8u64 {
+            let t = (rim[k], rim[(k + 1) % 8], middle)
+            if t.1.sub(t.0).cross(t.2.sub(t.0)).y > 0.0 { m.flat(t.0, t.1, t.2) } else { m.flat(t.0, t.2, t.1) }
+        }
+    }
+}

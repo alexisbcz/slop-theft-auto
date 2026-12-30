@@ -1,0 +1,227 @@
+namespace streets
+
+/// Finished signs: the post, everything on it at the right heights, and the wear of some years. The foot of the post is
+/// the origin and the face looks along +z. The seed decides turn, lean, post, stickers and age.
+@derive(Copy, Eq, Show)
+pub enum RoadSign {
+    /// No entry, except for cycles.
+    NoEntry
+    /// No parking, cars are towed away.
+    NoParking
+    NoStopping
+    ZoneThirty
+    TwoWayCycling
+    PedestrianArea
+    GiveWay
+    Stop
+    Crossing
+    /// Arrow boards to two places on a thick mast.
+    Direction
+    /// Men at work above a narrow road, on a weighted foot.
+    Roadworks
+}
+
+pub fn no_entry_sign(seed: u32) -> Vec<Piece> { road_sign(.NoEntry, seed) }
+pub fn no_parking_sign(seed: u32) -> Vec<Piece> { road_sign(.NoParking, seed) }
+pub fn no_stopping_sign(seed: u32) -> Vec<Piece> { road_sign(.NoStopping, seed) }
+pub fn zone_thirty_sign(seed: u32) -> Vec<Piece> { road_sign(.ZoneThirty, seed) }
+pub fn two_way_cycling_sign(seed: u32) -> Vec<Piece> { road_sign(.TwoWayCycling, seed) }
+pub fn pedestrian_area_sign(seed: u32) -> Vec<Piece> { road_sign(.PedestrianArea, seed) }
+pub fn give_way_sign(seed: u32) -> Vec<Piece> { road_sign(.GiveWay, seed) }
+pub fn stop_sign(seed: u32) -> Vec<Piece> { road_sign(.Stop, seed) }
+pub fn crossing_sign(seed: u32) -> Vec<Piece> { road_sign(.Crossing, seed) }
+pub fn direction_sign(seed: u32) -> Vec<Piece> { road_sign(.Direction, seed) }
+pub fn roadworks_sign(seed: u32) -> Vec<Piece> { road_sign(.Roadworks, seed) }
+
+pub fn road_sign(kind: RoadSign, seed: u32) -> Vec<Piece> {
+    let k = SignKit.new()
+    match kind {
+        .Direction => k.boards(seed)
+        .Roadworks => {
+            k.post = stage.Color { r: 0.33, g: 0.34, b: 0.35 }
+            let top = k.stack(kind.faces(), 1.0, .Clamped, seed)
+            k.stand(top + 0.04, POST_RADIUS, .Smooth, false, seed)
+            k.weight(seed)
+        }
+        _ => {
+            let top = k.stack(kind.faces(), 2.2, .Clamped, seed)
+            let skin: PostSkin = [PostSkin.Smooth, .Fluted, .Ribbed][(chance(seed, 1) * 2.99).to_u64()]
+            k.stand(top + 0.035 + chance(seed, 2) * 0.03, POST_RADIUS, skin, true, seed)
+            k.post_stickers(POST_RADIUS, seed)
+        }
+    }
+    sign_leaning(move k, kind != .Roadworks, seed)
+}
+
+/// The same signs with steel bands, for a lamp post or a signal post of this radius that stands at the origin.
+/// `lowest` is the height of the lower edge, usually 2.2.
+pub fn road_sign_on_mast(kind: RoadSign, radius: f32, lowest: f32, seed: u32) -> Vec<Piece> {
+    let k = SignKit.new()
+    let _ = k.stack(kind.faces(), lowest, .Banded { radius }, seed)
+    k.pieces(seed)
+}
+
+/// From bottom to top.
+pub fn RoadSign.faces(kind: RoadSign) -> Vec<Face> {
+    match kind {
+        .NoEntry => [.ExceptCycles, .NoEntry]
+        .NoParking => [.TowAway, .NoParking]
+        .NoStopping => [.TowAway, .NoStopping]
+        .ZoneThirty => [.ZoneThirty]
+        .TwoWayCycling => [.TwoWayCycling]
+        .PedestrianArea => [.PedestrianArea]
+        .GiveWay => [.GiveWayPlate, .GiveWay]
+        .Stop => [.Stop]
+        .Crossing => [.Crossing]
+        .Roadworks => [.RoadNarrows, .Works]
+        .Direction => []
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fixing {
+    Clamped
+    Banded { radius: f32 }
+}
+
+/// Hangs faces above each other from `lowest` up. Returns the height of the top edge.
+pub fn SignKit.stack(mut k: SignKit, faces: [Face], lowest: f32, fixing: Fixing, seed: u32) -> f32 {
+    // Posts are set by hand: nearly every sign is turned a little, one in ten a lot.
+    let side: f32 = if chance(seed, 10) < 0.5 { -1.0 } else { 1.0 }
+    let much = if chance(seed, 11) < 0.1 { 15.0 + chance(seed, 12) * 8.0 } else { 3.0 + chance(seed, 12) * 4.0 }
+    let y = lowest
+    for i in 0..faces.len() {
+        let own = seed + i.to_u32() * 1009
+        let film = faces[i].film()
+        let (low, high) = film_reach(film)
+        let middle = y + (RIM - low) * 0.001
+        let turn = side * much + if i == 0 { 0.0 } else { (if chance(own, 13) < 0.5 { -1.0f32 } else { 1.0 }) * (1.2 + chance(own, 14) * 2.5) }
+        let part = SignKit.new()
+        let out = match fixing {
+            .Clamped => STAND_OFF
+            .Banded { radius } => radius + 0.0235
+        }
+        let face = building.Frame.at(building.v3(0.0, 0.0, out))
+        part.panel(film, faces[i].ground(), face)
+        part.paint(faces[i], face)
+        part.wear(film, face, own)
+        let (label_x, label_y) = faces[i].label_place()
+        part.label(label_x, label_y, face, own)
+        for (at, half) in faces[i].grips(low, high) {
+            match fixing {
+                .Clamped => part.clamp(at, half)
+                .Banded { radius } => part.band(at, radius)
+            }
+        }
+        let rotation = math.Quat.from_rotation_y(turn * std.f32.PI / 180.0).mul(math.Quat.from_rotation_z(jitter(own, 15, 0.008)))
+        k.append(part, building.Frame.turned(building.v3(0.0, middle, 0.0), rotation))
+        y = middle + (high + RIM) * 0.001 + 0.008 + chance(own, 16) * 0.012
+    }
+    y - 0.01
+}
+
+/// Where the back is gripped, and half the length of the plate there.
+pub fn Face.grips(f: Face, low: f32, high: f32) -> Vec<(f32, f32)> {
+    let (bottom, top) = (low + 7.0, high - 7.0)
+    match f {
+        // Near a point the plate has to be long enough to reach both edges.
+        .GiveWay => [(low + 92.0, 82.0), (top, 52.0)]
+        .Works | .RoadNarrows => [(bottom, 52.0), (high - 92.0, 82.0)]
+        _ => [(bottom, 52.0), (top, 52.0)]
+    }
+}
+
+/// Near the right edge, seen from behind.
+pub fn Face.label_place(f: Face) -> (f32, f32) {
+    match f {
+        .ExceptCycles => (150.0, -118.0)
+        .TowAway | .GiveWayPlate => (150.0, -30.0)
+        .GiveWay => (130.0, 120.0)
+        .Works | .RoadNarrows => (130.0, -110.0)
+        .TwoWayCycling => (240.0, -120.0)
+        .ZoneThirty | .PedestrianArea | .Crossing => (150.0, -90.0)
+        _ => (205.0, 40.0)
+    }
+}
+
+/// Boards that end in a point, green for far away and white for near, with sleeves between them.
+pub fn SignKit.boards(mut k: SignKit, seed: u32) {
+    k.post = stage.Color { r: 0.012, g: 0.012, b: 0.012 }
+    let radius: f32 = 0.057
+    let height: f32 = 250.0
+    let y: f32 = 2.3
+    let i: u32 = 0
+    for (words, green, right) in [("VAL-ORÉA 4", false, false), ("MARTIVEL", false, true), ("SORVANE", true, true)] {
+        let part = SignKit.new()
+        let text = line_length(words, green) * 100.0
+        let length = text + 330.0
+        let (l, h) = (length * 0.5, height * 0.5)
+        let way: f32 = if right { 1.0 } else { -1.0 }
+        let face = building.Frame.at(building.v3(way * (length * 0.0005 - 0.20), 0.0, radius + 0.036))
+        let film = arrow_board(l, h, 0.0, right)
+        part.panel(film, if green { ON_GREEN } else { ON_WHITE }, face)
+        let ink = if green { ON_WHITE } else { ON_BLACK }
+        part.between(ink, arrow_board(l, h, -26.0, right), arrow_board(l, h, -14.0, right), face, 1)
+        let shift = way * -38.0
+        part.write(ink, words, green, shift - text * 0.5, shift + text * 0.5, -50.0, 100.0, face, 1)
+        part.label(way * (l - 400.0), -60.0, face, seed + i)
+        for rail in [-62.0f32, 62.0f32] {
+            // The rails lie on the back, a hand shorter than the board.
+            let (x0, x1) = (face.origin.x - (l - 150.0) * 0.001, face.origin.x + (l - 150.0) * 0.001)
+            part.coats[ON_METAL].next_piece()
+            part.coats[ON_METAL].block(building.v3(x0, (rail - 20.0) * 0.001, radius + 0.002), building.v3(x1, (rail + 20.0) * 0.001, radius + 0.0345), 0.002)
+            part.band(rail, radius)
+        }
+        let middle = y + height * 0.0005 + RIM * 0.001
+        let turn = math.Quat.from_rotation_y(jitter(seed, 20 + i, 0.05))
+        k.append(part, building.Frame.turned(building.v3(0.0, middle, 0.0), turn))
+        y = middle + height * 0.0005 + RIM * 0.001
+        if i < 2 {
+            let sleeve = building.Frame.at(building.v3(0.0, y, 0.0))
+            let r = radius + 0.004
+            k.coats[ON_METAL].lathe(sleeve, [building.v2(radius, 0.010), building.v2(r, 0.010), building.v2(r, 0.090), building.v2(radius, 0.090)], 24)
+            y += 0.10
+        }
+        i += 1
+    }
+    k.stand(y + 0.05, radius, .Smooth, true, seed)
+    k.post_stickers(radius, seed)
+}
+
+/// A board that ends in a right angle, made larger or smaller all round by `grow`.
+priv fn arrow_board(half_length: f32, half_height: f32, grow: f32, right: bool) -> Vec<math.Vec2> {
+    let (l, h) = (half_length, half_height)
+    let tip = l + grow * 1.4142
+    let neck = l - h + grow * 0.4142
+    let points = [
+        building.v2(-(l + grow), -(h + grow)), building.v2(neck, -(h + grow)), building.v2(tip, 0.0),
+        building.v2(neck, h + grow), building.v2(-(l + grow), h + grow),
+    ]
+    if right { points.to_vec() } else { upside_down(points) }
+}
+
+/// The heavy rubber foot of a sign that stands for a few weeks.
+pub fn SignKit.weight(mut k: SignKit, seed: u32) {
+    let turned = building.Frame.turned(math.Vec3.ZERO, math.Quat.from_rotation_y(jitter(seed, 30, 0.12)))
+    for i in 0..2u32 {
+        k.coats[ON_GROOVE].next_piece()
+        let y = i.to_f32() * 0.096
+        let x = jitter(seed, 31 + i, 0.012)
+        k.coats[ON_GROOVE].block_on(turned, building.v3(x - 0.40, y, -0.20), building.v3(x + 0.40, y + 0.094, 0.20), 0.014)
+    }
+    k.coats[ON_POST].next_piece()
+    let r = POST_RADIUS
+    k.coats[ON_POST].lathe(building.Frame.at(building.v3(0.0, 0.19, 0.0)), [building.v2(r + 0.006, 0.0), building.v2(r + 0.006, 0.09), building.v2(r, 0.093)], 16)
+}
+
+/// Tips everything about the foot. `sunk` posts have been hit by cars; one in ten shows it.
+priv fn sign_leaning(move k: SignKit, sunk: bool, seed: u32) -> Vec<Piece> {
+    let much = if sunk && chance(seed, 5) < 0.1 { 2.0 + chance(seed, 6) * 1.8 } else { chance(seed, 6) * 1.4 }
+    let way = chance(seed, 7) * building.TURN
+    let (s, c) = std.f32.sin_cos(way)
+    let tip = math.Quat.from_axis_angle(building.v3(c, 0.0, s), much * std.f32.PI / 180.0)
+    let out = SignKit.new()
+    out.post = k.post
+    out.append(k, building.Frame.turned(math.Vec3.ZERO, tip))
+    out.pieces(seed)
+}

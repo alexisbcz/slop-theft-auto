@@ -1,0 +1,215 @@
+namespace streets
+
+// Finished light signals. A scene gives a place, a direction and what the signal shows, and gets copies of parts.
+
+/// Parts that are always placed together.
+priv struct Shape {
+    parts: Vec<(stage.PartId, stage.Color)>
+}
+
+priv fn shape(mut model: stage.Model, pieces: [Piece]) -> Shape {
+    let parts: Vec<(stage.PartId, stage.Color)> = []
+    for p in pieces { if !p.mesh.indices.is_empty() { parts.push((model.add(p.mesh, .Solid), p.tint)) } }
+    Shape { parts }
+}
+
+/// The unlit copy of a lens and the lit ones: red, amber, green.
+priv struct Lens {
+    dark: Shape
+    lit: Vec<Shape>
+}
+
+/// Three of each post, with different stickers and dirt.
+const POSTS: u32 = 3
+
+/// Every part of the light signals, added to a model once.
+pub struct Signals {
+    hung: Vec<Shape>
+    topped: Vec<Shape>
+    low: Vec<Shape>
+    head: Shape
+    hood: Shape
+    big: Lens
+    low_head: Shape
+    low_hood: Shape
+    small: Lens
+    cycle: Lens
+    people: Shape
+    /// Waiting and walking, each unlit and lit.
+    waits: (Shape, Shape)
+    walks: (Shape, Shape)
+    call: Shape
+}
+
+pub fn Signals.new(mut model: stage.Model) -> Signals {
+    let (hung, topped, low): (Vec<Shape>, Vec<Shape>, Vec<Shape>) = ([], [], [])
+    for i in 0..POSTS {
+        hung.push(shape(mut model, signal_post(.Tube, POST_TALL, 2, 11 + i)))
+        topped.push(shape(mut model, signal_post(.Collar, POST_TALL, 2, 31 + i)))
+        low.push(shape(mut model, signal_post(.Cap, POST_LOW, 4, 51 + i)))
+    }
+    let colors = [LampColor.Red, LampColor.Amber, LampColor.Green]
+    let (big, small, cycle): (Vec<Shape>, Vec<Shape>, Vec<Shape>) = ([], [], [])
+    for c in colors {
+        big.push(shape(mut model, lit_lens(LENS_RADIUS, c)))
+        small.push(shape(mut model, lit_lens(LOW_RADIUS, c)))
+        cycle.push(shape(mut model, cycle_lens(.Some(c))))
+    }
+    Signals {
+        hung,
+        topped,
+        low,
+        head: shape(mut model, vehicle_head()),
+        hood: shape(mut model, vehicle_hood()),
+        big: Lens { dark: shape(mut model, dark_lens(LENS_RADIUS)), lit: big },
+        low_head: shape(mut model, low_head()),
+        low_hood: shape(mut model, small_hood()),
+        small: Lens { dark: shape(mut model, dark_lens(LOW_RADIUS)), lit: small },
+        cycle: Lens { dark: shape(mut model, cycle_lens(.None)), lit: cycle },
+        people: shape(mut model, people_head()),
+        waits: (shape(mut model, [person_lens(.Waits, false)]), shape(mut model, [person_lens(.Waits, true)])),
+        walks: (shape(mut model, [person_lens(.Walks, false)]), shape(mut model, [person_lens(.Walks, true)])),
+        call: shape(mut model, call_box()),
+    }
+}
+
+/// Where a signal stands. The same seed always gives the same small faults.
+@derive(Copy)
+pub struct Stand {
+    /// The foot of the post, on the pavement.
+    pub at: math.Vec3
+    /// Level direction from the signal towards those who read it.
+    pub facing: math.Vec3
+    pub seed: u32 = 0
+}
+
+/// How a post for drivers is fitted out.
+@derive(Copy)
+pub struct Fit {
+    /// The head hangs beside a thin tube, towards the road. Otherwise it stands on the post.
+    pub hung: bool = true
+    /// The low signal for the first driver. Rebuilt streets leave it out.
+    pub low: bool = true
+    pub call_box: bool = false
+}
+
+/// What to draw for signals at one moment. Lamps light the inside of the hoods and the paint around a lit lens.
+pub struct Shown {
+    pub copies: Vec<stage.Placement>
+    pub lamps: Vec<stage.Lamp>
+}
+
+pub fn Shown.new() -> Shown { Shown { copies: [], lamps: [] } }
+
+@derive(Copy)
+priv struct Pose {
+    at: math.Vec3
+    turn: math.Quat
+}
+
+/// A pose given inside another one: a place, then a turn to the reader's left or right, in radians.
+priv fn Pose.inside(p: Pose, at: math.Vec3, yaw: f32) -> Pose {
+    Pose { at: p.at.add(p.turn.mul_vec3(at)), turn: p.turn.mul(math.Quat.from_rotation_y(yaw)) }
+}
+
+/// Posts lean by up to a third of a degree and are never aimed quite right.
+priv fn Stand.pose(s: Stand) -> Pose {
+    let yaw = std.f32.atan2(s.facing.x, s.facing.z) + jitter(s.seed, 1, 0.03)
+    let lean = math.Quat.from_rotation_x(jitter(s.seed, 2, 0.006)).mul(math.Quat.from_rotation_z(jitter(s.seed, 3, 0.006)))
+    Pose { at: s.at, turn: lean.mul(math.Quat.from_rotation_y(yaw)) }
+}
+
+priv fn Shown.put(mut out: Shown, s: Shape, p: Pose, seed: u32) {
+    for part in s.parts { out.copies.push(stage.Placement { part: part.0, position: p.at, rotation: p.turn, tint: part.1, seed }) }
+}
+
+/// `at` is the middle of a lens. The light leaves from just in front of it.
+priv fn Shown.shine(mut out: Shown, p: Pose, ahead: f32, color: LampColor, strength: f32, reach: f32) {
+    let c = color.light()
+    out.lamps.push(stage.Lamp {
+        position: p.at.add(p.turn.mul_vec3(building.v3(0.0, 0.0, ahead))),
+        reach,
+        color: rgb(c.r * strength, c.g * strength, c.b * strength),
+        size: ahead * 0.5,
+    })
+}
+
+/// Three lenses and their hoods, green at the bottom.
+priv fn Shown.lenses(mut out: Shown, heights: [f32], lens: Lens, hood: Shape, light: Light, head: Pose, big: bool, seed: u32) {
+    let l = light.lamps()
+    let burning = [(LampColor.Green, 2u64, l.green), (LampColor.Amber, 1, l.amber), (LampColor.Red, 0, l.red)]
+    for i in 0..3u64 {
+        let (color, place, on) = burning[i]
+        let at = head.inside(building.v3(0.0, heights[i], if big { 0.002 } else { 0.0 }), 0.0)
+        out.put(if on { lens.lit[place] } else { lens.dark }, at, seed)
+        // Hoods are fitted by hand, and one is often knocked askew.
+        let knock = if chance(seed, 90) > 0.6 && i.to_u32() == seed % 3 { 0.10f32 } else { 0.02 }
+        out.put(hood, Pose { at: at.at, turn: at.turn.mul(math.Quat.from_rotation_z(jitter(seed, 91 + i.to_u32(), knock))) }, seed)
+        if on { if big { out.shine(at, 0.09, color, 0.10, 1.1) } else { out.shine(at, 0.045, color, 0.025, 0.45) } }
+    }
+}
+
+priv fn Signals.low_signal(s: Signals, mut out: Shown, cycle: bool, light: Light, p: Pose, seed: u32) {
+    out.put(s.low_head, p, seed)
+    out.lenses(LOW_LENSES, if cycle { s.cycle } else { s.small }, s.low_hood, light, p, false, seed)
+}
+
+/// Places a low head against the post: `from` is the direction from the post's axis, `yaw` where the head looks.
+priv fn beside_post(post: Pose, y: f32, from: f32, yaw: f32) -> Pose {
+    let (s, c) = std.f32.sin_cos(from)
+    let axis = post_radius(y) + LOW_DEPTH * 0.5 + 0.006
+    let (sy, cy) = std.f32.sin_cos(yaw)
+    // The face lies half a depth in front of the middle of the body.
+    let middle = building.v3(s * axis + sy * LOW_DEPTH * 0.5, y - LOW_HEIGHT * 0.5, c * axis + cy * LOW_DEPTH * 0.5)
+    post.inside(middle, yaw)
+}
+
+/// The signal for people on a post, looking along `yaw`.
+priv fn Signals.people_signal(s: Signals, mut out: Shown, light: Light, post: Pose, yaw: f32, seed: u32) {
+    let (sy, cy) = std.f32.sin_cos(yaw)
+    let y = 2.05 + jitter(seed, 41, 0.04) - BOX * 0.5
+    let p = post.inside(building.v3(sy * BOX_TO_POST, y, cy * BOX_TO_POST), yaw)
+    out.put(s.people, p, seed)
+    let l = light.lamps()
+    let red = p.inside(building.v3(-WINDOW_X, WINDOW_LOW + 0.015, -0.0365), 0.0)
+    let green = p.inside(building.v3(WINDOW_X, WINDOW_LOW + 0.015, -0.0365), 0.0)
+    out.put(if l.red { s.waits.1 } else { s.waits.0 }, red, seed)
+    out.put(if l.green { s.walks.1 } else { s.walks.0 }, green, seed)
+    let up = building.v3(0.0, 0.11, 0.0)
+    if l.red { out.shine(red.inside(up, 0.0), 0.045, .Red, 0.006, 0.4) }
+    if l.green { out.shine(green.inside(up, 0.0), 0.045, .Green, 0.006, 0.4) }
+}
+
+/// The post at the stop line, on the right-hand pavement about 0.6 m from the kerb. Its big head looks at arriving
+/// drivers and its low one at the first of them. `people` is what a signal on the same post shows to those who walk
+/// towards it from the other side of this road.
+pub fn Signals.main_post(s: Signals, mut out: Shown, stand: Stand, light: Light, people: Option<Light>, fit: Fit) {
+    let seed = stand.seed
+    let post = stand.pose()
+    let look = (seed % POSTS).to_u64()
+    out.put(if fit.hung { s.hung[look] } else { s.topped[look] }, post, seed)
+    let turn = jitter(seed, 5, 0.05) - 0.03
+    let head = if fit.hung { post.inside(building.v3(-0.262, POST_TALL - 0.04, 0.130), turn) } else { post.inside(building.v3(0.0, POST_TALL + COLLAR, 0.126), turn) }
+    out.put(s.head, head, seed)
+    out.lenses(HEAD_LENSES, s.big, s.hood, light, head, true, seed)
+    if fit.low { s.low_signal(mut out, false, light, beside_post(post, 1.50 + jitter(seed, 6, 0.06), -0.785, -0.60 + jitter(seed, 7, 0.10)), seed) }
+    if people is .Some(l) { s.people_signal(mut out, l, post, -1.5708 + jitter(seed, 8, 0.07), seed) }
+    // Pressed from the pavement, above the door.
+    if fit.call_box { out.put(s.call, post.inside(building.v3(post_radius(1.0) - 0.001, 0.96, 0.0), 1.5708), seed) }
+}
+
+/// The low post on the far pavement of a crossing. It faces the people who come across.
+pub fn Signals.people_post(s: Signals, mut out: Shown, stand: Stand, light: Light, call_box: bool) {
+    let post = stand.pose()
+    out.put(s.low[(stand.seed % POSTS).to_u64()], post, stand.seed)
+    s.people_signal(mut out, light, post, jitter(stand.seed, 8, 0.07), stand.seed)
+    // On the side away from the road, for those who are about to cross the other way.
+    if call_box { out.put(s.call, post.inside(building.v3(0.0, 0.96, 0.001 - post_radius(1.0)), 3.1416), stand.seed) }
+}
+
+/// The small signal for a cycle track, at the height of a rider's eyes. It is not repeated.
+pub fn Signals.cycle_post(s: Signals, mut out: Shown, stand: Stand, light: Light) {
+    let post = stand.pose()
+    out.put(s.low[(stand.seed % POSTS).to_u64()], post, stand.seed)
+    s.low_signal(mut out, true, light, beside_post(post, 1.55 + jitter(stand.seed, 6, 0.05), 0.0, -0.12 + jitter(stand.seed, 7, 0.08)), stand.seed)
+}

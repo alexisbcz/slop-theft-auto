@@ -1,0 +1,239 @@
+namespace streets
+
+// A sign is drawn in millimetres on flat frames, one mesh for each coat of colour.
+
+priv const ON_POST: u64 = 0
+priv const ON_METAL: u64 = 1
+priv const ON_GROOVE: u64 = 2
+priv const ON_WHITE: u64 = 3
+priv const ON_RED: u64 = 4
+priv const ON_BLUE: u64 = 5
+priv const ON_GREEN: u64 = 6
+priv const ON_YELLOW: u64 = 7
+priv const ON_BLACK: u64 = 8
+priv const ON_LABEL: u64 = 9
+priv const ON_PAPER: u64 = 10
+priv const ON_SOIL: u64 = 11
+priv const ON_WORN: u64 = 12
+priv const COATS: u64 = 13
+
+/// Height of one layer of film above the last. Far depth stays exact to a few micrometres, so this never flickers.
+priv const LAYER: f32 = 0.0003
+
+pub struct SignKit {
+    coats: Vec<building.Maker>
+    post: stage.Color
+}
+
+pub fn SignKit.new() -> SignKit {
+    SignKit {
+        coats: [building.Maker.new(coat_material(i)) for i in 0..COATS],
+        post: stage.Color { r: 0.060, g: 0.032, b: 0.027 },
+    }
+}
+
+priv fn coat_material(coat: u64) -> u32 {
+    if coat == ON_METAL { return building.ZINC }
+    if coat == ON_POST || coat == ON_WORN || coat == ON_PAPER { return STEEL }
+    if coat == ON_GROOVE || coat == ON_SOIL { return DIRT }
+    if coat == ON_BLACK || coat == ON_LABEL { return ENAMEL }
+    FILM
+}
+
+priv fn shade(r: f32, g: f32, b: f32) -> stage.Color { stage.Color { r, g, b } }
+
+/// Colours of new film, measured in daylight. Red fades to brick and white turns a little green, each sign in its own way.
+pub fn SignKit.tint(k: SignKit, coat: u64, seed: u32) -> stage.Color {
+    let age = chance(seed, 901)
+    if coat == ON_POST { return k.post }
+    if coat == ON_METAL { return shade(0.95, 0.96, 0.98) }
+    if coat == ON_GROOVE { return shade(0.05, 0.05, 0.05) }
+    if coat == ON_WHITE { return shade(0.593 - age * 0.07, 0.605 - age * 0.04, 0.572 - age * 0.10) }
+    if coat == ON_RED { return shade(0.345 + age * 0.05, 0.004 + age * age * 0.030, 0.004 + age * age * 0.022) }
+    if coat == ON_BLUE { return shade(0.002 + age * 0.010, 0.037 + age * 0.014, 0.267 - age * 0.03) }
+    if coat == ON_GREEN { return shade(0.0, 0.113, 0.052) }
+    if coat == ON_YELLOW { return shade(0.695, 0.300, 0.0) }
+    if coat == ON_BLACK { return shade(0.010, 0.010, 0.010) }
+    if coat == ON_LABEL { return shade(0.60, 0.70, 0.78) }
+    if coat == ON_PAPER { return shade(0.55, 0.53, 0.47) }
+    if coat == ON_SOIL { return shade(0.050, 0.047, 0.043) }
+    shade(0.20, 0.18, 0.165)
+}
+
+pub fn SignKit.pieces(move k: SignKit, seed: u32) -> Vec<Piece> {
+    let tints = [k.tint(i, seed) for i in 0..COATS]
+    let out: Vec<Piece> = []
+    let i: u64 = 0
+    for m in move k.coats {
+        if !m.mesh.indices.is_empty() { out.push(Piece { mesh: m.mesh, tint: tints[i] }) }
+        i += 1
+    }
+    out
+}
+
+/// Adds everything of another kit on a frame.
+pub fn SignKit.append(mut k: SignKit, other: SignKit, f: building.Frame) {
+    for i in 0..COATS { if !other.coats[i].mesh.indices.is_empty() { k.coats[i].append(other.coats[i].mesh, f) } }
+}
+
+priv fn metres(outline: [math.Vec2]) -> Vec<math.Vec2> { [p.scale(0.001) for p in outline] }
+
+priv fn lifted(on: building.Frame, layer: u32) -> building.Frame {
+    building.Frame { origin: on.origin.add(on.z.scale(layer.to_f32() * LAYER)), ..on }
+}
+
+pub fn SignKit.fill(mut k: SignKit, coat: u64, outline: [math.Vec2], on: building.Frame, layer: u32) {
+    k.coats[coat].polygon(metres(outline), lifted(on, layer), true)
+}
+
+pub fn SignKit.pierced(mut k: SignKit, coat: u64, outline: [math.Vec2], holes: [Vec<math.Vec2>], on: building.Frame, layer: u32) {
+    let cut = [metres(h) for h in holes]
+    k.coats[coat].polygon_with_holes(metres(outline), cut, lifted(on, layer), true)
+}
+
+pub fn SignKit.disc(mut k: SignKit, coat: u64, x: f32, y: f32, radius: f32, sides: u64, on: building.Frame, layer: u32) {
+    k.fill(coat, building.circle(building.v2(x, y), radius, sides), on, layer)
+}
+
+/// A point of a drawing, on its frame.
+priv fn in_plane(f: building.Frame, p: math.Vec2) -> math.Vec3 { f.point(building.v3(p.x * 0.001, p.y * 0.001, 0.0)) }
+
+/// A place for a drawing on a face, with its size and its turn as a cosine and a sine.
+@derive(Copy)
+pub struct SignSpot {
+    x: f32
+    y: f32
+    c: f32 = 1.0
+    s: f32 = 0.0
+}
+
+pub fn SignSpot.at(p: SignSpot, x: f32, y: f32) -> math.Vec2 { building.v2(p.x + x * p.c - y * p.s, p.y + x * p.s + y * p.c) }
+
+/// The space between two outlines with as many points each.
+pub fn SignKit.between(mut k: SignKit, coat: u64, inner: [math.Vec2], outer: [math.Vec2], on: building.Frame, layer: u32) {
+    let f = lifted(on, layer)
+    for i in 0..inner.len() {
+        let j = (i + 1) % inner.len()
+        k.coats[coat].quad(in_plane(f, inner[i]), in_plane(f, outer[i]), in_plane(f, outer[j]), in_plane(f, inner[j]))
+    }
+}
+
+pub fn SignKit.ring(mut k: SignKit, coat: u64, x: f32, y: f32, inner: f32, outer: f32, sides: u64, on: building.Frame, layer: u32) {
+    let c = building.v2(x, y)
+    k.between(coat, building.circle(c, inner, sides), building.circle(c, outer, sides), on, layer)
+}
+
+/// A straight bar with square ends.
+pub fn SignKit.bar(mut k: SignKit, coat: u64, a: math.Vec2, b: math.Vec2, width: f32, on: building.Frame, layer: u32) {
+    let d = b.sub(a).normalize_or_zero().scale(width * 0.5)
+    let n = building.v2(-d.y, d.x)
+    k.fill(coat, [a.sub(n), b.sub(n), b.add(n), a.add(n)], on, layer)
+}
+
+/// A bar with round ends: arms, legs, tubes.
+pub fn SignKit.limb(mut k: SignKit, coat: u64, a: math.Vec2, b: math.Vec2, width: f32, on: building.Frame, layer: u32) {
+    let d = b.sub(a)
+    let turn = std.f32.atan2(d.y, d.x)
+    let half = std.f32.PI * 0.5
+    let steps: u64 = if width < 14.0 { 2 } else { 5 }
+    let out = building.arc(b, width * 0.5, turn - half, turn + half, steps)
+    for p in building.arc(a, width * 0.5, turn + half, turn + half * 3.0, steps) { out.push(p) }
+    k.fill(coat, out, on, layer)
+}
+
+// Letters
+
+priv const WORD_SPACE: f32 = 0.6
+
+/// Room between letters, in capital heights.
+priv fn letter_gap(light: bool) -> f32 { if light { 0.22 } else { 0.20 } }
+
+/// Length of a line in capital heights.
+priv fn line_length(words: str, light: bool) -> f32 {
+    let x = -letter_gap(light)
+    for c in words.chars() {
+        let code: u32 = c
+        x += letter_gap(light) + if letter(code, light) is .Some(g) { g.0 } else { WORD_SPACE - letter_gap(light) }
+    }
+    x
+}
+
+priv fn letter(code: u32, light: bool) -> Option<(f32, Vec<Ring>)> { if light { upright_light(code) } else { upright_heavy(code) } }
+
+/// Capitals between `left` and `right`, standing on `foot`. Sign makers widen the letters to fill the line, and so do we.
+pub fn SignKit.write(mut k: SignKit, coat: u64, words: str, light: bool, left: f32, right: f32, foot: f32, height: f32, on: building.Frame, layer: u32) {
+    let wide = (right - left) / line_length(words, light)
+    let x = left
+    for c in words.chars() {
+        let code: u32 = c
+        if letter(code, light) is .Some(g) {
+            for r in g.1 {
+                let holes: Vec<Vec<math.Vec2>> = []
+                for h in r.holes { holes.push([building.v2(x + p.x * wide, foot + p.y * height) for p in h]) }
+                k.pierced(coat, [building.v2(x + p.x * wide, foot + p.y * height) for p in r.outer], holes, on, layer)
+            }
+            x += (g.0 + letter_gap(light)) * wide
+        } else {
+            x += WORD_SPACE * wide
+        }
+    }
+}
+
+/// A centred line in the letters' own proportions.
+pub fn SignKit.centre(mut k: SignKit, coat: u64, words: str, light: bool, middle: f32, foot: f32, height: f32, on: building.Frame, layer: u32) {
+    let half = line_length(words, light) * height * 0.5
+    k.write(coat, words, light, middle - half, middle + half, foot, height, on, layer)
+}
+
+// Outlines, counter-clockwise from the bottom, in millimetres
+
+priv fn rounded_box(width: f32, height: f32, radius: f32) -> Vec<math.Vec2> { rounded_box_at(0.0, 0.0, width, height, radius) }
+
+priv fn rounded_box_at(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Vec<math.Vec2> {
+    let (w, h) = (width * 0.5 - radius, height * 0.5 - radius)
+    let out: Vec<math.Vec2> = []
+    let quarter = std.f32.PI * 0.5
+    for (sx, sy, from) in [(1.0f32, -1.0f32, -1.0f32), (1.0, 1.0, 0.0), (-1.0, 1.0, 1.0), (-1.0, -1.0, 2.0)] {
+        for p in building.arc(building.v2(x + sx * w, y + sy * h), radius, from * quarter, (from + 1.0) * quarter, 4) { out.push(p) }
+    }
+    out
+}
+
+/// A triangle standing on its base, its middle at the origin. `side` runs between the corners as they were before rounding.
+priv fn rounded_triangle(side: f32, radius: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let reach = side / std.f32.sqrt(3.0) - radius * 2.0
+    for i in 0..3u64 {
+        let turn = std.f32.PI * (i.to_f32() * 2.0 / 3.0 - 1.0 / 6.0)
+        let (s, c) = std.f32.sin_cos(turn)
+        let at = building.v2(c * reach, s * reach)
+        if radius <= 0.0 { out.push(at) } else {
+            for p in building.arc(at, radius, turn - std.f32.PI / 3.0, turn + std.f32.PI / 3.0, 4) { out.push(p) }
+        }
+    }
+    out
+}
+
+/// Half a turn, for a triangle that stands on its point.
+priv fn upside_down(outline: [math.Vec2]) -> Vec<math.Vec2> { [building.v2(-p.x, -p.y) for p in outline] }
+
+priv fn octagon(across: f32) -> Vec<math.Vec2> {
+    let (a, b) = (across * 0.5, across * 0.2071)
+    [
+        building.v2(b, -a), building.v2(a, -b), building.v2(a, b), building.v2(b, a),
+        building.v2(-b, a), building.v2(-a, b), building.v2(-a, -b), building.v2(-b, -a),
+    ]
+}
+
+/// The outline moved outwards everywhere by the same distance.
+priv fn grown(outline: [math.Vec2], by: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let n = outline.len()
+    for i in 0..n {
+        let a = outline[i].sub(outline[(i + n - 1) % n]).normalize_or_zero()
+        let b = outline[(i + 1) % n].sub(outline[i]).normalize_or_zero()
+        let (na, nb) = (building.v2(a.y, -a.x), building.v2(b.y, -b.x))
+        out.push(outline[i].add(na.add(nb).scale(by / std.f32.max(0.3, 1.0 + na.dot(nb)))))
+    }
+    out
+}

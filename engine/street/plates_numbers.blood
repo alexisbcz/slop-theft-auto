@@ -1,0 +1,76 @@
+namespace streets
+
+/// Kinds of house number.
+@derive(Copy, Eq)
+pub enum NumberStyle {
+    /// Thick and thin digits, a thin line whose corners are hollow.
+    Old
+    /// Bought in a shop: heavy plain digits, a thick line with cut corners.
+    Shop
+}
+
+/// A house number on blue enamel, hung like a name plate: wall at z = 0, lowest edge at y = 0. A word after a space
+/// (`17 BIS`) is set at half height.
+pub fn number_plate(text: str, style: NumberStyle, age: f32, seed: u32) -> Vec<Piece> {
+    let old = style == .Old
+    let high: f32 = if old { 0.16 } else { 0.15 }
+    let size: f32 = if old { 0.104 } else { 0.095 }
+    let parts: Vec<str> = []
+    for p in text.split(" ") { parts.push(p.clone()) }
+    let digits = if old { set_line(parts[0], size, 1.0) { c => old_digit(c) } } else { set_line(parts[0], size, 1.12) { c => plate_letter(c) } }
+    let word = set_line(if parts.len() > 1 { parts[1].clone() } else { "" }, size * 0.42, 1.0) { c => plate_capital(c) }
+    let ink = digits.width + if word.width > 0.0 { word.width + size * 0.12 } else { 0.0 }
+    let half = std.f32.max(high * 1.36, ink + 0.062) * 0.5
+    let s = PlateSheet.new(building.v2(-half, -high), building.v2(half, 0.0), 0.05, 0.0025, seed)
+    let shade = 1.0 + jitter(seed, 1, 0.2)
+    let blue = s.pot(ENAMEL, if old { enamel_tint(0.022, 0.022, 0.170, shade) } else { enamel_tint(0.010, 0.012, 0.060, shade) })
+    let white = s.pot(ENAMEL, stage.Color { r: 0.78, g: 0.80, b: 0.79 })
+    let back = s.pot(ENAMEL, stage.Color { r: 0.020, g: 0.021, b: 0.024 })
+    s.body(building.rectangle(building.v2(-half, -high), building.v2(half, 0.0)), blue, back)
+    let middle = building.v2(0.0, -high * 0.5)
+    let (inset, wide) = if old { (0.007f32, 0.002f32) } else { (0.004f32, 0.0055f32) }
+    let box = building.v2(half - inset, high * 0.5 - inset)
+    let line = number_line(middle, box, old, 0.0)
+    s.print(white, line, [number_line(middle, box, old, wide)], 1.0)
+    let foot = -(high + size) * 0.5
+    let left = -ink * 0.5
+    s.print_line(white, digits, building.v2(left + digits.width * 0.5, foot), 5.0)
+    if word.width > 0.0 { s.print_line(white, word, building.v2(left + ink - word.width * 0.5, foot + if old { size * 0.58 } else { 0.0 }), 5.0) }
+    let out = building.v2(half - 0.014, high * 0.5 - 0.014)
+    let screws: Vec<math.Vec2> = if old {
+        [middle.add(building.v2(-out.x, out.y)), middle.add(out), middle.sub(out), middle.add(building.v2(out.x, -out.y))]
+    } else {
+        [building.v2(-half + 0.017, middle.y), building.v2(half - 0.017, middle.y)]
+    }
+    if age > 0.0 { s.wear(PlateWear { half: building.v2(half, high), blue: s.paints[blue].0, green: s.paints[blue].0, age: age * 0.8, seed }, screws) }
+    let metal = s.pot(STEEL, if age > 0.4 { stage.Color { r: 0.10, g: 0.05, b: 0.03 } } else { stage.Color { r: 0.42, g: 0.42, b: 0.41 } })
+    let gap = 0.001 + chance(seed, 2) * 0.002
+    for at in screws {
+        s.turned(metal, at, [building.v2(0.0018, -PLATE_SHEET - gap), building.v2(0.0034, 0.0), building.v2(0.0028, 0.0018), building.v2(0.0, 0.0023)], 9)
+    }
+    s.finish(-high, gap, jitter(seed, 4, 0.02) * (0.3 + age), 0.0)
+}
+
+/// The line inside the edge. Its corners are bitten out by quarter circles, or cut straight.
+priv fn number_line(middle: math.Vec2, box: math.Vec2, hollow: bool, inset: f32) -> Vec<math.Vec2> {
+    let b = box.sub(math.Vec2.splat(inset))
+    let out: Vec<math.Vec2> = []
+    for (sx, sy, k) in [(1.0f32, 1.0f32, 0.0f32), (-1.0, 1.0, 1.0), (-1.0, -1.0, 2.0), (1.0, -1.0, 3.0)] {
+        let corner = middle.add(building.v2(sx * b.x, sy * b.y))
+        if hollow {
+            // The circle's centre stays put, so the line keeps its width round the bite.
+            let center = middle.add(building.v2(sx * box.x, sy * box.y))
+            let radius = 0.012 + inset
+            let slip = std.f32.asin(inset / radius)
+            let from = (k * 0.5 + 1.5) * std.f32.PI
+            for p in building.arc(center, radius, from - slip, from - std.f32.PI * 0.5 + slip, 7) { out.push(p) }
+        } else {
+            let cut = 0.011 - inset * 0.586
+            let (a, c) = (building.v2(corner.x, corner.y - sy * cut), building.v2(corner.x - sx * cut, corner.y))
+            let (first, second) = if sx * sy > 0.0 { (a, c) } else { (c, a) }
+            out.push(first)
+            out.push(second)
+        }
+    }
+    out
+}

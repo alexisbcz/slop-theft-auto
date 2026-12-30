@@ -1,0 +1,356 @@
+namespace streets
+
+// The two tall cast-iron pieces with a dome: the advertising column and the drinking fountain.
+
+/// Overlapping scales on a dome, from `low` to `high` along its outline.
+priv fn scales(mut m: building.Maker, outline: [math.Vec2], low: f32, high: f32, rows: u32, around: u32) {
+    let step = (high - low) / rows.to_f32()
+    for j in 0..rows {
+        let along = low + j.to_f32() * step
+        for i in 0..around {
+            let wide = building.TURN / around.to_f32()
+            let turn = (i.to_f32() + if j % 2 == 0 { 0.0 } else { 0.5 }) * wide
+            // The lower edge is round and stands off; the upper edge goes under the next row.
+            let a = on_turned(outline, along + step * 1.05, turn - wide * 0.5, 0.001)
+            let b = on_turned(outline, along + step * 0.35, turn - wide * 0.48, 0.006)
+            let c = on_turned(outline, along - step * 0.10, turn, 0.010)
+            let d = on_turned(outline, along + step * 0.35, turn + wide * 0.48, 0.006)
+            let e = on_turned(outline, along + step * 1.05, turn + wide * 0.5, 0.001)
+            m.flat(a, b, c)
+            m.flat(a, c, e)
+            m.flat(e, c, d)
+        }
+    }
+}
+
+/// A bar that runs up over a dome.
+priv fn rib(mut m: building.Maker, outline: [math.Vec2], turn: f32, low: f32, high: f32, wide: f32, thick: f32) {
+    let line: Vec<math.Vec3> = []
+    for i in 0..13u64 { line.push(on_turned(outline, low + (high - low) * i.to_f32() / 12.0, turn, 0.0)) }
+    let (s, c) = std.f32.sin_cos(turn)
+    m.sweep(building.Sweep { section: [building.v2(-thick, -wide * 0.5), building.v2(thick, -wide * 0.32), building.v2(thick, wide * 0.32), building.v2(-thick, wide * 0.5)], path: move line, up: building.v3(c, 0.0, -s) })
+}
+
+/// Our corner ornament: the head of a fish with an open mouth, looking out from `f`, about `size` long.
+priv fn fish_head(mut m: building.Maker, f: building.Frame, size: f32) {
+    // Rings from the gills to the lips: how far out, how high the middle, half width, half height above and below it.
+    let rings: [(f32, f32, f32, f32, f32); 9] = [
+        (-0.30, 0.02, 0.50, 0.56, 0.52), (0.0, 0.02, 0.50, 0.60, 0.52), (0.25, 0.01, 0.45, 0.55, 0.46), (0.50, -0.02, 0.36, 0.42, 0.36), (0.68, -0.05, 0.29, 0.30, 0.28),
+        (0.78, -0.06, 0.31, 0.29, 0.31), (0.85, -0.07, 0.28, 0.25, 0.29), (0.80, -0.07, 0.20, 0.17, 0.21), (0.45, -0.05, 0.10, 0.08, 0.10),
+    ]
+    let around: u64 = 16
+    let grid: Vec<math.Vec3> = []
+    for j in 0..rings.len() {
+        let (z, y, w, above, below) = rings[j]
+        for i in 0..around {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / around.to_f32() * building.TURN)
+            // The lower lip hangs back, so that the mouth looks down.
+            let back = if j >= 4 && c < 0.0 { c * 0.16 } else { 0.0f32 }
+            grid.push(f.point(building.v3(-s * w, y + c * if c > 0.0 { above } else { below }, z + back).scale(size)))
+        }
+    }
+    for j in 0..8u64 { for i in 0..around { smooth_quad(mut m, grid, around, j, i, (i + 1) % around) } }
+    for side in [-1.0f32, 1.0f32] {
+        let out = f.x.scale(side * 0.92).add(f.z.scale(0.39))
+        let eye = building.Frame { origin: f.point(building.v3(side * size * 0.42, size * 0.20, size * 0.26)), x: f.y, y: out, z: f.y.cross(out) }
+        m.lathe(eye, [building.v2(size * 0.15, size * -0.05), building.v2(size * 0.14, size * 0.05), building.v2(size * 0.09, size * 0.05), building.v2(size * 0.07, size * 0.09), building.v2(0.0, size * 0.12)], 10)
+        // A fin spreads back from each cheek.
+        for n in 0..3u64 {
+            let droop = 0.35 - n.to_f32() * 0.40
+            let away = f.x.scale(side * 0.86).add(f.y.scale(droop)).sub(f.z.scale(0.30)).normalize_or_zero()
+            let across = f.y.cross(away).normalize_or_zero()
+            let up = away.cross(across)
+            leaf(mut m, building.Frame { origin: f.point(building.v3(side * size * 0.40, size * (0.10 - n.to_f32() * 0.14), size * -0.02)), x: up.scale(-side), y: away, z: across.scale(side) }, size * 0.26, size * 0.50, 0.0)
+        }
+    }
+    leaf(mut m, building.Frame { origin: f.point(building.v3(0.0, size * 0.50, size * 0.10)), x: f.x, y: f.y.scale(0.8).sub(f.z.scale(0.6)), z: f.z.scale(0.8).add(f.y.scale(0.6)) }, size * 0.4, size * 0.5, 0.0)
+}
+
+/// The colours of one poster, each its own layer of paper.
+pub struct Posters {
+    red: building.Maker
+    navy: building.Maker
+    cream: building.Maker
+    gold: building.Maker
+    sky: building.Maker
+}
+
+/// A place on a round wall: the middle of a poster, and which way it faces.
+@derive(Copy)
+pub struct Drum {
+    turn: f32
+    radius: f32
+    y: f32
+}
+
+pub fn Drum.put(d: Drum, x: f32, y: f32, lift: f32) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(d.turn + x / d.radius)
+    building.v3(s * (d.radius + lift), d.y + y, c * (d.radius + lift))
+}
+
+/// An invented poster 1.16 wide and 1.56 high on a drum: a circus, a soap, or a radio station.
+pub fn Posters.draw(mut p: Posters, kind: u32, on: Drum) {
+    let (low, high) = (building.v2(-0.58, -0.78), building.v2(0.58, 0.78))
+    match kind {
+        0 => {
+            sheet(mut p.red, 1, low, high, 16, 2, 0.0) { x, y => on.put(x, y, 0.0) }
+            blot_round(mut p.gold, 0.0, 0.16, 0.42) { x, y => on.put(x, y, 0.0025) }
+            for i in 0..5u64 {
+                let x = -0.40 + i.to_f32() * 0.20
+                let paint = building.Maker.new(FILM)
+                sheet(mut paint, 1, building.v2(0.0, 0.0), building.v2(1.0, 1.0), 2, 5, 0.0) { u, v =>
+                    let side = (x - 0.10 + u * 0.20) * (1.0 - v)
+                    on.put(side, -0.16 + v * 0.50, 0.005)
+                }
+                if i % 2 == 0 { p.cream.append(paint.mesh, building.Frame {}) } else { p.navy.append(paint.mesh, building.Frame {}) }
+            }
+            write_word(mut p.cream, "ZEPHYRIN", 0.150, 0.030) { x, y => on.put(x, y - 0.37, 0.005) }
+            write_word(mut p.gold, "CIRQUE", 0.085, 0.014) { x, y => on.put(x, y - 0.56, 0.005) }
+        }
+        1 => {
+            sheet(mut p.sky, 1, low, high, 16, 2, 0.0) { x, y => on.put(x, y, 0.0) }
+            blot_round(mut p.cream, 0.03, 0.22, 0.34) { x, y => on.put(x, y, 0.0025) }
+            blot_round(mut p.sky, 0.15, 0.29, 0.28) { x, y => on.put(x, y, 0.005) }
+            sheet(mut p.navy, 1, building.v2(-0.58, -0.62), building.v2(0.58, -0.28), 16, 1, 0.0) { x, y => on.put(x, y, 0.0025) }
+            write_word(mut p.cream, "LUNELLE", 0.170, 0.026) { x, y => on.put(x, y - 0.45, 0.005) }
+            write_word(mut p.navy, "SAVON", 0.075, 0.013) { x, y => on.put(x, y - 0.20, 0.0035) }
+        }
+        _ => {
+            sheet(mut p.navy, 1, low, high, 16, 2, 0.0) { x, y => on.put(x, y, 0.0) }
+            for i in 0..4u64 {
+                let r = 0.46 - i.to_f32() * 0.11
+                let paint = building.Maker.new(FILM)
+                pen_stroke(mut paint, building.arc(building.v2(0.0, 0.12), r, 0.0, building.TURN, 30), 0.022) { x, y => on.put(x, y, 0.0025) }
+                if i % 2 == 0 { p.gold.append(paint.mesh, building.Frame {}) } else { p.red.append(paint.mesh, building.Frame {}) }
+            }
+            write_word(mut p.cream, "ONDE", 0.150, 0.028) { x, y => on.put(x, y - 0.46, 0.005) }
+            write_word(mut p.cream, "CLAIRE", 0.120, 0.018) { x, y => on.put(x, y - 0.65, 0.005) }
+        }
+    }
+}
+
+/// A true disc in rings, so that it follows a round surface.
+priv fn blot_round(mut m: building.Maker, x: f32, y: f32, r: f32, at: (f32, f32) -> math.Vec3) {
+    for j in 0..4u64 {
+        let (a, b) = (r * j.to_f32() / 4.0, r * (j + 1).to_f32() / 4.0)
+        for i in 0..28u64 {
+            let (s0, c0) = std.f32.sin_cos(i.to_f32() / 28.0 * building.TURN)
+            let (s1, c1) = std.f32.sin_cos((i + 1).to_f32() / 28.0 * building.TURN)
+            if j == 0 { m.flat(at(x, y), at(x + c0 * b, y + s0 * b), at(x + c1 * b, y + s1 * b)) }
+            else { m.quad(at(x + c0 * a, y + s0 * a), at(x + c0 * b, y + s0 * b), at(x + c1 * b, y + s1 * b), at(x + c1 * a, y + s1 * a)) }
+        }
+    }
+}
+
+/// The advertising column, 6.38 high and 2.05 across its cornice: a round drum with three curved cases, a six-sided
+/// cornice with a fish at each corner, and a dome of scales.
+pub fn advertising_column(seed: u32) -> Vec<Piece> {
+    let o = building.Frame {}
+    let iron = building.Maker.new(STEEL)
+    iron.lathe(o, turned_mm([755.0, -10.0, 755.0, 62.0, 760.0, 66.0, 787.0, 68.0, 798.0, 80.0, 797.0, 92.0, 747.0, 188.0, 739.0, 561.0, 730.0, 590.0, 713.0, 611.0, 709.0, 691.0, 704.0, 700.0, 677.0, 704.0]), 48)
+    iron.lathe(o, turned_mm([677.0, 704.0, 677.0, 4054.0]), 48)
+    let corner: f32 = 0.866
+    let cornice = turned_mm([677.0, 4030.0, 800.0, 4036.0, 990.0, 4056.0, 996.0, 4066.0, 994.0, 4103.0, 945.0, 4131.0, 935.0, 4150.0, 935.0, 4425.0, 950.0, 4436.0, 1010.0, 4474.0, 1027.0, 4487.0, 1027.0, 4524.0, 1015.0, 4536.0, 641.0, 4548.0])
+    for i in 0..cornice.len() { cornice[i].x = cornice[i].x * corner }
+    facets(mut iron, o, cornice, 6)
+    let dome = turned_mm([641.0, 4540.0, 641.0, 4642.0, 598.0, 4687.0, 728.0, 4800.0, 784.0, 4890.0, 808.0, 4988.0, 806.0, 5060.0, 786.0, 5141.0, 742.0, 5230.0, 685.0, 5314.0, 600.0, 5405.0, 502.0, 5484.0, 370.0, 5560.0, 228.0, 5623.0])
+    iron.lathe(o, dome, 36)
+    let (from, to) = (along_to(dome, 4.82), along_to(dome, 5.60))
+    scales(mut iron, dome, from, to, 11, 42)
+    for i in 0..6u64 { rib(mut iron, dome, (i.to_f32() + 0.5) / 6.0 * building.TURN, along_to(dome, 4.70), to, 0.060, 0.022) }
+    iron.lathe(o, turned_mm([228.0, 5618.0, 232.0, 5640.0, 224.0, 5652.0, 101.0, 5655.0, 58.0, 5683.0, 61.0, 5731.0, 92.0, 5745.0, 129.0, 5794.0, 96.0, 5826.0, 46.0, 5843.0, 35.0, 5868.0, 66.0, 5900.0, 81.0, 5940.0, 66.0, 5990.0, 40.0, 6037.0, 49.0, 6064.0, 49.0, 6090.0, 25.0, 6098.0, 25.0, 6157.0, 50.0, 6176.0, 56.0, 6197.0, 18.0, 6241.0, 37.0, 6297.0, 20.0, 6345.0, 0.0, 6380.0]), 20)
+    for i in 0..6u64 {
+        let turn = (i.to_f32() + 0.5) / 6.0 * building.TURN
+        fish_head(mut iron, facing_out(turn, 0.90, 4.285, 0.0), 0.155)
+        // Upright leaves above the cornice, one to a side.
+        leaf(mut iron, facing_out(i.to_f32() / 6.0 * building.TURN, 0.80, 4.53, 0.12), 0.20, 0.17, 0.04)
+    }
+    let gilt = building.Maker.new(STEEL)
+    for i in 0..6u64 {
+        let g = facing_out(i.to_f32() / 6.0 * building.TURN, 0.935 * corner + 0.004, 4.288, 0.0)
+        write_word(mut gilt, "SPECTACLES", 0.100, 0.018) { x, y => g.point(building.v3(x * 0.86, y, 0.0)) }
+        for x in [-0.44f32, 0.44f32] { iron.lathe(building.Frame { origin: g.point(building.v3(x * 0.95, 0.0, -0.004)), x: g.x, y: g.z, z: g.y.neg() }, turned_mm([20.0, 0.0, 14.0, 10.0, 0.0, 14.0]), 8) }
+        // Small teeth under the lettering.
+        for k in 0..18u64 {
+            let x = -0.45 + k.to_f32() * 0.0529
+            iron.block_on(g, building.v3(x - 0.013, -0.125, -0.006), building.v3(x + 0.013, -0.098, 0.010), 0.0)
+        }
+    }
+
+    // Three tall cases with thin frames, two posters in each.
+    let paint = building.Maker.new(FILM)
+    let posters = Posters { red: paint.clone(), navy: paint.clone(), cream: paint.clone(), gold: paint.clone(), sky: paint.clone() }
+    let glass = building.Maker.new(building.GLASS)
+    let owner = building.Maker.new(FILM)
+    for i in 0..3u32 {
+        let turn = i.to_f32() / 3.0 * building.TURN
+        for (n, y) in [(0u32, 1.62f32), (1, 3.24)] {
+            posters.draw((seed + i + n * 2) % 3, Drum { turn, radius: 0.683, y })
+        }
+        write_word(mut owner, "GALERNE", 0.034, 0.006) { x, y =>
+            let (s, c) = std.f32.sin_cos(turn + x / 0.705)
+            building.v3(s * 0.7015, 0.773 + y, c * 0.7015)
+        }
+        let half: f32 = 0.61 / 0.683
+        for k in 0..2u64 {
+            glass.next_piece()
+            curved_pane(mut glass, turn - half + k.to_f32() * half, half, 0.80, 0.700, 4.02, 0.700)
+        }
+        for side in [-1.0f32, 1.0f32] {
+            let g = facing_out(turn + side * half, 0.674, 0.0, 0.0)
+            iron.block_on(g, building.v3(-0.016, 0.735, 0.0), building.v3(0.016, 4.052, 0.034), 0.005)
+        }
+        for (low, high) in [(0.738f32, 0.808f32), (2.405, 2.450), (4.005, 4.052)] {
+            let ring: Vec<math.Vec3> = []
+            for p in building.arc(math.Vec2.ZERO, 0.688, -half, half, 16) {
+                // The arc starts at the front, so its axes are swapped.
+                let (s, c) = std.f32.sin_cos(turn)
+                ring.push(building.v3(p.y * c + p.x * s, (low + high) * 0.5, p.x * c - p.y * s))
+            }
+            iron.sweep(building.Sweep { section: building.rectangle(building.v2(-0.012, (low - high) * 0.5), building.v2(0.012, (high - low) * 0.5)), path: move ring, up: math.Vec3.Y })
+        }
+    }
+    let s = Stickers.new()
+    for i in 0..9u32 {
+        let k = seed * 31 + i
+        let turn = chance(k, 7) * building.TURN
+        s.add(k, 0.0, 0.0, 0.03 + chance(k, 8) * 0.04, 0.03 + chance(k, 9) * 0.03) { x, y, lift =>
+            let (sin, cos) = std.f32.sin_cos(turn + x / 0.743)
+            building.v3(sin * (0.7445 + lift), 0.375 + y + jitter(k, 6, 0.10), cos * (0.7445 + lift))
+        }
+    }
+    let grime = building.Maker.new(DIRT)
+    splash(mut grime, [building.v2(0.757, 0.0), building.v2(0.757, 0.06)], 72, 0.055, seed)
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.755, 0.755, 0.755, 0.05)
+    put_piece(mut out, iron, aged(DEEP_GREEN, seed), o)
+    put_piece(mut out, gilt, rgb(0.50, 0.46, 0.34), o)
+    put_piece(mut out, posters.red, rgb(0.40, 0.040, 0.025), o)
+    put_piece(mut out, posters.navy, rgb(0.018, 0.035, 0.090), o)
+    put_piece(mut out, posters.cream, rgb(0.66, 0.60, 0.46), o)
+    put_piece(mut out, posters.gold, rgb(0.62, 0.32, 0.035), o)
+    put_piece(mut out, posters.sky, rgb(0.20, 0.38, 0.44), o)
+    put_piece(mut out, owner, rgb(0.62, 0.62, 0.60), o)
+    put_piece(mut out, grime, rgb(0.055, 0.048, 0.038), o)
+    s.finish(mut out, o)
+    put_layer(mut out, glass, rgb(1.0, 1.0, 1.0), o, .Glass)
+    out
+}
+
+/// One plain draped figure, 0.62 high, holding up what is above it. Faces out of `f`.
+priv fn draped_figure(mut m: building.Maker, f: building.Frame, seed: u32) {
+    // Height, half width, half depth, how deep the folds are, and how far it leans to the front.
+    let rows: [(f32, f32, f32, f32, f32); 14] = [
+        (0.0, 0.074, 0.066, 0.010, 0.0), (0.05, 0.066, 0.058, 0.011, 0.002), (0.14, 0.056, 0.050, 0.010, 0.008), (0.22, 0.054, 0.048, 0.008, 0.012), (0.285, 0.059, 0.049, 0.005, 0.010),
+        (0.33, 0.052, 0.042, 0.004, 0.006), (0.365, 0.041, 0.034, 0.003, 0.003), (0.40, 0.045, 0.038, 0.004, 0.004), (0.44, 0.053, 0.042, 0.003, 0.006), (0.475, 0.057, 0.035, 0.001, 0.002),
+        (0.492, 0.036, 0.026, 0.0, 0.0), (0.502, 0.018, 0.018, 0.0, 0.002), (0.520, 0.016, 0.017, 0.0, 0.005), (0.528, 0.0, 0.0, 0.0, 0.006),
+    ]
+    let around: u64 = 24
+    let grid: Vec<math.Vec3> = []
+    for (y, w, d, fold, lean) in rows {
+        for i in 0..around {
+            let a = i.to_f32() / around.to_f32() * building.TURN
+            let (s, c) = std.f32.sin_cos(a)
+            let wave = std.f32.sin(a * 8.0 + y * 9.0 + chance(seed, 1) * 6.0) * fold
+            grid.push(f.point(building.v3(s * (w + wave), y, c * (d + wave) + lean)))
+        }
+    }
+    for j in 0..13u64 { for i in 0..around {
+        let n = (i + 1) % around
+        smooth_quad(mut m, grid, around, j, i, n)
+    } }
+    let head = building.Frame { origin: f.point(building.v3(0.0, 0.552, 0.010)), x: f.x.scale(0.9), y: f.y, z: f.z }
+    m.lathe(head, turned_mm([0.0, -36.0, 14.0, -33.0, 23.0, -20.0, 28.0, 0.0, 29.0, 14.0, 24.0, 28.0, 13.0, 36.0, 0.0, 38.0]), 14)
+    // Hair in a knot.
+    m.lathe(building.Frame { origin: f.point(building.v3(0.0, 0.566, -0.022)), x: f.x, y: f.y, z: f.z }, turned_mm([0.0, -18.0, 13.0, -13.0, 18.0, 0.0, 13.0, 13.0, 0.0, 18.0]), 10)
+    for side in [-1.0f32, 1.0f32] {
+        let points = [building.v3(side * 0.046, 0.468, 0.0), building.v3(side * 0.088, 0.530, 0.012), building.v3(side * 0.086, 0.585, 0.016), building.v3(side * 0.066, 0.655, 0.004)]
+        let line: Vec<math.Vec3> = []
+        for p in points { line.push(f.point(p)) }
+        let elbow = line[1]
+        m.tube(line, 0.0125, 8, f.z)
+        m.lathe(building.Frame { origin: elbow, ..f }, turned_mm([0.0, -14.0, 12.0, -7.0, 13.0, 4.0, 0.0, 14.0]), 8)
+    }
+}
+
+/// A quad of a closed grid with normals shared across it.
+priv fn smooth_quad(mut m: building.Maker, grid: [math.Vec3], around: u64, j: u64, i: u64, n: u64) {
+    let rows = grid.len() / around
+    let first = m.mesh.vertices.len().to_u32()
+    for (row, k) in [(j, i), (j, n), (j + 1, n), (j + 1, i)] {
+        let along = grid[row * around + (k + 1) % around].sub(grid[row * around + (k + around - 1) % around])
+        let up = grid[std.num.min(row + 1, rows - 1) * around + k].sub(grid[if row > 0 { (row - 1) * around + k } else { k }])
+        let _ = m.vertex(grid[row * around + k], along.cross(up).normalize_or_zero(), building.v2(k.to_f32() * 0.01, row.to_f32() * 0.04))
+    }
+    m.triangle(first, first + 1, first + 2)
+    m.triangle(first, first + 2, first + 3)
+}
+
+/// The drinking fountain, 2.42 high and 0.93 across its feet: an eight-sided plinth, four plain draped figures round a
+/// thread of water, and a dome of scales on their hands.
+pub fn drinking_fountain(seed: u32) -> Vec<Piece> {
+    let o = building.Frame {}
+    let iron = building.Maker.new(STEEL)
+    facets(mut iron, o, turned_mm([330.0, -10.0, 330.0, 100.0, 322.0, 109.0, 321.0, 160.0, 312.0, 166.0, 260.0, 198.0, 260.0, 283.0, 236.0, 300.0]), 8)
+    facets(mut iron, o, turned_mm([236.0, 300.0, 226.0, 330.0, 208.0, 594.0, 208.0, 846.0, 216.0, 854.0, 247.0, 898.0, 247.0, 955.0, 280.0, 969.0, 283.0, 976.0, 282.0, 984.0, 238.0, 988.0]), 8)
+    iron.lathe(o, turned_mm([238.0, 987.0, 236.0, 1010.0, 214.0, 1040.0, 202.0, 1062.0, 200.0, 1082.0, 218.0, 1089.0, 218.0, 1096.0, 206.0, 1099.0, 190.0, 1098.0, 150.0, 1072.0, 0.0, 1060.0]), 32)
+    for i in 0..4u64 {
+        let turn = (i.to_f32() + 0.5) / 4.0 * building.TURN
+        // Feet stick out to four sides, each under a console that swells at the bottom.
+        let g = facing_out(turn, 0.0, 0.0, 0.0)
+        iron.block_on(g, building.v3(-0.115, -0.01, 0.20), building.v3(0.115, 0.106, 0.448), 0.006)
+        iron.block_on(g, building.v3(-0.085, 0.10, 0.20), building.v3(0.085, 0.170, 0.352), 0.010)
+        let side = building.Frame { origin: g.point(building.v3(0.036, 0.0, 0.0)), x: g.z, y: g.y, z: g.x.neg() }
+        let console = turned_mm([190.0, 300.0, 262.0, 292.0, 288.0, 316.0, 296.0, 352.0, 288.0, 392.0, 264.0, 450.0, 246.0, 540.0, 240.0, 640.0, 242.0, 740.0, 254.0, 800.0, 274.0, 836.0, 280.0, 866.0, 262.0, 892.0, 236.0, 900.0, 190.0, 890.0])
+        slab(mut iron, console, [], side, 0.072, 0.010)
+        leaf(mut iron, building.Frame { origin: g.point(building.v3(0.0, 0.905, 0.262)), x: g.x.neg(), y: g.y.neg(), z: g.z }, 0.085, 0.20, 0.014)
+        for (y, r, eye) in [(0.350f32, 0.040f32, 0.010f32), (0.852, 0.026, 0.007)] {
+            for face in [-1.0f32, 1.0f32] {
+                let h = building.Frame { origin: g.point(building.v3(face * 0.036, 0.0, 0.0)), x: g.z.scale(-face), y: g.y, z: g.x.scale(face) }
+                relief(mut iron, h, spiral(building.v2(-face * (0.246 + (r - 0.026) * 0.15), y), r, eye, 0.5, 1.6 * face, 14), 0.009, 0.007)
+            }
+        }
+        draped_figure(mut iron, facing_out(turn, 0.142, 1.098, 0.0), seed * 4 + i.to_u32())
+        // On the flat sides between them, a tall water plant.
+        let p = facing_out(i.to_f32() / 4.0 * building.TURN, 0.209, 0.0, 0.0)
+        for (x, y, lean, tall) in [(0.0f32, 0.42f32, 0.0f32, 0.34f32), (0.0, 0.43, 0.42, 0.20), (0.0, 0.43, -0.42, 0.20), (0.0, 0.56, 0.36, 0.17), (0.0, 0.56, -0.36, 0.17)] {
+            let (s, c) = std.f32.sin_cos(lean)
+            leaf(mut iron, building.Frame { origin: p.point(building.v3(x, y, 0.001)), x: p.x.scale(c).sub(p.y.scale(s)), y: p.y.scale(c).add(p.x.scale(s)), z: p.z }, tall * 0.22, tall, 0.004)
+        }
+        slab(mut iron, building.rectangle(building.v2(-0.062, 0.345), building.v2(0.062, 0.400)), [], building.Frame { origin: p.point(building.v3(0.0, 0.0, -0.002)), ..p }, 0.012, 0.003)
+    }
+    // What the figures carry.
+    iron.lathe(o, turned_mm([0.0, 1752.0, 180.0, 1746.0, 209.0, 1744.0, 217.0, 1747.0, 217.0, 1796.0, 222.0, 1801.0, 239.0, 1802.0, 241.0, 1819.0, 262.0, 1836.0, 273.0, 1847.0, 270.0, 1853.0, 212.0, 1862.0]), 32)
+    let dome = turned_mm([212.0, 1856.0, 210.0, 1880.0, 196.0, 1892.0, 198.0, 1920.0, 204.0, 1945.0, 200.0, 1968.0, 184.0, 2005.0, 158.0, 2044.0, 126.0, 2080.0, 92.0, 2108.0, 64.0, 2120.0])
+    iron.lathe(o, dome, 28)
+    scales(mut iron, dome, along_to(dome, 1.915), along_to(dome, 2.105), 8, 26)
+    for i in 0..4u64 {
+        let turn = (i.to_f32() + 0.5) / 4.0 * building.TURN
+        rib(mut iron, dome, turn, along_to(dome, 1.90), along_to(dome, 2.118), 0.034, 0.010)
+        fish_head(mut iron, facing_out(turn, 0.205, 1.905, 0.0), 0.052)
+        leaf(mut iron, facing_out(i.to_f32() / 4.0 * building.TURN, 0.215, 1.855, 0.05), 0.10, 0.085, 0.012)
+    }
+    iron.lathe(o, turned_mm([64.0, 2116.0, 82.0, 2134.0, 80.0, 2159.0, 56.0, 2186.0, 41.0, 2212.0, 44.0, 2230.0, 26.0, 2250.0, 15.0, 2278.0, 34.0, 2292.0, 39.0, 2304.0, 30.0, 2317.0, 10.0, 2328.0, 19.0, 2343.0, 14.0, 2370.0, 0.0, 2420.0]), 16)
+    // The water falls from the middle of the ceiling into the bowl.
+    iron.lathe(o, turned_mm([0.0, 1700.0, 9.0, 1700.0, 14.0, 1716.0, 30.0, 1740.0, 44.0, 1752.0]), 14)
+    let water = building.Maker.new(building.GLASS)
+    water.lathe(o, turned_mm([5.5, 1066.0, 3.2, 1200.0, 3.6, 1450.0, 5.0, 1702.0]), 8)
+    water.lathe(o, turned_mm([150.0, 1076.0, 60.0, 1077.0, 5.0, 1079.0]), 24)
+    let green = building.Maker.new(DIRT)
+    green.lathe(o, turned_mm([152.0, 1074.2, 120.0, 1070.0, 0.0, 1061.5]), 24)
+    let grime = building.Maker.new(DIRT)
+    for i in 0..4u64 {
+        let g = facing_out((i.to_f32() + 0.5) / 4.0 * building.TURN, 0.4486, 0.0, 0.0)
+        for k in 0..8u64 {
+            let (a, b) = (-0.106 + k.to_f32() * 0.0265, -0.106 + (k + 1).to_f32() * 0.0265)
+            grime.quad(g.point(building.v3(a, 0.0, 0.0)), g.point(building.v3(b, 0.0, 0.0)), g.point(building.v3(b, 0.012 + 0.05 * ragged(seed + 1, b * 16.0 + i.to_f32()), 0.0)), g.point(building.v3(a, 0.012 + 0.05 * ragged(seed + 1, a * 16.0 + i.to_f32()), 0.0)))
+        }
+    }
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.40, 0.40, 0.10, 0.04)
+    put_piece(mut out, iron, aged(DEEP_GREEN, seed), o)
+    put_piece(mut out, green, rgb(0.020, 0.030, 0.014), o)
+    put_piece(mut out, grime, rgb(0.055, 0.050, 0.036), o)
+    put_layer(mut out, water, rgb(1.0, 1.0, 1.0), o, .Glass)
+    out
+}

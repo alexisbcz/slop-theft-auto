@@ -1,0 +1,211 @@
+namespace streets
+
+// Bus and metro, for two invented networks.
+
+priv const OLIVE: stage.Color = stage.Color { r: 0.0854, g: 0.0940, b: 0.0650 }
+
+/// The pole of a bus stop, 3.63 high: a round head on a flat foot, a flag with the name of the stop on the left,
+/// numbers of the lines on the right, and a timetable at eye level. Both sides can be read.
+pub fn bus_stop(seed: u32) -> Vec<Piece> {
+    let f = leaning(seed, 0.8)
+    let teal = building.Maker.new(STEEL)
+    teal.lathe(building.Frame {}, turned_mm([110.0, 0.0, 110.0, 8.0, 104.0, 12.0, 62.0, 16.0, 45.0, 30.0, 45.0, 1000.0, 45.0, 3110.0, 40.0, 3122.0, 0.0, 3124.0]), 20)
+    let bolts = building.Maker.new(STEEL)
+    for i in 0..4u64 {
+        let (s, c) = std.f32.sin_cos((i.to_f32() + 0.5) * std.f32.PI * 0.5)
+        facets(mut bolts, building.Frame.at(building.v3(s * 0.085, 0.010, c * 0.085)), turned_mm([10.0, 0.0, 10.0, 10.0, 0.0, 12.0]), 6)
+    }
+    let cream = building.Maker.new(ENAMEL)
+    let ink = building.Maker.new(FILM)
+    let white = building.Maker.new(FILM)
+    // The disc stands on a foot cut flat.
+    let disc: Vec<math.Vec2> = []
+    let (r, y) = (0.262f32, 3.368f32)
+    for p in building.arc(building.v2(0.0, y), r, -1.12, std.f32.PI + 1.12, 44) { disc.push(p) }
+    slab(mut teal, disc, [], building.Frame.at(building.v3(0.0, 0.0, -0.024)), 0.048, 0.006)
+    let flag = [building.v2(-0.405, 2.86).add(p) for p in round_box(0.350, 0.100, 0.016, 3)]
+    let lines = [building.v2(0.180, 2.75).add(p) for p in round_box(0.125, 0.215, 0.016, 3)]
+    slab(mut teal, flag, [], building.Frame.at(building.v3(0.0, 0.0, -0.014)), 0.028, 0.004)
+    slab(mut teal, lines, [], building.Frame.at(building.v3(0.0, 0.0, -0.014)), 0.028, 0.004)
+    let table = [building.v2(0.0, 1.50).add(p) for p in round_box(0.170, 0.250, 0.014, 3)]
+    slab(mut teal, table, [], building.Frame.at(building.v3(0.0, 0.0, 0.046)), 0.030, 0.005)
+    for face in [1.0f32, -1.0f32] {
+        // On the back everything keeps its place, so words still read from left to right.
+        let g = building.Frame { origin: math.Vec3.ZERO, x: building.v3(face, 0.0, 0.0), y: math.Vec3.Y, z: building.v3(0.0, 0.0, face) }
+        cream.polygon(building.circle(building.v2(0.0, y + 0.012), 0.212, 40), building.Frame { origin: g.point(building.v3(0.0, 0.0, 0.0246)), ..g }, true)
+        write_word(mut ink, "BUS", 0.130, 0.027) { u, v => g.point(building.v3(u, y + 0.040 + v, 0.0254)) }
+        write_word(mut ink, "REGIE", 0.040, 0.0075) { u, v => g.point(building.v3(u, y - 0.080 + v, 0.0254)) }
+        for v in [-0.043f32, -0.117] { ink.quad(g.point(building.v3(-0.13, y + v - 0.002, 0.0254)), g.point(building.v3(0.13, y + v - 0.002, 0.0254)), g.point(building.v3(0.13, y + v + 0.002, 0.0254)), g.point(building.v3(-0.13, y + v + 0.002, 0.0254))) }
+        write_word(mut white, if seed % 2 == 0 { "FONTAINE" } else { "LES TILLEULS" }, 0.062, 0.0115) { u, v => g.point(building.v3(-0.405 * face + u, 2.86 + v, 0.0146)) }
+        for (word, v) in [("42", 2.855f32), ("71", 2.720)] {
+            cream.polygon([building.v2(0.180 * face, v).add(p) for p in round_box(0.088, 0.052, 0.020, 4)], building.Frame { origin: g.point(building.v3(0.0, 0.0, 0.0146)), ..g }, true)
+            write_word(mut ink, word, 0.070, 0.014) { a, b => g.point(building.v3(0.180 * face + a, v + b, 0.0154)) }
+        }
+        white.quad(g.point(building.v3(0.180 * face - 0.08, 2.590, 0.0146)), g.point(building.v3(0.180 * face + 0.08, 2.590, 0.0146)), g.point(building.v3(0.180 * face + 0.08, 2.596, 0.0146)), g.point(building.v3(0.180 * face - 0.08, 2.596, 0.0146)))
+    }
+    // The timetable: rows of short bars under a dark title, behind a sheet of glass.
+    let page: f32 = 0.0768
+    cream.quad(building.v3(-0.148, 1.272, page), building.v3(0.148, 1.272, page), building.v3(0.148, 1.728, page), building.v3(-0.148, 1.728, page))
+    ink.quad(building.v3(-0.148, 1.670, page + 0.0006), building.v3(0.148, 1.670, page + 0.0006), building.v3(0.148, 1.728, page + 0.0006), building.v3(-0.148, 1.728, page + 0.0006))
+    write_word(mut white, "42", 0.034, 0.006) { a, b => building.v3(a - 0.115, 1.699 + b, page + 0.0012) }
+    for row in 0..13u32 {
+        for column in 0..6u32 {
+            if chance(seed + 70, row * 6 + column) < 0.12 { continue }
+            let (x, v) = (-0.134 + column.to_f32() * 0.047, 1.645 - row.to_f32() * 0.0275)
+            ink.quad(building.v3(x, v - 0.004, page + 0.0006), building.v3(x + 0.026, v - 0.004, page + 0.0006), building.v3(x + 0.026, v + 0.004, page + 0.0006), building.v3(x, v + 0.004, page + 0.0006))
+        }
+    }
+    let glass = building.Maker.new(building.GLASS)
+    glass.quad(building.v3(-0.156, 1.264, page + 0.004), building.v3(0.156, 1.264, page + 0.004), building.v3(0.156, 1.736, page + 0.004), building.v3(-0.156, 1.736, page + 0.004))
+    let grime = building.Maker.new(DIRT)
+    splash(mut grime, [building.v2(0.0455, 0.032), building.v2(0.0455, 0.3)], 24, 0.10, seed)
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.11, 0.11, 0.11, 0.014)
+    put_piece(mut out, teal, aged(rgb(0.010, 0.060, 0.066), seed), f)
+    put_piece(mut out, bolts, rgb(0.17, 0.16, 0.15), building.Frame {})
+    put_piece(mut out, cream, rgb(0.66, 0.60, 0.46), f)
+    put_piece(mut out, ink, rgb(0.010, 0.048, 0.055), f)
+    put_piece(mut out, white, rgb(0.66, 0.62, 0.52), f)
+    put_piece(mut out, grime, rgb(0.055, 0.048, 0.038), building.Frame {})
+    put_layer(mut out, glass, rgb(1.0, 1.0, 1.0), f, .Glass)
+    let paper: Vec<Piece> = []
+    pasted(mut paper, seed, 7, turned_mm([45.4, 0.0, 45.4, 3000.0]))
+    for p in paper {
+        let m = building.Maker.new(FILM)
+        m.append(p.mesh, building.Frame {})
+        put_piece(mut out, m, p.tint, f)
+    }
+    out
+}
+
+/// Size of the opening in the pavement that [[metro_entrance]] needs: half its width, and how far it runs back from z = 0.
+pub const METRO_HALF: f32 = 1.10
+pub const METRO_LONG: f32 = 4.09
+
+/// A way down to the metro in the manner of the 1920s: a stair between railings on a stone base, and a post with a
+/// globe and a sign across the stair. One walks in from the front, towards -z. The ground must leave a hole of
+/// [[METRO_HALF]] by [[METRO_LONG]].
+pub fn metro_entrance(seed: u32) -> Vec<Piece> {
+    let o = building.Frame {}
+    let stone = building.Maker.new(KERB)
+    let iron = building.Maker.new(STEEL)
+    let (half, long) = (METRO_HALF, METRO_LONG)
+    // Walls of tile and the steps. The stair is 1.8 wide between them.
+    let tile = building.Maker.new(ENAMEL)
+    let inner = half - 0.20
+    for step in 0..18u32 {
+        let (y, z) = (-0.16 * (step + 1).to_f32(), -0.10 - 0.30 * step.to_f32())
+        stone.next_piece()
+        stone.block(building.v3(-inner, y - 0.12, z - 0.34), building.v3(inner, y, z + 0.012), 0.008)
+        stone.quad(building.v3(-inner, y - 0.17, z - 0.29), building.v3(inner, y - 0.17, z - 0.29), building.v3(inner, y - 0.10, z - 0.29), building.v3(-inner, y - 0.10, z - 0.29))
+    }
+    stone.next_piece()
+    stone.block(building.v3(-half, -0.16, -0.10), building.v3(half, 0.004, 0.02), 0.004)
+    for side in [-1.0f32, 1.0f32] {
+        let g = building.Frame { origin: building.v3(side * inner, 0.0, 0.0), x: building.v3(0.0, 0.0, side), y: math.Vec3.Y, z: building.v3(-side, 0.0, 0.0) }
+        for row in 0..38u64 {
+            for k in 0..29u64 {
+                // Bevelled tiles laid in half bond.
+                let y = -0.080 * (row + 1).to_f32()
+                let a = -long + 0.14 * k.to_f32() + if row % 2 == 0 { 0.0 } else { 0.07 }
+                let (z0, z1) = (a, std.f32.min(a + 0.137, 0.0))
+                if z1 <= z0 { continue }
+                if y + 0.08 < z0 * 0.533 - 0.25 { continue }
+                let (x0, x1) = if side > 0.0 { (z0, z1) } else { (-z1, -z0) }
+                tile.next_piece()
+                tile.quad(g.point(building.v3(x0, y, 0.0)), g.point(building.v3(x1, y, 0.0)), g.point(building.v3(x1, y + 0.077, 0.0)), g.point(building.v3(x0, y + 0.077, 0.0)))
+            }
+        }
+        stone.quad(g.point(building.v3(if side > 0.0 { -long } else { 0.0 }, -3.2, -0.003)), g.point(building.v3(if side > 0.0 { 0.0 } else { long }, -3.2, -0.003)), g.point(building.v3(if side > 0.0 { 0.0 } else { long }, 0.0, -0.003)), g.point(building.v3(if side > 0.0 { -long } else { 0.0 }, 0.0, -0.003)))
+    }
+    // Below the pavement everything goes dark.
+    let night = building.Maker.new(DIRT)
+    night.quad(building.v3(-half, -3.3, -long + 0.01), building.v3(half, -3.3, -long + 0.01), building.v3(half, 0.0, -long + 0.01), building.v3(-half, 0.0, -long + 0.01))
+    night.quad(building.v3(-half, -3.05, 0.0), building.v3(half, -3.05, 0.0), building.v3(half, -3.05, -long), building.v3(-half, -3.05, -long))
+
+    // The base goes round three sides in long blocks with a step in their outline.
+    let section = [building.v2(-0.115, -0.05), building.v2(0.115, -0.05), building.v2(0.115, 0.090), building.v2(0.095, 0.105), building.v2(0.095, 0.160), building.v2(0.080, 0.175), building.v2(-0.080, 0.175), building.v2(-0.095, 0.160), building.v2(-0.095, 0.105), building.v2(-0.115, 0.090)]
+    let axis = half - 0.095
+    let end = -long + 0.115
+    let runs: [(math.Vec3, math.Vec3, u64); 3] = [(building.v3(axis, 0.0, 0.0), building.v3(axis, 0.0, end - 0.115), 4), (building.v3(axis - 0.12, 0.0, end), building.v3(-axis + 0.12, 0.0, end), 2), (building.v3(-axis, 0.0, end - 0.115), building.v3(-axis, 0.0, 0.0), 4)]
+    for (a, b, parts) in runs {
+        let d = b.sub(a)
+        let gap = d.normalize_or_zero().scale(0.0025)
+        for i in 0..parts {
+            stone.next_piece()
+            stone.sweep(building.Sweep { section: section.to_vec(), path: [a.add(d.scale(i.to_f32() / parts.to_f32())).add(gap), a.add(d.scale((i + 1).to_f32() / parts.to_f32())).sub(gap)] })
+        }
+        // Railing: flat rails, bars with spear points, heavier posts.
+        for (y, w, h) in [(0.235f32, 0.032f32, 0.012f32), (0.880, 0.032, 0.012), (0.965, 0.050, 0.018)] {
+            iron.sweep(building.Sweep { section: building.rectangle(building.v2(w * -0.5, h * -0.5), building.v2(w * 0.5, h * 0.5)), path: [a.add(building.v3(0.0, y, 0.0)), b.add(building.v3(0.0, y, 0.0))] })
+        }
+        let count = std.f32.round(d.length() / 0.11).to_u64()
+        for i in 0..count {
+            let p = a.add(d.scale((i.to_f32() + 0.5) / count.to_f32()))
+            let heavy = i % 9 == 0
+            let r: f32 = if heavy { 0.017 } else { 0.009 }
+            iron.block(building.v3(p.x - r, 0.165, p.z - r), building.v3(p.x + r, if heavy { 1.02 } else { 0.965 }, p.z + r), 0.002)
+            if heavy {
+                iron.lathe(building.Frame.at(building.v3(p.x, 1.02, p.z)), turned_mm([22.0, 0.0, 24.0, 6.0, 12.0, 14.0, 20.0, 28.0, 21.0, 38.0, 12.0, 52.0, 0.0, 57.0]), 10)
+            } else {
+                // A small ring between the two upper rails, a leaf under them.
+                let g = building.Frame { origin: building.v3(p.x, 0.922, p.z), x: d.normalize_or_zero(), y: math.Vec3.Y, z: d.normalize_or_zero().cross(math.Vec3.Y) }
+                strap(mut iron, building.Frame { origin: g.point(building.v3(0.055, 0.0, 0.0)), ..g }, building.arc(math.Vec2.ZERO, 0.034, 0.0, building.TURN, 10), 0.007, 0.010)
+                facets(mut iron, building.Frame.at(building.v3(p.x, 0.56, p.z)), turned_mm([9.0, 0.0, 17.0, 14.0, 17.0, 26.0, 9.0, 40.0]), 4)
+            }
+        }
+    }
+
+    // The post: a square pedestal, a tapering shaft with fine flutes, the sign, and a white globe.
+    let place = building.Frame.at(building.v3(axis, 0.0, 0.13))
+    facets(mut iron, place, turned_mm([112.0, -20.0, 112.0, 150.0, 100.0, 162.0, 100.0, 900.0, 112.0, 915.0, 112.0, 960.0, 96.0, 985.0, 96.0, 1040.0]), 4)
+    for i in 0..4u64 { slab(mut iron, building.rectangle(building.v2(-0.066, 0.22), building.v2(0.066, 0.85)), [], building.Frame { origin: place.point(facing_out(i.to_f32() * std.f32.PI * 0.5, 0.099, 0.0, 0.0).origin), ..facing_out(i.to_f32() * std.f32.PI * 0.5, 0.099, 0.0, 0.0) }, 0.009, 0.004) }
+    iron.lathe(place, turned_mm([95.0, 1038.0, 123.0, 1046.0, 123.0, 1062.0, 99.0, 1084.0, 99.0, 1204.0, 88.0, 1230.0, 66.0, 1347.0]), 24)
+    let shaft = building.Maker.new(STEEL)
+    fluted(mut shaft, 1.345, 2.66, 0.0655, 0.0515, 12, 0.004)
+    iron.append(shaft.mesh, place)
+    iron.lathe(place, turned_mm([51.0, 2653.0, 60.0, 2664.0, 60.0, 2680.0, 54.0, 2690.0, 75.0, 2755.0, 96.0, 2800.0, 123.0, 2838.0, 60.0, 2838.0]), 24)
+    let sign = building.Frame { origin: building.v3(axis, 3.075, 0.13), ..o }
+    let board = building.rectangle(building.v2(-0.55, -0.235), building.v2(0.55, 0.235))
+    slab(mut iron, board, [], building.Frame { origin: sign.point(building.v3(0.0, 0.0, -0.050)), ..sign }, 0.100, 0.006)
+    let red = building.Maker.new(ENAMEL)
+    let cream = building.Maker.new(ENAMEL)
+    for face in [1.0f32, -1.0f32] {
+        let g = building.Frame { origin: sign.point(building.v3(0.0, 0.0, face * 0.050)), x: building.v3(face, 0.0, 0.0), y: math.Vec3.Y, z: building.v3(0.0, 0.0, face) }
+        red.polygon(building.rectangle(building.v2(-0.505, -0.190), building.v2(0.505, 0.190)), building.Frame { origin: g.point(building.v3(0.0, 0.0, 0.0008)), ..g }, true)
+        iron.sweep(building.Sweep {
+            section: [building.v2(-0.022, 0.0), building.v2(0.022, 0.0), building.v2(0.018, 0.012), building.v2(0.004, 0.018), building.v2(-0.010, 0.010), building.v2(-0.022, 0.008)],
+            path: [g.point(building.v3(-0.520, -0.205, 0.0)), g.point(building.v3(-0.520, 0.205, 0.0)), g.point(building.v3(0.520, 0.205, 0.0)), g.point(building.v3(0.520, -0.205, 0.0))],
+            path_closed: true,
+            up: g.z,
+        })
+        write_word(mut cream, "SOUTERRAIN", 0.128, 0.026) { x, y => g.point(building.v3(x * 0.93, y, 0.0022)) }
+        for y in [-0.125f32, 0.125] { cream.polygon(building.rectangle(building.v2(-0.44, y - 0.005), building.v2(0.44, y + 0.005)), building.Frame { origin: g.point(building.v3(0.0, 0.0, 0.0022)), ..g }, true) }
+        for side in [-1.0f32, 1.0f32] {
+            // Small scrolls sit on the upper corners.
+            relief(mut iron, building.Frame { origin: g.point(building.v3(side * 0.545, 0.262, -0.02)), ..g }, spiral(math.Vec2.ZERO, 0.034, 0.008, -1.57, 1.5 * side, 14), 0.012, 0.022)
+        }
+    }
+    iron.lathe(place, turned_mm([0.0, 3306.0, 129.0, 3310.0, 129.0, 3324.0, 63.0, 3348.0, 60.0, 3377.0, 74.0, 3416.0, 87.0, 3455.0, 116.0, 3490.0, 135.0, 3521.0, 135.0, 3551.0, 118.0, 3580.0, 111.0, 3600.0]), 24)
+    let globe = building.Maker.new(ENAMEL)
+    globe.lathe(place, turned_mm([108.0, 3594.0, 156.0, 3635.0, 192.0, 3695.0, 205.0, 3757.0, 204.0, 3805.0, 190.0, 3848.0, 160.0, 3894.0, 122.0, 3932.0, 84.0, 3962.0]), 32)
+    iron.lathe(place, turned_mm([92.0, 3954.0, 96.0, 3962.0, 88.0, 3972.0, 76.0, 3984.0, 69.0, 4048.0, 52.0, 4066.0, 24.0, 4082.0, 18.0, 4096.0, 22.0, 4108.0, 0.0, 4126.0]), 20)
+
+    let dirt = building.Maker.new(DIRT)
+    for i in 0..26u32 {
+        let k = seed * 57 + i
+        let side = if chance(k, 1) < 0.5 { -1.0f32 } else { 1.0f32 }
+        let out = building.Frame { origin: building.v3(side * (axis + 0.1158), 0.0, -chance(k, 2) * (long - 0.4) - 0.1), x: building.v3(0.0, 0.0, -side), y: math.Vec3.Y, z: building.v3(side, 0.0, 0.0) }
+        blot(mut dirt, k, 0.0, 0.0, 0.05 + chance(k, 3) * 0.12, 0.014 + chance(k, 4) * 0.045, 0.0, 10) { a, b => out.point(building.v3(a, std.f32.max(b, 0.001), 0.0)) }
+    }
+    let out: Vec<Piece> = []
+    put_piece(mut out, stone, rgb(0.42, 0.34, 0.28), o)
+    put_piece(mut out, tile, rgb(0.58, 0.57, 0.52), o)
+    put_piece(mut out, night, rgb(0.010, 0.010, 0.010), o)
+    put_piece(mut out, iron, OLIVE, o)
+    put_piece(mut out, red, rgb(0.125, 0.014, 0.014), o)
+    put_piece(mut out, cream, rgb(0.62, 0.55, 0.40), o)
+    put_piece(mut out, globe, rgb(0.74, 0.73, 0.68), o)
+    put_piece(mut out, dirt, rgb(0.10, 0.085, 0.065), o)
+    out
+}

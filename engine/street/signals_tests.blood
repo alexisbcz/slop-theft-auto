@@ -1,0 +1,156 @@
+namespace streets
+
+priv fn the_plan() -> Plan { Plan.two_streets(Junction {}) }
+
+test "signals: every state starts, lasts and ends as the plan says, to the tick" {
+    let p = the_plan()
+    assert p.cycle == PLAN_CYCLE
+    let covered: u64 = 0
+    for s in plan_states() {
+        for i in 0..s.3 * SECOND { assert p.light(s.0, .Running, s.2 * SECOND + i) == s.1 }
+        assert (s.2 + s.3) % p.cycle == s.4
+        assert p.light(s.0, .Running, s.4 * SECOND) != s.1
+        assert p.light(s.0, .Running, (s.2 + p.cycle) * SECOND - 1) != s.1
+        covered += s.3
+    }
+    // Together the states fill the cycle of every group, so there is no dark gap.
+    assert covered == p.cycle * GROUPS.len()
+}
+
+test "signals: green goes to amber, amber to red and red straight to green" {
+    let p = the_plan()
+    for g in GROUPS {
+        for t in 0..p.cycle * SECOND {
+            let (now, next) = (p.light(g, .Running, t), p.light(g, .Running, t + 1))
+            if now == next { continue }
+            let right = match (now, next) {
+                (.Green, .Amber) => g.user() != .Person
+                (.Green, .Red) => g.user() is .Person
+                (.Amber, .Red) => true
+                (.Red, .Green) => true
+                _ => false
+            }
+            assert right
+        }
+    }
+}
+
+test "signals: groups in conflict never move together" {
+    let p = the_plan()
+    let pairs = plan_conflicts()
+    assert p.conflicts.len() == pairs.len()
+    for i in 0..pairs.len() { assert p.conflicts[i].0 == pairs[i].0 && p.conflicts[i].1 == pairs[i].1 }
+    // Every pair of groups is either in conflict or allowed.
+    assert pairs.len() + plan_allowed().len() == 10
+    for mode in [Mode.Running, Mode.Starting] {
+        for t in 0..(p.cycle + 27) * SECOND {
+            // While the power comes on everyone sees amber, and nobody has priority.
+            if mode is .Starting && t < 13 * SECOND { continue }
+            for c in p.conflicts { assert p.light(c.0, mode, t) == .Red || p.light(c.1, mode, t) == .Red }
+        }
+    }
+}
+
+test "signals: the last to enter have time to leave" {
+    let p = the_plan()
+    let rows = plan_clearances()
+    assert p.clearances.len() == rows.len()
+    for i in 0..rows.len() {
+        let (c, r) = (p.clearances[i], rows[i])
+        assert c.from == r.0 && c.to == r.1
+        assert (c.distance - r.2).abs() < 0.001 && (c.speed - r.3).abs() < 0.001
+        assert c.seconds() == r.4
+        let red = p.timing(c.from).red_from()
+        assert (p.timing(c.to).start + p.cycle - red % p.cycle) % p.cycle >= r.4
+    }
+    // Both directions of every conflict have a row.
+    for pair in p.conflicts {
+        let found: u64 = 0
+        for c in p.clearances { if (c.from == pair.0 && c.to == pair.1) || (c.from == pair.1 && c.to == pair.0) { found += 1 } }
+        assert found == 2
+    }
+}
+
+test "signals: lengths, speeds and legal limits are those of the plan" {
+    let (p, j) = (the_plan(), Junction {})
+    for pair in [
+        (j.crossing_a, PLAN_CROSSING_A), (j.crossing_b, PLAN_CROSSING_B), (j.crossing_width, PLAN_CROSSING_WIDTH), (j.gap, PLAN_GAP),
+        (j.cycle_box, PLAN_BOX), (CAR_CLEARS, PLAN_CAR_SPEED), (CYCLE_CLEARS, PLAN_CYCLE_SPEED), (PERSON_CLEARS, PLAN_PERSON_SPEED),
+    ] { assert pair.0 == pair.1 }
+    assert p.min_green == PLAN_MIN_GREEN && p.max_wait == PLAN_MAX_WAIT
+    assert p.cycle >= PLAN_CYCLE_LOW && p.cycle <= PLAN_CYCLE_HIGH
+    for t in p.timings {
+        assert t.green >= p.min_green
+        assert p.cycle - t.green - t.amber <= p.max_wait
+        assert t.amber == if t.group.user() is .Person { 0 } else { PLAN_AMBER }
+    }
+}
+
+test "signals: each phase opens with its own greens" {
+    let p = the_plan()
+    let end: u64 = 0
+    for phase in plan_phases() {
+        assert phase.0 == end
+        end = phase.1
+        for g in GROUPS {
+            let named = phase.2.contains(g)
+            assert (p.light(g, .Running, phase.0 * SECOND) == .Green) == named
+        }
+    }
+    assert end == p.cycle
+}
+
+test "signals: a fault blinks amber in step and leaves people in the dark" {
+    let p = the_plan()
+    assert p.blink == PLAN_BLINK_ON && p.blink == PLAN_BLINK_OFF
+    for t in 0..600u64 {
+        let lit = t % (PLAN_BLINK_ON + PLAN_BLINK_OFF) < PLAN_BLINK_ON
+        for g in GROUPS {
+            let lamps = p.light(g, .Fault, t).lamps()
+            assert !lamps.red && !lamps.green
+            assert lamps.amber == (lit && g.user() != .Person)
+        }
+    }
+}
+
+test "signals: the power comes on with blinking, amber and all red before the cycle" {
+    let p = the_plan()
+    let amber = PLAN_START_BLINKING * SECOND
+    let red = amber + PLAN_START_AMBER * SECOND
+    let first = red + PLAN_START_RED * SECOND
+    for g in GROUPS {
+        for t in 0..amber { assert p.light(g, .Starting, t) == p.light(g, .Fault, t) }
+        for t in amber..red { assert p.light(g, .Starting, t) == if g.user() is .Person { Light.Red } else { Light.Amber } }
+        for t in red..first { assert p.light(g, .Starting, t) == .Red }
+        for t in 0..p.cycle * SECOND { assert p.light(g, .Starting, first + t) == p.light(g, .Running, t) }
+    }
+}
+
+test "signals: the counter for people runs down to one" {
+    let p = the_plan()
+    let start = p.timing(.PeopleA).start * SECOND
+    assert p.countdown(.PeopleA, start) == PLAN_COUNT_GREEN
+    assert p.countdown(.PeopleA, start + PLAN_COUNT_GREEN * SECOND - 1) == PLAN_COUNT_LAST
+    assert p.countdown(.PeopleA, start + PLAN_COUNT_GREEN * SECOND) == PLAN_COUNT_RED
+    assert p.countdown(.PeopleA, start - 1) == PLAN_COUNT_LAST
+}
+
+test "signals: what each light asks" {
+    assert duty(.Car, .Green) == Duty { entry: .Go, yields_to_people: true, yields_to_cycles: true }
+    assert duty(.Cycle, .Green) == Duty { entry: .Go, yields_to_people: true, yields_to_cycles: false }
+    assert duty(.Person, .Green) == Duty { entry: .Go, yields_to_people: false, yields_to_cycles: false }
+    assert duty(.Car, .Amber).entry == .StopIfAble
+    for u in [User.Car, User.Cycle, User.Person] {
+        assert duty(u, .Red).entry == .Wait
+        assert duty(u, .Dark).entry == .Careful
+    }
+    assert duty(.Car, .Blinking { lit: false }) == duty(.Car, .Blinking { lit: true })
+    assert duty(.Car, .Blinking { lit: true }).entry == .Careful
+    // 50 km/h needs about 24 m at 4 m/s2.
+    assert can_stop(25.0, 13.9, 4.0)
+    assert !can_stop(20.0, 13.9, 4.0)
+    assert cycle_obeys(true, .Track) == .CyclesA && cycle_obeys(true, .BesideCrossing) == .PeopleB
+    assert cycle_passes_red(.Red, true) && !cycle_passes_red(.Red, false) && !cycle_passes_red(.Dark, true)
+    let j = Junction {}
+    assert j.stop_line(.Car) == PLAN_BOX && j.stop_line(.Cycle) == 0.0
+}

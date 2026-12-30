@@ -1,0 +1,16 @@
+namespace streets
+
+// Rows of `engine/render/shaders/streets.wgsl`. The colour of each comes from the placement's tint.
+// On ROAD, WALK and ROAD_PAINT, `Maker.open` is condition: 1 is new, 0 is worn out.
+
+pub const ROAD: u32 = 32
+pub const WALK: u32 = 33
+pub const KERB: u32 = 34
+pub const ROAD_PAINT: u32 = 35
+/// Sheeting that sends light back to where it came from.
+pub const FILM: u32 = 36
+pub const STEEL: u32 = 37
+pub const LENS: u32 = 38
+pub const DIRT: u32 = 39
+pub const SETT: u32 = 40
+pub const ENAMEL: u32 = 41

@@ -1,0 +1,280 @@
+namespace streets
+
+// When each light of a junction is green, and what that asks of people. Nothing here draws.
+//
+// Street A is the main street, two-way, with a cycle track on each side. Street B is the side street.
+
+/// Ticks in one second.
+pub const SECOND: u64 = 60
+
+/// Signals that always show the same thing.
+@derive(Copy, Eq, Show)
+pub enum Group { CarsA, CyclesA, PeopleB, CarsB, PeopleA }
+
+pub const GROUPS: [Group; 5] = [.CarsA, .CyclesA, .PeopleB, .CarsB, .PeopleA]
+
+@derive(Copy, Eq, Show)
+pub enum User { Car, Cycle, Person }
+
+/// Whom a signal speaks to. `CarsB` also speaks to the cycles of street B, which have no track.
+pub fn Group.user(g: Group) -> User {
+    match g {
+        .CarsA | .CarsB => .Car
+        .CyclesA => .Cycle
+        .PeopleA | .PeopleB => .Person
+    }
+}
+
+/// What a signal shows at one moment.
+@derive(Copy, Eq, Show)
+pub enum Light {
+    Green
+    /// Never shown to people on foot.
+    Amber
+    Red
+    /// The middle lamp blinks: the junction is out of service.
+    Blinking { lit: bool }
+    Dark
+}
+
+/// Which lamps burn. A signal for people has no amber lamp.
+@derive(Copy, Eq, Show)
+pub struct Lamps {
+    pub red: bool = false
+    pub amber: bool = false
+    pub green: bool = false
+}
+
+pub fn Light.lamps(l: Light) -> Lamps {
+    match l {
+        .Green => Lamps { green: true }
+        .Amber => Lamps { amber: true }
+        .Red => Lamps { red: true }
+        .Blinking { lit } => Lamps { amber: lit }
+        .Dark => Lamps {}
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// The usual cycle, from its first second.
+    Running
+    /// Two greens that conflict, a dead red lamp, or a quiet night: amber blinks and nobody has priority.
+    Fault
+    /// Tick 0 is the moment the power comes on.
+    Starting
+}
+
+/// One group in the cycle, in seconds. It is red whenever it is neither green nor amber.
+@derive(Copy)
+pub struct Timing {
+    pub group: Group
+    pub start: u64
+    pub green: u64
+    /// 0 for people on foot.
+    pub amber: u64
+}
+
+pub fn Timing.red_from(t: Timing) -> u64 { t.start + t.green + t.amber }
+
+/// How long one group must be red before another gets green, so that the last to enter have left.
+@derive(Copy)
+pub struct Clearance {
+    pub from: Group
+    pub to: Group
+    /// From the line of `from` to the far side of the place where both meet, in metres.
+    pub distance: f32
+    /// Metres per second.
+    pub speed: f32
+}
+
+/// Whole seconds, rounded up.
+pub fn Clearance.seconds(c: Clearance) -> u64 { std.f32.ceil(c.distance / c.speed).to_u64() }
+
+/// Lengths on the ground that the clearances come from, in metres.
+@derive(Copy)
+pub struct Junction {
+    pub crossing_a: f32 = 14.0
+    pub crossing_b: f32 = 7.0
+    pub crossing_width: f32 = 4.0
+    /// From the crossing to the edge of the other street.
+    pub gap: f32 = 2.0
+    /// Room for cycles in front of the cars.
+    pub cycle_box: f32 = 4.0
+}
+
+/// Where the front of a waiting car or cycle stops, in metres before the crossing.
+pub fn Junction.stop_line(j: Junction, user: User) -> f32 { if user is .Car { j.cycle_box } else { 0.0 } }
+
+/// Speeds of the last ones to leave, in metres per second.
+const CAR_CLEARS: f32 = 10.0
+const CYCLE_CLEARS: f32 = 5.0
+const PERSON_CLEARS: f32 = 1.0
+
+/// Everything a controller knows about its junction. All times are whole seconds.
+pub struct Plan {
+    pub cycle: u64
+    pub timings: Vec<Timing>
+    pub clearances: Vec<Clearance>
+    /// Pairs of which one must always be red.
+    pub conflicts: Vec<(Group, Group)>
+    pub min_green: u64
+    pub max_wait: u64
+    /// Half a blink, in ticks.
+    pub blink: u64
+    pub start_blinking: u64
+    pub start_amber: u64
+    pub start_red: u64
+}
+
+/// Two streets that take turns. People cross one street while the cars of the other have green.
+pub fn Plan.two_streets(j: Junction) -> Plan {
+    let enter = j.cycle_box + j.crossing_width + j.gap
+    let leave = j.gap + j.crossing_width
+    // The line for cycles lies in front of the box.
+    let ride = enter - j.cycle_box
+    Plan {
+        cycle: 70,
+        timings: [
+            Timing { group: .CarsA, start: 0, green: 36, amber: 3 },
+            Timing { group: .CyclesA, start: 0, green: 35, amber: 3 },
+            Timing { group: .PeopleB, start: 0, green: 35, amber: 0 },
+            Timing { group: .CarsB, start: 42, green: 22, amber: 3 },
+            Timing { group: .PeopleA, start: 42, green: 14, amber: 0 },
+        ],
+        clearances: [
+            Clearance { from: .CarsA, to: .CarsB, distance: enter + j.crossing_b, speed: CAR_CLEARS },
+            Clearance { from: .CarsA, to: .PeopleA, distance: enter + j.crossing_b + leave, speed: CAR_CLEARS },
+            Clearance { from: .CyclesA, to: .CarsB, distance: ride + j.crossing_b, speed: CYCLE_CLEARS },
+            Clearance { from: .CyclesA, to: .PeopleA, distance: ride + j.crossing_b + leave, speed: CYCLE_CLEARS },
+            Clearance { from: .PeopleB, to: .CarsB, distance: j.crossing_b, speed: PERSON_CLEARS },
+            Clearance { from: .CarsB, to: .CarsA, distance: enter + j.crossing_a, speed: CAR_CLEARS },
+            Clearance { from: .CarsB, to: .CyclesA, distance: enter + j.crossing_a, speed: CAR_CLEARS },
+            Clearance { from: .CarsB, to: .PeopleB, distance: enter + j.crossing_a + leave, speed: CAR_CLEARS },
+            Clearance { from: .PeopleA, to: .CarsA, distance: j.crossing_a, speed: PERSON_CLEARS },
+            Clearance { from: .PeopleA, to: .CyclesA, distance: j.crossing_a, speed: PERSON_CLEARS },
+        ],
+        conflicts: [
+            (.CarsA, .CarsB),
+            (.CarsA, .PeopleA),
+            (.CyclesA, .CarsB),
+            (.CyclesA, .PeopleA),
+            (.PeopleB, .CarsB),
+        ],
+        min_green: 6,
+        max_wait: 120,
+        blink: SECOND / 2,
+        start_blinking: 10,
+        start_amber: 3,
+        start_red: 14,
+    }
+}
+
+pub fn Plan.timing(p: Plan, group: Group) -> Timing {
+    for t in p.timings { if t.group == group { return t } }
+    // A group the plan does not name never gets green.
+    Timing { group, start: 0, green: 0, amber: 0 }
+}
+
+/// What a group shows at a tick of 1/60 s. The same tick always gives the same answer.
+pub fn Plan.light(p: Plan, group: Group, mode: Mode, tick: u64) -> Light {
+    match mode {
+        .Running => p.running(group, tick)
+        .Fault => p.out_of_service(group, tick)
+        .Starting => {
+            let amber = p.start_blinking * SECOND
+            let red = amber + p.start_amber * SECOND
+            let first = red + p.start_red * SECOND
+            if tick < amber { return p.out_of_service(group, tick) }
+            if tick < red && group.user() != .Person { return .Amber }
+            if tick < first { return .Red }
+            p.running(group, tick - first)
+        }
+    }
+}
+
+priv fn Plan.running(p: Plan, group: Group, tick: u64) -> Light {
+    let t = p.timing(group)
+    let whole = p.cycle * SECOND
+    let since = (tick % whole + whole - t.start * SECOND) % whole
+    if since < t.green * SECOND { return .Green }
+    if since < (t.green + t.amber) * SECOND { return .Amber }
+    .Red
+}
+
+/// All heads of one junction blink in step. Signals for people go dark.
+priv fn Plan.out_of_service(p: Plan, group: Group, tick: u64) -> Light {
+    if group.user() is .Person { return .Dark }
+    .Blinking { lit: tick / p.blink % 2 == 0 }
+}
+
+/// Seconds until the figure changes, for a counter beside it. It ends at 1 and never shows 0.
+pub fn Plan.countdown(p: Plan, group: Group, tick: u64) -> u64 {
+    let t = p.timing(group)
+    let whole = p.cycle * SECOND
+    let since = (tick % whole + whole - t.start * SECOND) % whole
+    let green = t.green * SECOND
+    let left = if since < green { green - since } else { whole - since }
+    (left + SECOND - 1) / SECOND
+}
+
+/// Whether someone who has not entered yet may do so.
+@derive(Copy, Eq, Show)
+pub enum Entry {
+    /// Yes, when the way out is clear.
+    Go
+    /// No, unless it is too late to stop safely. [[can_stop]] decides.
+    StopIfAble
+    Wait
+    /// Yes, slowly: signs give priority, and without signs whoever comes from the right.
+    Careful
+}
+
+/// What a light asks of whoever comes to it. Those already in the junction or on the crossing always carry on and
+/// clear it at their usual pace.
+@derive(Copy, Eq, Show)
+pub struct Duty {
+    pub entry: Entry
+    /// Give way to people on a crossing: when turning, or everywhere if `entry` is `Careful`.
+    pub yields_to_people: bool
+    /// When turning, give way to cycles that go straight on along the track.
+    pub yields_to_cycles: bool
+}
+
+pub fn duty(user: User, light: Light) -> Duty {
+    let entry: Entry = match (user, light) {
+        (_, .Green) => .Go
+        // No signal for people has an amber lamp.
+        (.Person, .Amber) => .Wait
+        (_, .Amber) => .StopIfAble
+        (_, .Red) => .Wait
+        (_, .Blinking { lit: _ }) => .Careful
+        (_, .Dark) => .Careful
+    }
+    let moves = entry != .Wait
+    Duty { entry, yields_to_people: moves && user != .Person, yields_to_cycles: moves && user is .Car }
+}
+
+/// Whether a car or cycle can still stop at its line. Ask once, at the moment amber starts, and keep the answer.
+/// Metres, metres per second, and metres per second lost each second.
+pub fn can_stop(distance: f32, speed: f32, braking: f32) -> bool { speed * speed <= 2.0 * braking * distance }
+
+/// Where a cycle rides.
+@derive(Copy, Eq, Show)
+pub enum Lane { Track, Road, BesideCrossing }
+
+/// The signal a cycle obeys on street A or B, for going straight on. On a path marked beside a crossing for people it
+/// obeys their signal: along street A that is the crossing of street B.
+pub fn cycle_obeys(on_a: bool, lane: Lane) -> Group {
+    match (on_a, lane) {
+        (true, .Track) => .CyclesA
+        (true, .Road) => .CarsA
+        (true, .BesideCrossing) => .PeopleB
+        (false, .BesideCrossing) => .PeopleA
+        (false, _) => .CarsB
+    }
+}
+
+/// A plate below the signal lets cycles pass a red light in one direction, without stopping, behind everyone who has
+/// green.
+pub fn cycle_passes_red(light: Light, plate_for_this_way: bool) -> bool { light is .Red && plate_for_this_way }

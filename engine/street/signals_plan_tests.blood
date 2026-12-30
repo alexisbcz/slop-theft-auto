@@ -1,0 +1,79 @@
+namespace streets
+
+// Made by a tool from the signal plan of the research notes; do not edit. The tests compare `signals.blood` with it.
+
+/// Group, light, second it starts, seconds it lasts, second it ends.
+priv fn plan_states() -> Vec<(Group, Light, u64, u64, u64)> {
+    [
+        (.CarsA, .Green, 0, 36, 36),
+        (.CarsA, .Amber, 36, 3, 39),
+        (.CarsA, .Red, 39, 31, 0),
+        (.CyclesA, .Green, 0, 35, 35),
+        (.CyclesA, .Amber, 35, 3, 38),
+        (.CyclesA, .Red, 38, 32, 0),
+        (.PeopleB, .Green, 0, 35, 35),
+        (.PeopleB, .Red, 35, 35, 0),
+        (.CarsB, .Green, 42, 22, 64),
+        (.CarsB, .Amber, 64, 3, 67),
+        (.CarsB, .Red, 67, 45, 42),
+        (.PeopleA, .Green, 42, 14, 56),
+        (.PeopleA, .Red, 56, 56, 42),
+    ]
+}
+
+/// From, to, metres, metres per second, seconds.
+priv fn plan_clearances() -> Vec<(Group, Group, f32, f32, u64)> {
+    [
+        (.CarsA, .CarsB, 17.0, 10.0, 2),
+        (.CarsA, .PeopleA, 23.0, 10.0, 3),
+        (.CyclesA, .CarsB, 13.0, 5.0, 3),
+        (.CyclesA, .PeopleA, 19.0, 5.0, 4),
+        (.PeopleB, .CarsB, 7.0, 1.0, 7),
+        (.CarsB, .CarsA, 24.0, 10.0, 3),
+        (.CarsB, .CyclesA, 24.0, 10.0, 3),
+        (.CarsB, .PeopleB, 30.0, 10.0, 3),
+        (.PeopleA, .CarsA, 14.0, 1.0, 14),
+        (.PeopleA, .CyclesA, 14.0, 1.0, 14),
+    ]
+}
+
+priv fn plan_conflicts() -> Vec<(Group, Group)> {
+    [(.CarsA, .CarsB), (.CarsA, .PeopleA), (.CyclesA, .CarsB), (.CyclesA, .PeopleA), (.PeopleB, .CarsB)]
+}
+
+priv fn plan_allowed() -> Vec<(Group, Group)> {
+    [(.CarsA, .PeopleB), (.CarsA, .CyclesA), (.CyclesA, .PeopleB), (.PeopleA, .PeopleB), (.CarsB, .PeopleA)]
+}
+
+/// First and last second of each phase, and the groups that are green when it starts.
+priv fn plan_phases() -> Vec<(u64, u64, Vec<Group>)> {
+    [
+        (0, 35, [.CarsA, .CyclesA, .PeopleB]),
+        (35, 42, [.CarsA]),
+        (42, 56, [.CarsB, .PeopleA]),
+        (56, 70, [.CarsB]),
+    ]
+}
+
+const PLAN_CYCLE: u64 = 70
+const PLAN_CYCLE_LOW: u64 = 50
+const PLAN_CYCLE_HIGH: u64 = 90
+const PLAN_MIN_GREEN: u64 = 6
+const PLAN_MAX_WAIT: u64 = 120
+const PLAN_AMBER: u64 = 3
+const PLAN_BLINK_ON: u64 = 30
+const PLAN_BLINK_OFF: u64 = 30
+const PLAN_START_BLINKING: u64 = 10
+const PLAN_START_AMBER: u64 = 3
+const PLAN_START_RED: u64 = 14
+const PLAN_COUNT_GREEN: u64 = 14
+const PLAN_COUNT_RED: u64 = 56
+const PLAN_COUNT_LAST: u64 = 1
+const PLAN_CROSSING_A: f32 = 14.0
+const PLAN_CROSSING_B: f32 = 7.0
+const PLAN_CROSSING_WIDTH: f32 = 4.0
+const PLAN_GAP: f32 = 2.0
+const PLAN_BOX: f32 = 4.0
+const PLAN_CAR_SPEED: f32 = 10.0
+const PLAN_PERSON_SPEED: f32 = 1.0
+const PLAN_CYCLE_SPEED: f32 = 5.0

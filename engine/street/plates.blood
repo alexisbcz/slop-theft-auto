@@ -1,0 +1,220 @@
+namespace streets
+
+/// A street name plate: enamelled steel with a green border, five drawn rosettes and one screw in each.
+pub struct NamePlate {
+    /// One to three lines in capitals. A lower-case line is a small connecting word.
+    pub lines: Vec<str>
+    /// Who or what the name honours, small at the bottom.
+    pub note: str = ""
+    /// 1 to 20, shown in the arched cap. 0 leaves out the cap.
+    pub district: u32 = 0
+    /// The model of two generations ago: more violet, with a drawn shadow, and slotted screws.
+    pub older: bool = false
+    /// 0 is fresh from the workshop, 1 is badly chipped.
+    pub age: f32 = 0.0
+    pub seed: u32 = 0
+}
+
+const PLATE_HEIGHT: f32 = 0.35
+const PLATE_BORDER: f32 = 0.029
+const PLATE_LINE: f32 = 0.0032
+const PLATE_ROSETTE: f32 = 0.031
+
+/// The colours of one plate, each a pot of its sheet.
+@derive(Copy)
+pub struct PlatePots {
+    green: u64
+    blue: u64
+    white: u64
+    dark: u64
+}
+
+/// The whole plate as it hangs: its wall at z = 0, its lowest edge at y = 0, centred on x = 0, facing +z.
+pub fn NamePlate.build(p: NamePlate) -> Vec<Piece> {
+    let layout = plate_layout(p.lines, p.note)
+    let half = layout.width * 0.5
+    let top: f32 = if p.district > 0 { 0.143 } else { 0.0 }
+    let s = PlateSheet.new(building.v2(-half, -PLATE_HEIGHT), building.v2(half, top), 0.08, 0.0025, p.seed)
+    let shade = 1.0 + jitter(p.seed, 1, 0.12)
+    let enamel = if p.age > 0.55 { STEEL } else { ENAMEL }
+    let pots = PlatePots {
+        green: s.pot(enamel, if p.older { enamel_tint(0.115, 0.170, 0.085, shade) } else { enamel_tint(0.050, 0.140, 0.060, shade) }),
+        blue: s.pot(enamel, if p.older { enamel_tint(0.030, 0.020, 0.200, shade) } else { enamel_tint(0.010, 0.012, 0.060, shade) }),
+        white: s.pot(enamel, stage.Color { r: 0.78, g: 0.80, b: 0.79 }),
+        dark: s.pot(ENAMEL, stage.Color { r: 0.006, g: 0.012, b: 0.012 }),
+    }
+    let back = s.pot(ENAMEL, stage.Color { r: 0.020, g: 0.021, b: 0.024 })
+    s.body(plate_outline(half, p.district > 0), pots.green, back)
+    s.field(pots, half, p.older)
+    let screws: Vec<math.Vec2> = [
+        building.v2(-half + 0.0345, -0.033), building.v2(half - 0.0345, -0.033),
+        building.v2(-half + 0.0345, 0.034 - PLATE_HEIGHT), building.v2(half - 0.0345, 0.034 - PLATE_HEIGHT),
+    ]
+    if p.district > 0 {
+        s.cap(pots, p.district, p.older)
+        screws.push(building.v2(-0.002, 0.109))
+    }
+    for at in screws { s.rosette(pots, at) }
+    let texts: Vec<str> = p.lines.clone()
+    if !p.note.is_empty() { texts.push(p.note.clone()) }
+    for i in 0..std.num.min(texts.len(), layout.rows.len()) {
+        let r = layout.rows[i]
+        let line = set_line(texts[i], r.height, r.stretch) { c => plate_capital(c) }
+        s.print_line(pots.white, line, building.v2(0.0, -r.foot), 5.0)
+    }
+    if p.age > 0.0 { s.wear(PlateWear { half: building.v2(half, PLATE_HEIGHT), blue: s.paints[pots.blue].0, green: s.paints[pots.green].0, age: p.age, seed: p.seed }, screws) }
+    let gap = 0.003 + chance(p.seed, 2) * 0.002
+    let metal = if p.older { s.pot(DIRT, stage.Color { r: 0.075, g: 0.036, b: 0.022 }) } else { s.pot(STEEL, stage.Color { r: 0.42, g: 0.42, b: 0.41 }) }
+    for i in 0..screws.len() {
+        // The hole in the cap often stays empty.
+        if i == 4 && !p.older && chance(p.seed, 3) < 0.4 {
+            s.stick(pots.dark, building.circle(screws[i], 0.0028, 8), [], 9.0)
+            continue
+        }
+        if p.older { s.slotted_screw(metal, pots.dark, screws[i], chance(p.seed, 10 + i.to_u32()) * 3.0, gap) } else { s.dome_nut(metal, screws[i], gap) }
+    }
+    let loose = 0.4 + p.age
+    s.finish(-PLATE_HEIGHT, gap, jitter(p.seed, 4, 0.014) * loose, chance(p.seed, 5) * -0.004)
+}
+
+priv fn enamel_tint(r: f32, g: f32, b: f32, by: f32) -> stage.Color { stage.Color { r: r * by, g: g * by, b: b * by } }
+
+/// Right half of the cap from its top to its foot, in millimetres above the body.
+const PLATE_CAP: [(f32, f32); 23] = [
+    (0.0, 143.0), (13.3, 142.5), (26.7, 141.1), (40.0, 138.6), (53.3, 135.2), (66.7, 130.6), (80.0, 124.9), (93.3, 117.9),
+    (106.7, 109.4), (120.0, 99.1), (132.4, 87.5), (137.2, 81.8), (142.1, 76.0), (146.9, 70.2), (151.7, 63.3), (156.5, 55.9),
+    (161.4, 49.9), (166.2, 44.9), (171.0, 40.6), (175.8, 36.9), (180.7, 33.9), (185.5, 31.5), (185.5, 0.0),
+]
+
+/// The blue panel inside it.
+const PLATE_PANEL: [(f32, f32); 23] = [
+    (0.0, 113.0), (9.4, 112.7), (18.9, 111.9), (28.3, 110.4), (37.7, 108.4), (47.2, 105.7), (56.6, 102.4), (66.1, 98.4),
+    (75.5, 93.7), (84.9, 88.0), (94.7, 80.9), (100.2, 76.4), (105.7, 71.6), (111.2, 66.3), (116.7, 60.8), (122.1, 55.0),
+    (127.6, 48.3), (133.1, 40.0), (138.6, 32.0), (144.0, 25.9), (149.5, 21.3), (155.0, 17.5), (155.0, 2.0),
+]
+
+/// Up the right side, over the top and down the left.
+priv fn arched(right: [(f32, f32)]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let n = right.len()
+    for i in 0..n { out.push(building.v2(right[n - 1 - i].0, right[n - 1 - i].1).scale(0.001)) }
+    for i in 1..n { out.push(building.v2(-right[i].0, right[i].1).scale(0.001)) }
+    out
+}
+
+/// The sheet's outline, counter-clockwise. The top of the rectangle is at y = 0.
+pub fn plate_outline(half: f32, cap: bool) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [building.v2(-half, -PLATE_HEIGHT), building.v2(half, -PLATE_HEIGHT), building.v2(half, 0.0)]
+    if cap { for p in arched(PLATE_CAP) { out.push(p) } }
+    out.push(building.v2(-half, 0.0))
+    out
+}
+
+/// The blue ground, with its light line on the right and at the bottom only: the frame looks raised, lit from the left.
+pub fn PlateSheet.field(mut s: PlateSheet, pots: PlatePots, half: f32, older: bool) {
+    let (x, top, low) = (half - PLATE_BORDER, -0.028f32, 0.03 - PLATE_HEIGHT)
+    s.cover(pots.blue, building.rectangle(building.v2(-x, low), building.v2(x, top)), 1.0)
+    let corner = building.v2(x - PLATE_LINE, low + PLATE_LINE)
+    s.print(pots.white, building.rectangle(building.v2(corner.x, low), building.v2(x, top - 0.03)), [], 2.0)
+    s.print(pots.white, building.rectangle(building.v2(-x + 0.03, low), building.v2(corner.x, corner.y)), [], 2.0)
+    if older {
+        s.print(pots.dark, building.rectangle(building.v2(-x, low + 0.03), building.v2(-x + PLATE_LINE, top)), [], 2.0)
+        s.print(pots.dark, building.rectangle(building.v2(-x + PLATE_LINE, top - PLATE_LINE), building.v2(x - 0.03, top)), [], 2.0)
+    }
+}
+
+/// The arch with its line and the number of the district.
+pub fn PlateSheet.cap(mut s: PlateSheet, pots: PlatePots, district: u32, older: bool) {
+    let panel = arched(PLATE_PANEL)
+    s.arch(pots.blue, panel, 1.0)
+    s.print(pots.white, building.rectangle(building.v2(-0.155, 0.002), building.v2(0.155, 0.0056)), [], 2.0)
+    s.print(pots.white, inner_line(1.0), [], 2.0)
+    if older { s.print(pots.dark, inner_line(-1.0), [], 2.0) }
+    let number = "$district"
+    let raised = if district == 1 { "er" } else { "e" }
+    let a = set_line(number, 0.040, 1.0) { c => plate_letter(c) }
+    let b = set_line(raised, 0.0295, 1.0) { c => plate_letter(c) }
+    let c = set_line("T", 0.040, 1.0) { c => plate_letter(c) }
+    let d = set_line("ertre", 0.035, 1.0) { c => plate_letter(c) }
+    let foot: f32 = 0.0205
+    let gaps = [0.003f32, 0.018, 0.0012]
+    let x = -(a.width + b.width + c.width + d.width + gaps[0] + gaps[1] + gaps[2]) * 0.5
+    let widths = [a.width, b.width, c.width, d.width]
+    let at: Vec<f32> = []
+    for i in 0..4u64 {
+        at.push(x + widths[i] * 0.5)
+        x += widths[i] + if i < 3 { gaps[i] } else { 0.0 }
+    }
+    s.print_line(pots.white, a, building.v2(at[0], foot), 5.0)
+    s.print_line(pots.white, b, building.v2(at[1], foot + 0.0195), 5.0)
+    s.print_line(pots.white, c, building.v2(at[2], foot), 5.0)
+    s.print_line(pots.white, d, building.v2(at[3], foot), 5.0)
+}
+
+/// A line along the inside of the arch, on the right for `side` 1. It starts from nothing beside the rosette.
+priv fn inner_line(side: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [building.v2(0.046 * side, 0.1060)]
+    let back: Vec<math.Vec2> = []
+    let n = PLATE_PANEL.len()
+    for i in 5..n {
+        let here = building.v2(PLATE_PANEL[i].0, PLATE_PANEL[i].1)
+        let before = building.v2(PLATE_PANEL[i - 1].0, PLATE_PANEL[i - 1].1)
+        let after = if i + 1 < n { building.v2(PLATE_PANEL[i + 1].0, PLATE_PANEL[i + 1].1) } else { here.add(here.sub(before)) }
+        let (a, b) = (here.sub(before).normalize_or_zero(), after.sub(here).normalize_or_zero())
+        let (na, nb) = (building.v2(-a.y, a.x), building.v2(-b.y, b.x))
+        let wide = PLATE_LINE * std.f32.min(1.0, (PLATE_PANEL[i].0 - 40.0) / 45.0)
+        let inside = na.add(nb).scale(-wide / std.f32.max(0.6, 1.0 + na.dot(nb)))
+        let p = here.scale(0.001)
+        out.push(building.v2(p.x * side, p.y))
+        back.push(building.v2((p.x + inside.x) * side, p.y + inside.y))
+    }
+    back.reverse()
+    for p in back { out.push(p) }
+    out
+}
+
+/// Rings drawn as if they stood out, all lit from the upper left. Never mirrored.
+pub fn PlateSheet.rosette(mut s: PlateSheet, pots: PlatePots, at: math.Vec2) {
+    s.stick(pots.green, building.circle(at, PLATE_ROSETTE, 28), [], 3.0)
+    for (light, x, radius, from, to, thick) in [
+        (true, 0.0f32, 31.0f32, 48.0f32, 228.0f32, 3.3f32),
+        (false, 0.0, 31.0, -115.0, 30.0, 3.0),
+        (false, 1.5, 21.0, 62.0, 225.0, 3.0),
+        (true, 1.5, 21.5, -123.0, 33.0, 3.5),
+        (true, 2.0, 12.0, 60.0, 200.0, 4.4),
+        (false, 2.0, 10.0, -120.0, 20.0, 2.0),
+    ] {
+        let shape = crescent(at.add(building.v2(x * 0.001, 0.0)), radius * 0.001, from, to, thick * 0.001)
+        s.print(if light { pots.white } else { pots.dark }, shape, [], 5.0)
+    }
+}
+
+/// A sickle: full thickness in the middle, nothing at the ends. Degrees, anticlockwise from the right.
+priv fn crescent(at: math.Vec2, radius: f32, from: f32, to: f32, thick: f32) -> Vec<math.Vec2> {
+    let steps: u64 = if radius > 0.025 { 12 } else { 8 }
+    let (a, b) = (from * 0.017453292, to * 0.017453292)
+    let out = building.arc(at, radius, a, b, steps)
+    for i in 1..steps {
+        let t = 1.0 - i.to_f32() / steps.to_f32()
+        let (sin, cos) = std.f32.sin_cos(mix(a, b, t))
+        out.push(at.add(building.v2(cos, sin).scale(radius - thick * std.f32.sin(std.f32.PI * t))))
+    }
+    out
+}
+
+/// A washer and a round nut on a bolt that crosses the gap to the wall.
+pub fn PlateSheet.dome_nut(mut s: PlateSheet, metal: u64, at: math.Vec2, gap: f32) {
+    s.turned(metal, at, [building.v2(0.003, -PLATE_SHEET - gap), building.v2(0.003, 0.0)], 5)
+    s.turned(metal, at, [
+        building.v2(0.0058, 0.0), building.v2(0.0055, 0.0018), building.v2(0.0040, 0.0019), building.v2(0.0040, 0.0045),
+        building.v2(0.0, 0.0062),
+    ], 9)
+}
+
+pub fn PlateSheet.slotted_screw(mut s: PlateSheet, metal: u64, dark: u64, at: math.Vec2, turn: f32, gap: f32) {
+    s.turned(metal, at, [building.v2(0.0025, -PLATE_SHEET - gap), building.v2(0.0025, 0.0)], 5)
+    s.turned(metal, at, [building.v2(0.0046, 0.0), building.v2(0.0043, 0.0020), building.v2(0.0, 0.0028)], 9)
+    let (sin, cos) = std.f32.sin_cos(turn)
+    let (a, b) = (building.v2(cos, sin).scale(0.0038), building.v2(-sin, cos).scale(0.0005))
+    s.stick(dark, [at.sub(a).sub(b), at.add(a).sub(b), at.add(a).add(b), at.sub(a).add(b)], [], 24.0)
+}

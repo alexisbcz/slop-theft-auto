@@ -1,0 +1,96 @@
+namespace streets
+
+/// Smallest and largest corner of a part.
+priv fn plate_bounds(pieces: [Piece]) -> (math.Vec3, math.Vec3) {
+    let (low, high) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for p in pieces {
+        for v in p.mesh.vertices {
+            low = low.min(v.position)
+            high = high.max(v.position)
+        }
+    }
+    (low, high)
+}
+
+priv fn plate_faces_out(pieces: [Piece]) -> bool {
+    for p in pieces {
+        let i: u64 = 0
+        while i < p.mesh.indices.len() {
+            let a = p.mesh.vertices[p.mesh.indices[i].to_u64()]
+            let b = p.mesh.vertices[p.mesh.indices[i + 1].to_u64()]
+            let c = p.mesh.vertices[p.mesh.indices[i + 2].to_u64()]
+            let cross = b.position.sub(a.position).cross(c.position.sub(a.position))
+            // Slivers under a tenth of a square millimetre have no direction worth testing.
+            if cross.length() > 2.0e-7 && a.normal.dot(cross.normalize_or_zero()) < 0.3 { return false }
+            i += 3
+        }
+    }
+    true
+}
+
+test "the usual plate widths follow from the text" {
+    for (name, width, stretch) in [
+        ("VAUPRÉ", 0.425f32, 1.0f32), ("DU SEL GRIS", 0.425, 0.96), ("DE L'ENCRIER", 0.425, 0.91), ("DE TOURVELLE", 0.53, 1.0),
+        ("SAINTE-OMBELINE", 0.53, 0.88), ("DE LA CLEF PERDUE", 0.6, 0.91), ("DES QUATRE HORLOGERS", 0.72, 0.89),
+        ("FONTAINE AUX LOUPS", 0.66, 0.94), ("DES FERBLANTIERS", 0.6, 0.94), ("DU DOCTEUR", 0.425, 0.95),
+    ] {
+        let l = plate_layout(["RUE", name.clone()], "")
+        assert (l.width - width).abs() < 0.001
+        assert (l.rows[1].stretch - stretch).abs() < 0.012
+    }
+}
+
+test "a line is centred by its ink and a connecting word is half as high" {
+    let line = set_line("DU MOULIN NOYÉ", 0.06, 1.0) { c => plate_capital(c) }
+    let (left, right) = (1.0f32, -1.0f32)
+    for r in line.shapes {
+        for p in r.outer {
+            left = std.f32.min(left, p.x)
+            right = std.f32.max(right, p.x)
+        }
+    }
+    assert (left + right).abs() < 0.001
+    assert (right - left - line.width).abs() < 0.001
+    let rows = plate_layout(["RUE", "de la", "LANTERNE SOURDE"], "").rows
+    assert rows[1].height == rows[0].height * 0.5
+    assert set_line("é", 0.06, 1.0) { c => plate_capital(c) }.shapes.len() == 2
+}
+
+test "a plate has its size, faces out and clears the wall" {
+    let p = NamePlate { lines: ["AVENUE", "DU MARÉCHAL", "DORVIGNY"], district: 6, seed: 3 }
+    let pieces = p.build()
+    let (low, high) = plate_bounds(pieces)
+    assert (high.x - low.x - 0.53).abs() < 0.01
+    assert (high.y - low.y - 0.493).abs() < 0.015
+    assert low.y.abs() < 0.01
+    assert low.z > -0.002 && high.z < 0.025
+    assert plate_faces_out(pieces)
+}
+
+test "plates stay light, however old" {
+    for age in [0.0f32, 0.5, 1.0] {
+        for seed in 0..4u32 {
+            let p = NamePlate { lines: ["PLACE", "de la", "FONTAINE AUX LOUPS"], district: 8, older: age > 0.0, age, seed }
+            let pieces = p.build()
+            let count = piece_triangles(pieces)
+            assert count < if age > 0.0 { 3600 } else { 3000 }
+            assert plate_faces_out(pieces)
+        }
+    }
+}
+
+test "house numbers grow with their digits" {
+    let wide: f32 = 0.0
+    for (text, style) in [("7", NumberStyle.Old), ("21", .Old), ("33 BIS", .Old), ("104", .Shop)] {
+        let pieces = number_plate(text, style, 0.6, 5)
+        let (low, high) = plate_bounds(pieces)
+        let count = piece_triangles(pieces)
+        assert plate_faces_out(pieces)
+        assert count < 3000
+        // Tilt changes the outer size a little.
+        if style == .Old {
+            assert high.x - low.x > wide - 0.008
+            wide = high.x - low.x
+        }
+    }
+}

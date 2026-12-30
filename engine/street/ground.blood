@@ -1,0 +1,107 @@
+namespace streets
+
+/// Where a kerb comes down to let people or wheels across. Heights change along one block at each end.
+@derive(Copy)
+pub struct Dip {
+    /// The flat, low part.
+    pub from: f32
+    pub to: f32
+    pub height: f32 = 0.02
+    pub ramp: f32 = 1.0
+}
+
+/// The shape of a street from the building line (z = 0, y = 0) to the far gutter, the same all along x.
+@derive(Copy)
+pub struct Profile {
+    /// Building line to kerb face, kerb included.
+    pub pavement: f32 = 3.0
+    pub pavement_fall: f32 = 0.02
+    pub kerb_width: f32 = 0.3
+    pub kerb_height: f32 = 0.15
+    /// Kerb face to kerb face.
+    pub road: f32 = 7.0
+    pub road_fall: f32 = 0.025
+    pub gutter: f32 = 0.4
+    pub gutter_fall: f32 = 0.04
+}
+
+/// Height of the full kerb's top edge on the road side.
+pub fn Profile.kerb_top(p: Profile) -> f32 { -p.pavement * p.pavement_fall }
+
+/// Height of the gutter line, where water runs.
+pub fn Profile.gutter_line(p: Profile) -> f32 { p.kerb_top() - p.kerb_height }
+
+/// Height of the road at `z`, which rises from both gutters to the middle.
+pub fn Profile.road_height(p: Profile, z: f32) -> f32 {
+    let across = std.f32.clamp(z - p.pavement, 0.0, p.road)
+    let edge = std.f32.min(across, p.road - across)
+    let steep = std.f32.min(edge, p.gutter)
+    p.gutter_line() + steep * p.gutter_fall + (edge - steep) * p.road_fall
+}
+
+/// How far the kerb stands above the gutter at `x`.
+pub fn Profile.upstand(p: Profile, x: f32, dips: [Dip]) -> f32 {
+    let height = p.kerb_height
+    for d in dips {
+        let away = std.f32.max(0.0, std.f32.max(d.from - x, x - d.to))
+        height = std.f32.min(height, mix(d.height, p.kerb_height, std.f32.min(away / d.ramp, 1.0)))
+    }
+    height
+}
+
+/// Height of the pavement. Behind a dip it sinks over `reach` metres, so that nobody meets a step.
+pub fn Profile.pavement_height(p: Profile, x: f32, z: f32, dips: [Dip]) -> f32 {
+    let lost = p.kerb_height - p.upstand(x, dips)
+    let reach = std.f32.min(1.4, p.pavement - p.kerb_width)
+    let back = p.pavement - p.kerb_width - reach
+    -z * p.pavement_fall - lost * std.f32.clamp((z - back) / reach, 0.0, 1.0)
+}
+
+const JOINT: f32 = 0.012
+
+/// Separate granite blocks along a line, each a little out of place, over a dark bed that shows in the joints. `at` gives
+/// the top edge on the road side, by distance along the line, with the road on the right.
+pub fn kerb(mut m: building.Maker, bed: u32, width: f32, length: f32, at: f32 -> math.Vec3, seed: u32) {
+    let granite = m.material
+    let s: f32 = 0.0
+    let i: u32 = 0
+    while s < length - 0.05 {
+        let long = std.f32.min(1.0 + jitter(seed, i * 4, 0.09), length - s)
+        if length - s - long < 0.35 { long = length - s }
+        let slip = jitter(seed, i * 4 + 1, 0.003)
+        let lift = jitter(seed, i * 4 + 2, 0.0025)
+        let worn = 0.012 + chance(seed, i * 4 + 3) * 0.014
+        m.next_piece()
+        m.sweep(building.Sweep { section: kerb_section(width, worn, slip), path: along(at, s + JOINT * 0.5, s + long - JOINT * 0.5, lift) })
+        s += long
+        i += 1
+    }
+    // Mortar and dirt, 9 mm down in the joints.
+    m.paint(bed)
+    m.sweep(building.Sweep {
+        section: building.rectangle(building.v2(-width + 0.01, -0.25), building.v2(-0.009, 0.0)),
+        path: along(at, 0.0, length, -0.009),
+    })
+    m.paint(granite)
+}
+
+priv fn along(at: f32 -> math.Vec3, from: f32, to: f32, lift: f32) -> Vec<math.Vec3> {
+    let steps = std.num.max(1u64, std.f32.ceil((to - from) / 0.25).to_u64())
+    let path: Vec<math.Vec3> = []
+    for k in 0..steps + 1 {
+        let p = at(mix(from, to, k.to_f32() / steps.to_f32()))
+        path.push(building.v3(p.x, p.y + lift, p.z))
+    }
+    path
+}
+
+/// Looking along the street with the road on the right; the origin is the top edge on the road side.
+priv fn kerb_section(width: f32, worn: f32, slip: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = [building.v2(slip - width, -0.3), building.v2(slip, -0.3)]
+    // The road side is rounded by a century of wheels, the back only by the mason.
+    for q in building.arc(building.v2(slip - worn, -worn), worn, 0.0, 1.5707964, 5) { out.push(q) }
+    // The top leans like the pavement behind it.
+    out.push(building.v2(slip - width + 0.004, width * 0.02))
+    out.push(building.v2(slip - width, width * 0.02 - 0.004))
+    out
+}

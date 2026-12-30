@@ -1,0 +1,426 @@
+namespace streets
+
+// Litter bins and the clear bags in them.
+
+/// How much rubbish a bag holds.
+@derive(Copy, Eq)
+pub enum BagFill { Empty, Half, Full, Over }
+
+/// A thin clear bag hanging from a ring, its mouth folded down over the outside.
+@derive(Copy)
+priv struct Bag {
+    /// Radius of the ring it hangs in, and of whatever keeps it from spreading.
+    ring: f32
+    cage: f32
+    top: f32
+    bottom: f32
+    fill: BagFill
+    seed: u32
+}
+
+/// Height of the rubbish above the bottom, 0 to 1.
+priv fn Bag.level(b: Bag) -> f32 {
+    match b.fill {
+        .Empty => 0.0
+        .Half => 0.36 + jitter(b.seed, 1, 0.07)
+        .Full => 0.80
+        .Over => 1.0
+    }
+}
+
+/// A place on the bag: `v` runs from the mouth, 0, to the bottom, 1. Plastic hangs in long folds from the ring, is
+/// stretched smooth around rubbish, and is gathered underneath.
+priv fn Bag.at(b: Bag, angle: f32, v: f32, lift: f32) -> math.Vec3 {
+    let height = 1.0 - v
+    let level = b.level()
+    let filled = smooth_step((level - height) * 5.0 + 0.5)
+    // Without weight the sides fall together.
+    let slack = b.cage * match b.fill { .Empty => 0.42f32, .Half => 0.80, _ => 0.96 }
+    let hang = mix(b.ring, slack, smooth_step(v * 2.6))
+    let full = b.cage * (0.985 + 0.015 * std.f32.sin(angle * 24.0))
+    let r = mix(hang, full, filled)
+    let depth = b.cage * mix(0.17, 0.05, filled) * smooth_step(v * 4.0)
+    let twist = angle + v * 0.5 * jitter(b.seed, 2, 1.0)
+    let fold: f32 = 0.0
+    for (k, size) in [(5.0f32, 0.40f32), (9.0, 0.32), (14.0, 0.24), (23.0, 0.14)] {
+        fold += (1.0 - 2.0 * std.f32.sin(twist * k * 0.5 + chance(b.seed, 30 + k.to_u32()) * 9.0 + v * jitter(b.seed, 60 + k.to_u32(), 2.2)).abs()) * size
+    }
+    r += fold * depth
+    // The bottom is sealed flat and rounds in.
+    let end = std.f32.max(0.0, (v - 0.90) / 0.10)
+    r *= std.f32.sqrt(std.f32.max(0.0, 1.0 - end * end * 0.97))
+    r = std.f32.min(r, b.cage)
+    let (s, c) = std.f32.sin_cos(angle)
+    let sway = smooth_step(v * 1.3) * (1.0 - filled) * 0.02
+    let y = b.top + (b.bottom - b.top) * v + jitter(b.seed, 5, 0.012) * std.f32.sin(angle + 1.0) * (1.0 - v)
+    building.v3(s * (r + lift) + sway * jitter(b.seed, 6, 1.0), y, c * (r + lift) + sway * jitter(b.seed, 7, 1.0))
+}
+
+priv fn smooth_step(t: f32) -> f32 {
+    let x = std.f32.clamp(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The clear skin, the white glints along its folds, a printed word, and the rubbish.
+priv fn Bag.draw(b: Bag, mut out: Vec<Piece>, f: building.Frame, cuff: f32, band: f32) {
+    let skin = building.Maker.new(building.GLASS)
+    let (around, down) = (44u64, 20u64)
+    let grid: Vec<math.Vec3> = []
+    for j in 0..down + 1 {
+        for i in 0..around {
+            let k = (j * around + i).to_u32()
+            let v = j.to_f32() / down.to_f32()
+            // Small creases everywhere: each corner is pushed about, and faces stay flat.
+            let push = if j == 0 { 0.0 } else { jitter(b.seed + 11, k, 0.0055) - 0.004 }
+            let slide = if j == 0 || j == down { 0.0 } else { jitter(b.seed + 13, k, 0.35) }
+            grid.push(b.at((i.to_f32() + slide) / around.to_f32() * building.TURN, v + slide * 0.3 / down.to_f32(), push))
+        }
+    }
+    for j in 0..down {
+        for i in 0..around {
+            let n = (i + 1) % around
+            let (p, q) = (grid[j * around + i], grid[j * around + n])
+            let (r, s) = (grid[(j + 1) * around + n], grid[(j + 1) * around + i])
+            if chance(b.seed, (j * around + i).to_u32()) < 0.5 { creased(mut skin, s, r, q, p) } else { creased(mut skin, r, q, p, s) }
+        }
+    }
+    // The mouth is pulled over the ring and hangs down outside it, longer here and shorter there.
+    if cuff > 0.0 {
+        let edge: Vec<math.Vec3> = []
+        let rows = 5u64
+        for j in 0..rows + 1 {
+            for i in 0..around {
+                let angle = i.to_f32() / around.to_f32() * building.TURN
+                let t = j.to_f32() / rows.to_f32()
+                let (s, c) = std.f32.sin_cos(angle)
+                let long = cuff * (0.55 + 0.6 * ragged(b.seed + 3, angle))
+                let r = if j == 0 { b.ring } else { band + 0.003 + t * 0.010 * chance(b.seed + 17, i.to_u32()) + jitter(b.seed + 19, (j * around + i).to_u32(), 0.0035) }
+                edge.push(building.v3(s * r, if j == 0 { b.top } else { b.top + 0.006 - (t - 0.2) * long * 1.25 }, c * r))
+            }
+        }
+        for j in 0..rows {
+            for i in 0..around {
+                let n = (i + 1) % around
+                creased(mut skin, edge[(j + 1) * around + i], edge[(j + 1) * around + n], edge[j * around + n], edge[j * around + i])
+            }
+        }
+    }
+    put_layer(mut out, skin, rgb(1.0, 1.0, 1.0), f, .Glass)
+
+    // Creases scatter light and read as fine white lines.
+    let glint = building.Maker.new(FILM)
+    for i in 0..110u32 {
+        let k = b.seed * 41 + i
+        let (turn, from) = (chance(k, 1) * building.TURN, 0.03 + chance(k, 2) * 0.80)
+        let long = 0.03 + chance(k, 3) * chance(k, 4) * 0.34
+        let wide = 0.0003 + chance(k, 5) * chance(k, 7) * 0.0016
+        let drift = jitter(k, 6, 0.22)
+        let line: Vec<math.Vec3> = []
+        let side: Vec<math.Vec3> = []
+        for j in 0..4u64 {
+            let t = j.to_f32() / 3.0
+            let v = std.f32.min(from + long * t, 0.96)
+            let a = turn + drift * t + jitter(k, 20 + j.to_u32(), 0.010)
+            let w = wide * std.f32.sin((0.08 + t * 0.84) * std.f32.PI) / b.cage
+            line.push(b.at(a - w, v, 0.0008))
+            side.push(b.at(a + w, v, 0.0008))
+        }
+        for j in 0..3u64 {
+            glint.quad(line[j + 1], side[j + 1], side[j], line[j])
+            glint.quad(line[j], side[j], side[j + 1], line[j + 1])
+        }
+    }
+    put_piece(mut out, glint, rgb(0.42, 0.43, 0.42), f)
+    let print = building.Maker.new(FILM)
+    let turn = jitter(b.seed, 8, 0.6)
+    for (word, v) in [("MERCI", 0.40f32), ("REGIE", 0.53)] {
+        write_word(mut print, word, 0.044, 0.0085) { x, y => b.at(turn + x / b.cage, v - y / (b.top - b.bottom), 0.001) }
+    }
+    put_piece(mut out, print, rgb(0.050, 0.060, 0.058), f)
+    b.rubbish(mut out, f)
+}
+
+/// A square of plastic folded once along its diagonal.
+priv fn creased(mut m: building.Maker, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    m.flat(a, b, c)
+    m.flat(a, c, d)
+}
+
+/// Paper, cups, cans and small bags, in loose layers up to the level of the bag.
+priv fn Bag.rubbish(b: Bag, mut out: Vec<Piece>, f: building.Frame) {
+    let white = building.Maker.new(DIRT)
+    let brown = building.Maker.new(DIRT)
+    let red = building.Maker.new(STEEL)
+    let blue = building.Maker.new(FILM)
+    let black = building.Maker.new(FILM)
+    let green = building.Maker.new(STEEL)
+    let top = b.bottom + (b.top - b.bottom) * b.level()
+    let layers = std.f32.ceil((top - b.bottom) / 0.062).to_u32()
+    for j in 0..layers {
+        for i in 0..6u32 {
+            // Nobody sees the middle of a full bag.
+            if i == 0 && j + 1 < layers { continue }
+            let k = b.seed * 89 + j * 6 + i
+            let y = b.bottom + 0.035 + j.to_f32() * 0.062 + jitter(k, 1, 0.02)
+            let r = if i == 0 { 0.0 } else { b.cage * (0.52 + chance(k, 2) * 0.12) }
+            let turn = (i.to_f32() / 5.0 + j.to_f32() * 0.37) * building.TURN + jitter(k, 3, 0.4)
+            let size = b.cage * (0.24 + chance(k, 4) * 0.12)
+            let at = building.v3(std.f32.sin(turn) * r, y, std.f32.cos(turn) * r)
+            let spin = math.Quat.from_axis_angle(building.v3(jitter(k, 5, 1.0), jitter(k, 6, 1.0), jitter(k, 7, 1.0) + 0.01).normalize_or_zero(), chance(k, 8) * 3.0)
+            let place = building.Frame.turned(at, spin)
+            let kind = chance(k, 9)
+            if kind < 0.05 { can(mut red, place) }
+            else if kind < 0.09 { can(mut green, place) }
+            else if kind < 0.24 { cup(mut white, place) }
+            else if kind < 0.56 { crumpled(mut white, place, size, 0.35, k) }
+            else if kind < 0.72 { crumpled(mut brown, place, size, 0.42, k) }
+            else if kind < 0.80 { crumpled(mut blue, place, size * 1.1, 0.40, k) }
+            else { crumpled(mut black, place, size * 1.1, 0.40, k) }
+        }
+    }
+    if b.fill == .Over {
+        // What no longer fits is balanced on top.
+        for i in 0..5u32 {
+            let k = b.seed * 83 + i
+            let turn = i.to_f32() * 1.3 + jitter(k, 1, 0.3)
+            let at = building.v3(std.f32.sin(turn) * b.ring * 0.55, b.top + 0.02 + chance(k, 2) * 0.03, std.f32.cos(turn) * b.ring * 0.55)
+            let place = building.Frame.turned(at, math.Quat.from_axis_angle(building.v3(std.f32.cos(turn), 0.2, std.f32.sin(turn)).normalize_or_zero(), jitter(k, 3, 1.4)))
+            if i == 1 || i == 3 { cup(mut white, place) } else if i == 2 { crumpled(mut black, place, 0.085, 0.4, k) } else { crumpled(mut brown, place, 0.075, 0.4, k) }
+        }
+    }
+    put_piece(mut out, white, rgb(0.52, 0.51, 0.47), f)
+    put_piece(mut out, brown, rgb(0.24, 0.155, 0.080), f)
+    put_piece(mut out, red, rgb(0.26, 0.030, 0.022), f)
+    put_piece(mut out, green, rgb(0.05, 0.22, 0.10), f)
+    put_piece(mut out, blue, rgb(0.08, 0.17, 0.29), f)
+    put_piece(mut out, black, rgb(0.022, 0.022, 0.026), f)
+}
+
+priv fn can(mut m: building.Maker, f: building.Frame) {
+    m.lathe(f, turned_mm([0.0, -57.0, 24.0, -57.0, 26.0, -60.0, 33.0, -50.0, 33.0, 50.0, 26.0, 60.0, 24.0, 57.0, 0.0, 56.0]), 14)
+}
+
+priv fn cup(mut m: building.Maker, f: building.Frame) {
+    m.lathe(f, turned_mm([0.0, -50.0, 28.0, -50.0, 39.0, 46.0, 41.5, 47.0, 41.5, 51.0, 37.0, 54.0, 35.0, 58.0, 0.0, 58.0]), 14)
+}
+
+/// A ball of paper or plastic pressed in the hand: a rough ball with flat faces.
+priv fn crumpled(mut m: building.Maker, f: building.Frame, size: f32, rough: f32, seed: u32) {
+    let (around, down) = (8u64, 5u64)
+    let grid: Vec<math.Vec3> = []
+    for j in 0..down + 1 {
+        for i in 0..around {
+            let k = if j == 0 { 0u32 } else if j == down { 1 } else { (j * around + i).to_u32() + 2 }
+            let (sp, cp) = std.f32.sin_cos(j.to_f32() / down.to_f32() * std.f32.PI)
+            let (s, c) = std.f32.sin_cos((i.to_f32() + jitter(seed, k + 200, 0.3)) / around.to_f32() * building.TURN)
+            let r = size * (1.0 - rough * chance(seed, k + 100))
+            grid.push(f.point(building.v3(s * sp * r, cp * r * 0.8, c * sp * r)))
+        }
+    }
+    for j in 0..down {
+        for i in 0..around {
+            let n = (i + 1) % around
+            let (p, q) = (grid[j * around + i], grid[j * around + n])
+            let (r, s) = (grid[(j + 1) * around + n], grid[(j + 1) * around + i])
+            if j + 1 < down { m.flat(s, r, p) }
+            if j > 0 { m.flat(r, q, p) } else if j + 1 == down { m.flat(s, r, q) }
+        }
+    }
+}
+
+priv const BIN_GREY: stage.Color = stage.Color { r: 0.105, g: 0.102, b: 0.088 }
+
+/// The open city bin: a straight cage of 24 upright flat bars between two rings, on a square foot. 0.87 high. It has to
+/// show what is in it.
+pub fn wire_bin(fill: BagFill, seed: u32) -> Vec<Piece> {
+    let f = leaning(seed, 1.6)
+    let steel = building.Maker.new(STEEL)
+    let (count, r) = (24u64, 0.2125f32)
+    for i in 0..count {
+        let g = facing_out(i.to_f32() / count.to_f32() * building.TURN, r, 0.0, 0.0)
+        // Every bar turns in under the floor of the bin.
+        let path = [building.v2(-0.060, 0.062), building.v2(-0.014, 0.064), building.v2(-0.004, 0.070), building.v2(0.0, 0.082), building.v2(0.0, 0.815)]
+        let line: Vec<math.Vec3> = []
+        for p in path { line.push(g.point(building.v3(0.0, p.y, p.x))) }
+        steel.sweep(building.Sweep { section: building.rectangle(building.v2(-0.0075, -0.0025), building.v2(0.0075, 0.0025)), path: move line, up: g.z, caps: false })
+    }
+    let o = building.Frame {}
+    // The band at the top stands out a little and closes over the ends of the bars.
+    steel.lathe(o, turned_mm([216.0, 805.0, 226.0, 805.0, 228.0, 807.0, 228.0, 866.0, 226.5, 869.0, 224.0, 870.0, 213.0, 870.0, 210.5, 869.0, 209.0, 866.0, 209.0, 807.0, 211.0, 805.0, 216.0, 805.0]), 32)
+    steel.lathe(o, turned_mm([0.0, 54.0, 156.0, 54.0, 158.0, 56.0, 158.0, 64.0, 156.0, 66.0, 0.0, 66.0]), 28)
+    // A ring half way up keeps the bars apart, on their inside.
+    steel.lathe(o, turned_mm([205.0, 432.0, 209.5, 432.0, 209.5, 448.0, 205.0, 448.0, 205.0, 432.0]), 32)
+    let ground = building.Frame { origin: math.Vec3.ZERO, x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }
+    slab(mut steel, round_box(0.15, 0.15, 0.02, 4), [], ground, 0.010, 0.002)
+    slab(mut steel, round_box(0.035, 0.035, 0.008, 3), [], building.Frame { origin: building.v3(0.0, 0.010, 0.0), ..ground }, 0.046, 0.002)
+    // A plate on the rim to put cigarettes out on.
+    let turn = 0.9 + jitter(seed, 1, 0.5)
+    let lip = facing_out(turn, 0.226, 0.866, 0.0)
+    let flat = building.Frame { origin: lip.origin, x: lip.x, y: lip.z, z: math.Vec3.Y }
+    let plate = [building.v2(-0.075, -0.006), building.v2(0.075, -0.006)].to_vec()
+    for p in building.arc(building.v2(0.030, 0.012), 0.045, 0.2, 1.5707964, 5) { plate.push(p) }
+    for p in building.arc(building.v2(-0.030, 0.012), 0.045, 1.5707964, 2.94, 5) { plate.push(p) }
+    slab(mut steel, plate, [], building.Frame { origin: flat.point(building.v3(0.0, 0.0, -0.002)), ..flat }, 0.006, 0.0015)
+    let dark = building.Maker.new(DIRT)
+    for i in 0..5u64 {
+        let y = 0.006 + i.to_f32() * 0.009
+        dark.quad(flat.point(building.v3(-0.05, y, 0.0045)), flat.point(building.v3(0.05, y, 0.0045)), flat.point(building.v3(0.05, y + 0.0035, 0.0045)), flat.point(building.v3(-0.05, y + 0.0035, 0.0045)))
+    }
+    // Paint chips where bars meet the band.
+    let chips = building.Maker.new(DIRT)
+    for i in 0..22u32 {
+        let k = seed * 61 + i
+        let angle = ((chance(k, 1) * 24.0).to_u64().to_f32()) / 24.0 * building.TURN
+        let high = chance(k, 2) < 0.5
+        let size = 0.002 + chance(k, 3) * 0.005
+        if high {
+            blot(mut chips, k, 0.0, 0.0, size * 1.6, size, 0.0, 7) { x, y =>
+                let (s, c) = std.f32.sin_cos(angle + jitter(k, 4, 0.12) + x / 0.228)
+                building.v3(s * 0.2287, 0.812 + chance(k, 5) * 0.05 + y, c * 0.2287)
+            }
+        } else {
+            let g = facing_out(angle, r + 0.0031, 0.12 + chance(k, 5) * 0.68, 0.0)
+            blot(mut chips, k, 0.0, 0.0, 0.004, size * 2.0, 0.0, 7) { x, y => g.point(building.v3(x, y, 0.0)) }
+        }
+    }
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.15, 0.15, 0.02, 0.018)
+    put_piece(mut out, steel, aged(BIN_GREY, seed), f)
+    put_piece(mut out, dark, rgb(0.012, 0.011, 0.010), f)
+    put_piece(mut out, chips, rgb(0.055, 0.036, 0.024), f)
+    let bag = Bag { ring: 0.207, cage: 0.2035, top: 0.866, bottom: 0.072, fill, seed }
+    bag.draw(mut out, f, 0.125, 0.230)
+    out
+}
+
+/// The older bin that is hardly there: a post, a ring, and a bag that hangs free. The ring is 1.0 above the ground, in
+/// front of the post. `lid` adds the flap, left half open.
+pub fn ring_bin(fill: BagFill, lid: bool, seed: u32) -> Vec<Piece> {
+    let f = leaning(seed, 2.5)
+    let steel = building.Maker.new(STEEL)
+    steel.lathe(building.Frame {}, turned_mm([30.0, -20.0, 30.0, 1030.0, 28.0, 1036.0, 20.0, 1041.0, 0.0, 1043.0]), 20)
+    steel.lathe(building.Frame {}, turned_mm([62.0, 0.0, 62.0, 6.0, 56.0, 14.0, 40.0, 40.0, 33.0, 70.0, 30.0, 82.0]), 20)
+    let at = building.v3(0.0, 1.0, 0.248)
+    let ring: Vec<math.Vec3> = [at.add(p.extend(0.0)).add(building.v3(0.0, -p.y, p.y)) for p in building.circle(math.Vec2.ZERO, 0.184, 36)]
+    steel.sweep(building.Sweep { section: building.circle(math.Vec2.ZERO, 0.006, 8), path: move ring, path_closed: true, up: math.Vec3.Y })
+    // A band under the ring clamps the bag; two short arms reach back to the post.
+    steel.lathe(building.Frame.at(at), turned_mm([183.0, -36.0, 192.0, -36.0, 193.0, -34.0, 193.0, -14.0, 192.0, -12.0, 183.0, -12.0, 183.0, -36.0]), 36)
+    for x in [-0.022f32, 0.022f32] { steel.block(building.v3(x - 0.004, 0.962, 0.015), building.v3(x + 0.004, 0.990, 0.075), 0.0015) }
+    steel.lathe(building.Frame.at(building.v3(0.0, 0.952, 0.0)), turned_mm([30.0, 0.0, 35.0, 0.0, 36.0, 2.0, 36.0, 46.0, 35.0, 48.0, 30.0, 48.0]), 20)
+    if lid {
+        // Left half open.
+        let up = math.Quat.from_axis_angle(math.Vec3.X, -0.62 + jitter(seed, 3, 0.12))
+        let hinge = building.Frame.turned(building.v3(0.0, 1.032, 0.052), up)
+        let dome = building.Frame { origin: hinge.point(building.v3(0.0, 0.0, 0.198)), ..hinge }
+        steel.lathe(dome, turned_mm([199.0, -14.0, 201.0, -14.0, 202.0, -2.0, 198.0, 4.0, 170.0, 13.0, 100.0, 26.0, 0.0, 32.0]), 36)
+        steel.lathe(dome, turned_mm([0.0, 29.0, 100.0, 23.0, 170.0, 10.0, 197.0, 1.0, 199.0, -14.0]), 36)
+        steel.tube([building.v3(-0.05, 1.032, 0.045), building.v3(0.05, 1.032, 0.045)], 0.009, 10, math.Vec3.Y)
+    }
+    let chips = building.Maker.new(DIRT)
+    wear_bar(mut chips, seed, 14, 0.010, building.v3(0.0, 0.1, 0.0), building.v3(0.0, 0.92, 0.0), math.Vec3.Z, 0.03)
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.062, 0.062, 0.062, 0.022)
+    put_piece(mut out, steel, aged(rgb(0.018, 0.105, 0.048), seed), f)
+    put_piece(mut out, chips, rgb(0.055, 0.036, 0.024), f)
+    // The bag swings a little from its ring.
+    let swing = building.Frame.turned(f.point(at), math.Quat.from_axis_angle(building.v3(1.0, 0.0, jitter(seed, 4, 1.0)).normalize_or_zero(), 0.02 + jitter(seed, 5, 0.03)))
+    let bag = Bag { ring: 0.182, cage: 0.186, top: 0.004, bottom: -0.75, fill, seed }
+    bag.draw(mut out, swing, 0.12, 0.194)
+    out
+}
+
+/// A square bin of grey sheet with leaves cut through its sides, 0.45 wide and 1.0 high. No drawing of one was found:
+/// every size is read from photographs.
+pub fn box_bin(fill: BagFill, seed: u32) -> Vec<Piece> {
+    let f = leaning(seed, 0.8)
+    let (half, high) = (0.225f32, 1.0f32)
+    let sheet_metal = building.Maker.new(STEEL)
+    let dark = building.Maker.new(DIRT)
+    let ground = building.Frame { origin: math.Vec3.ZERO, x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }
+    slab(mut sheet_metal, round_box(half - 0.03, half - 0.03, 0.01, 2), [], ground, 0.035, 0.002)
+    slab(mut sheet_metal, round_box(half, half, 0.010, 3), [], building.Frame { origin: building.v3(0.0, 0.035, 0.0), ..ground }, 0.022, 0.003)
+    let mouth = round_box(0.165, 0.165, 0.035, 5)
+    slab(mut sheet_metal, round_box(half, half, 0.010, 3), [mouth.clone()], building.Frame { origin: building.v3(0.0, high - 0.034, 0.0), ..ground }, 0.034, 0.003)
+    for x in [-1.0f32, 1.0f32] {
+        for z in [-1.0f32, 1.0f32] {
+            sheet_metal.block(building.v3(x * (half - 0.018) - 0.018, 0.055, z * (half - 0.018) - 0.018), building.v3(x * (half - 0.018) + 0.018, high - 0.032, z * (half - 0.018) + 0.018), 0.004)
+        }
+    }
+    let ash_side = 1u64
+    for side in 0..4u64 {
+        let g = facing_out(side.to_f32() * std.f32.PI * 0.5, half - 0.010, 0.0, 0.0)
+        let (w, low, top) = (half - 0.040, 0.063f32, high - 0.040)
+        if side == ash_side {
+            slab(mut sheet_metal, [building.v2(-w, low), building.v2(w, low), building.v2(w, top), building.v2(-w, top)], [], g, 0.005, 0.001)
+        } else {
+            pierced(mut sheet_metal, g, w, low, top, seed % 3 + side.to_u32())
+        }
+        // Inside faces are seen through the leaves on the other side; the gap round each panel is black.
+        for x in [-1.0f32, 1.0f32] { dark.quad(g.point(building.v3(x * w - 0.006, low, -0.004)), g.point(building.v3(x * w + 0.006, low, -0.004)), g.point(building.v3(x * w + 0.006, top, -0.004)), g.point(building.v3(x * w - 0.006, top, -0.004))) }
+    }
+    // The front is a door: a round lock, and two hinges on the left.
+    let lock = building.Frame { origin: building.v3(half - 0.066, 0.60, half - 0.005), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() }
+    dark.lathe(lock, turned_mm([11.0, 0.0, 11.0, 1.5, 9.0, 2.0, 0.0, 2.0]), 14)
+    for y in [0.20f32, 0.82f32] { sheet_metal.lathe(building.Frame.at(building.v3(-half + 0.040, y, half - 0.002)), turned_mm([0.0, 0.0, 6.0, 0.0, 6.0, 60.0, 0.0, 60.0]), 10) }
+    // The ash box on the right side.
+    let ash = building.Maker.new(STEEL)
+    let g = facing_out(std.f32.PI * 0.5, half - 0.006, 0.0, 0.0)
+    slab(mut ash, [building.v2(-0.055, 0.46).add(building.v2(p.x + 0.055, p.y + 0.28)) for p in round_box(0.055, 0.28, 0.010, 3)], [], g, 0.050, 0.004)
+    slab(mut sheet_metal, round_box(0.062, 0.034, 0.008, 3), [], building.Frame { origin: g.point(building.v3(0.0, 1.022, 0.022)), x: g.x, y: g.z.scale(-1.0), z: math.Vec3.Y }, 0.005, 0.001)
+    dark.quad(g.point(building.v3(-0.035, 0.965, 0.0506)), g.point(building.v3(0.035, 0.965, 0.0506)), g.point(building.v3(0.035, 0.985, 0.0506)), g.point(building.v3(-0.035, 0.985, 0.0506)))
+    let mark = building.Maker.new(FILM)
+    write_word(mut mark, "REGIE", 0.020, 0.0038) { x, y => g.point(building.v3(x, 0.93 + y, 0.0508)) }
+    let s = Stickers.new()
+    s.add(seed * 3 + 1, 0.05, 0.72, 0.030, 0.026) { x, y, lift => building.v3(half - 0.004 + lift, y - 0.18, x) }
+    s.add(seed * 3 + 2, 0.10, 0.93, 0.026, 0.026) { x, y, lift => building.v3(x - 0.10 - half + 0.060, y, half - 0.004 + lift) }
+    // A shelf of darkness under the rim, so that nobody sees the ground through the bottom.
+    dark.quad(building.v3(-half + 0.03, 0.060, half - 0.03), building.v3(half - 0.03, 0.060, half - 0.03), building.v3(half - 0.03, 0.060, -half + 0.03), building.v3(-half + 0.03, 0.060, -half + 0.03))
+    let chips = building.Maker.new(DIRT)
+    for i in 0..14u32 {
+        let k = seed * 59 + i
+        let h = facing_out((k % 4).to_f32() * std.f32.PI * 0.5, half + 0.0006, 0.0, 0.0)
+        let edge = if chance(k, 1) < 0.5 { -1.0f32 } else { 1.0f32 }
+        blot(mut chips, k, edge * (half - 0.010), 0.04 + chance(k, 2) * 0.94, 0.003 + chance(k, 3) * 0.004, 0.004 + chance(k, 4) * chance(k, 5) * 0.035, 0.0, 8) { x, y => h.point(building.v3(x, y, 0.0)) }
+    }
+    let grey = aged(rgb(0.150, 0.152, 0.158), seed)
+    let out: Vec<Piece> = []
+    footing(mut out, seed, half - 0.03, half - 0.03, 0.01, 0.05)
+    put_piece(mut out, sheet_metal, grey, f)
+    put_piece(mut out, dark, rgb(0.008, 0.008, 0.008), f)
+    put_piece(mut out, ash, rgb(0.014, 0.014, 0.015), f)
+    put_piece(mut out, mark, rgb(0.42, 0.42, 0.40), f)
+    put_piece(mut out, chips, rgb(0.060, 0.045, 0.034), f)
+    s.finish(mut out, f)
+    let bag = Bag { ring: 0.162, cage: 0.178, top: high - 0.012, bottom: 0.066, fill, seed }
+    bag.draw(mut out, f, 0.030, 0.166)
+    out
+}
+
+/// A sheet with leaves falling through it, each leaf a hole. Every leaf has its own field, 3 across and 6 up.
+priv fn pierced(mut m: building.Maker, f: building.Frame, w: f32, low: f32, top: f32, seed: u32) {
+    let (wide, high) = (w * 2.0 / 3.0, (top - low) / 6.0)
+    let front = building.Frame { origin: f.point(building.v3(0.0, 0.0, 0.005)), ..f }
+    for row in 0..6u32 {
+        for column in 0..3u32 {
+            let k = seed * 31 + row * 3 + column
+            let corner = building.v2(-w + column.to_f32() * wide, low + row.to_f32() * high)
+            let field = building.rectangle(corner, corner.add(building.v2(wide, high)))
+            let holes: Vec<Vec<math.Vec2>> = []
+            if chance(k, 1) > 0.08 {
+                let at = corner.add(building.v2(wide * 0.5 + jitter(k, 2, 0.006), high * 0.5 + jitter(k, 3, 0.008)))
+                let (long, broad) = (0.050 + chance(k, 4) * 0.014, 0.020 + chance(k, 5) * 0.012)
+                let (s, c) = std.f32.sin_cos(0.35 + jitter(k, 6, 0.45))
+                let shape: Vec<math.Vec2> = []
+                for (t, r) in [(1.0f32, 0.0f32), (0.75, 0.42), (0.45, 0.78), (-0.1, 1.0), (-0.6, 0.72), (-0.85, 0.38), (-1.0, 0.0), (-0.85, -0.38), (-0.6, -0.72), (-0.1, -1.0), (0.45, -0.78), (0.75, -0.42)] {
+                    let p = building.v2(r * broad + t * t * 0.008, t * long)
+                    shape.push(at.add(building.v2(p.x * c - p.y * s, p.x * s + p.y * c)))
+                }
+                if building.signed_area(shape) > 0.0 { shape.reverse() }
+                m.wall(shape, f, 0.0, 0.005)
+                holes.push(move shape)
+            }
+            m.polygon_with_holes(field, holes, front, true)
+            m.polygon_with_holes(field, holes, f, false)
+        }
+    }
+}

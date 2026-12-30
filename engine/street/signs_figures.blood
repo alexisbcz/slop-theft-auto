@@ -1,0 +1,78 @@
+namespace streets
+
+// Pictures on signs, drawn by hand from bars, discs and a few outlines. Millimetres.
+
+/// A bicycle that faces left, 325 long and 195 high at scale 1. The origin is between the hubs.
+pub fn SignKit.bicycle(mut k: SignKit, coat: u64, x: f32, y: f32, scale: f32, on: building.Frame, layer: u32) {
+    let spot = SignSpot { x, y, c: scale }
+    for hub in [-100.5f32, 100.5f32] {
+        k.ring(coat, x + hub * scale, y, 51.0 * scale, 62.0 * scale, 28, on, layer)
+        k.disc(coat, x + hub * scale, y, 11.0 * scale, 10, on, layer)
+    }
+    k.disc(coat, x + 21.0 * scale, y - 4.0 * scale, 15.0 * scale, 12, on, layer)
+    for (ax, ay, bx, by, w) in [
+        (-100.5f32, 0.0f32, -58.0f32, 86.0f32, 9.5f32), (-58.0, 86.0, -52.0, 124.0, 9.5), (-55.0, 92.0, 52.0, 92.0, 9.5),
+        (-54.0, 80.0, 21.0, -4.0, 9.5), (21.0, -4.0, 60.0, 114.0, 9.5), (55.0, 95.0, 100.5, 0.0, 7.5), (21.0, -4.0, 100.5, 0.0, 8.5),
+        (-52.0, 124.0, -29.0, 128.0, 9.5), (-52.0, 124.0, -70.0, 122.0, 9.5), (-70.0, 122.0, -73.0, 110.0, 9.5), (-73.0, 110.0, -62.0, 105.0, 9.5),
+        (21.0, -4.0, 30.0, -34.0, 7.5), (22.0, -36.0, 40.0, -33.0, 8.0),
+    ] { k.limb(coat, spot.at(ax, ay), spot.at(bx, by), w * scale, on, layer) }
+    k.fill(coat, [spot.at(32.0, 111.0), spot.at(60.0, 104.0), spot.at(84.0, 112.0), spot.at(88.0, 122.0), spot.at(76.0, 126.0), spot.at(36.0, 121.0), spot.at(28.0, 116.0)], on, layer)
+}
+
+/// Someone standing and seen from the front, 330 high at scale 1, feet at `y`.
+pub fn SignKit.standing(mut k: SignKit, coat: u64, x: f32, y: f32, scale: f32, on: building.Frame, layer: u32) {
+    let spot = SignSpot { x, y, c: scale }
+    k.disc(coat, x, y + 302.0 * scale, 28.0 * scale, 18, on, layer)
+    k.fill(coat, [spot.at(-39.0, 140.0), spot.at(39.0, 140.0), spot.at(42.0, 235.0), spot.at(50.0, 252.0), spot.at(38.0, 266.0), spot.at(-38.0, 266.0), spot.at(-50.0, 252.0), spot.at(-42.0, 235.0)], on, layer)
+    for side in [-1.0f32, 1.0f32] {
+        k.limb(coat, spot.at(side * 47.0, 253.0), spot.at(side * 64.0, 160.0), 23.0 * scale, on, layer)
+        k.limb(coat, spot.at(side * 21.5, 145.0), spot.at(side * 21.5, 17.0), 34.0 * scale, on, layer)
+    }
+}
+
+/// Someone crossing from right to left, about 210 high. The origin is the hip.
+pub fn SignKit.walking(mut k: SignKit, coat: u64, x: f32, y: f32, scale: f32, on: building.Frame, layer: u32) {
+    let spot = SignSpot { x, y, c: scale }
+    k.disc(coat, x - 7.0 * scale, y + 101.0 * scale, 16.5 * scale, 16, on, layer)
+    k.fill(coat, [spot.at(-15.0, -6.0), spot.at(14.0, -6.0), spot.at(16.0, 40.0), spot.at(12.0, 74.0), spot.at(2.0, 81.0), spot.at(-14.0, 80.0), spot.at(-20.0, 68.0), spot.at(-15.0, 35.0)], on, layer)
+    for (ax, ay, bx, by, w) in [
+        (-6.0f32, -2.0f32, -28.0f32, -46.0f32, 18.0f32), (-28.0, -46.0, -53.0, -94.0, 14.0), (-53.0, -95.0, -66.0, -90.0, 10.0),
+        (5.0, -2.0, 21.0, -48.0, 18.0), (21.0, -48.0, 50.0, -88.0, 14.0), (50.0, -90.0, 43.0, -99.0, 10.0),
+        (-12.0, 70.0, -38.0, 38.0, 11.0), (-38.0, 38.0, -58.0, 24.0, 10.0), (8.0, 70.0, 31.0, 37.0, 11.0), (31.0, 37.0, 38.0, 8.0, 10.0),
+    ] { k.limb(coat, spot.at(ax, ay), spot.at(bx, by), w * scale, on, layer) }
+}
+
+/// A man with a shovel at a heap, inside a 700 triangle.
+pub fn SignKit.digger(mut k: SignKit, on: building.Frame, layer: u32) {
+    k.disc(ON_BLACK, 18.0, 118.0, 23.0, 18, on, layer)
+    k.fill(ON_BLACK, [building.v2(-66.0, -14.0), building.v2(-24.0, -18.0), building.v2(-4.0, 34.0), building.v2(22.0, 74.0), building.v2(12.0, 92.0), building.v2(-14.0, 96.0), building.v2(-38.0, 78.0), building.v2(-60.0, 36.0)], on, layer)
+    for (ax, ay, bx, by, w) in [
+        (-52.0f32, -10.0f32, -78.0f32, -62.0f32, 27.0f32), (-78.0, -62.0, -118.0, -112.0, 22.0), (-118.0, -114.0, -98.0, -116.0, 16.0),
+        (-36.0, -12.0, -16.0, -58.0, 27.0), (-16.0, -58.0, -28.0, -112.0, 22.0), (-28.0, -114.0, -6.0, -116.0, 16.0),
+        (8.0, 80.0, 30.0, 26.0, 17.0), (30.0, 26.0, 52.0, 0.0, 15.0), (-12.0, 76.0, -8.0, 20.0, 17.0), (-8.0, 20.0, 12.0, 36.0, 15.0),
+        (-6.0, 50.0, 92.0, -74.0, 9.0),
+    ] { k.limb(ON_BLACK, building.v2(ax, ay), building.v2(bx, by), w, on, layer) }
+    k.fill(ON_BLACK, [building.v2(80.0, -72.0), building.v2(98.0, -58.0), building.v2(118.0, -88.0), building.v2(110.0, -98.0), building.v2(98.0, -98.0)], on, layer)
+    k.fill(ON_BLACK, [building.v2(52.0, -122.0), building.v2(82.0, -112.0), building.v2(104.0, -106.0), building.v2(122.0, -80.0), building.v2(140.0, -66.0), building.v2(156.0, -76.0), building.v2(176.0, -98.0), building.v2(196.0, -122.0)], on, layer)
+    k.fill(ON_BLACK, building.rectangle(building.v2(-150.0, -132.0), building.v2(206.0, -121.5)), on, layer)
+}
+
+/// A crane lorry that lifts a car, 390 long. White shows in the windows and round the wheels.
+pub fn SignKit.tow_truck(mut k: SignKit, on: building.Frame, layer: u32) {
+    k.pierced(ON_BLACK, [
+        building.v2(-196.0, -28.0), building.v2(-28.0, -28.0), building.v2(-28.0, -6.0), building.v2(-150.0, -6.0), building.v2(-150.0, 30.0), building.v2(-181.0, 30.0), building.v2(-187.0, 2.0), building.v2(-196.0, -1.0),
+    ], [[building.v2(-181.0, 3.0), building.v2(-156.0, 3.0), building.v2(-156.0, 24.0), building.v2(-177.0, 24.0)]], on, layer)
+    k.fill(ON_BLACK, [building.v2(-174.0, 32.0), building.v2(-160.0, 32.0), building.v2(-160.0, 40.0), building.v2(-163.0, 45.0), building.v2(-171.0, 45.0), building.v2(-174.0, 40.0)], on, layer)
+    k.fill(ON_BLACK, [building.v2(-104.0, -4.0), building.v2(-66.0, -4.0), building.v2(-32.0, 34.0), building.v2(-7.0, 7.0), building.v2(-1.0, 9.0), building.v2(-31.0, 44.0)], on, layer)
+    k.pierced(ON_BLACK, [
+        building.v2(0.0, 17.0), building.v2(8.0, 9.0), building.v2(46.0, 1.0), building.v2(150.0, -31.0), building.v2(188.0, -38.0), building.v2(197.0, -16.0), building.v2(184.0, -11.0), building.v2(166.0, 24.0),
+        building.v2(98.0, 45.0), building.v2(92.0, 45.0), building.v2(56.0, 27.0), building.v2(6.0, 35.0), building.v2(1.0, 30.0),
+    ], [
+        [building.v2(68.0, 24.0), building.v2(116.0, 9.0), building.v2(124.0, 30.0), building.v2(96.0, 38.0)],
+        [building.v2(124.0, 7.0), building.v2(163.0, -5.0), building.v2(157.0, 20.0), building.v2(131.0, 28.0)],
+    ], on, layer)
+    for (x, y) in [(-166.0f32, -31.0f32), (-62.0, -31.0), (27.0, 6.0), (160.0, -33.0)] {
+        k.disc(ON_WHITE, x, y, 20.5, 18, on, layer + 1)
+        k.disc(ON_BLACK, x, y, 17.0, 18, on, layer + 2)
+    }
+}

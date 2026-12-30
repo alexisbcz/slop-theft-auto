@@ -1,0 +1,100 @@
+namespace street
+
+/// A place to stand and a point to look at.
+@derive(Copy)
+priv struct View {
+    eye: math.Vec3
+    target: math.Vec3
+}
+
+/// The tour changes view this often, in ticks.
+const STAY: u64 = 240
+
+priv fn views() -> Vec<View> {
+    [
+        // Riding along the track, past a gate.
+        View { eye: building.v3(25.6, 1.6, 6.5), target: building.v3(12.0, 0.75, 6.75) },
+        // In the lane, in front of the lights.
+        View { eye: building.v3(17.0, 1.6, 10.2), target: building.v3(0.0, 0.3, 8.6) },
+        // Under the lights.
+        View { eye: building.v3(6.2, 1.7, 5.9), target: building.v3(0.2, 2.3, 5.0) },
+        // The name plate at the corner.
+        View { eye: building.v3(-2.6, 1.7, 2.6), target: building.v3(-4.6, 2.35, 0.0) },
+        // The river side.
+        View { eye: building.v3(28.5, 1.65, 13.2), target: building.v3(17.0, 0.95, 18.2) },
+        // The signs, and the mouth of the side street.
+        View { eye: building.v3(21.8, 1.65, 6.2), target: building.v3(8.0, 1.75, 4.0) },
+        View { eye: building.v3(-5.0, 1.65, 8.4), target: building.v3(-9.4, 1.9, -2.0) },
+        // The end of the separator.
+        View { eye: building.v3(3.0, 1.1, 6.3), target: building.v3(6.2, -0.1, 7.3) },
+        // Kerb and gutter.
+        View { eye: building.v3(8.6, 0.75, 6.0), target: building.v3(7.4, -0.15, 4.6) },
+        // The crossing from the pavement.
+        View { eye: building.v3(2.2, 1.65, 1.6), target: building.v3(-3.0, -0.3, 7.0) },
+        // Iron and asphalt.
+        View { eye: building.v3(13.0, 1.5, 3.0), target: building.v3(11.7, -0.05, 1.95) },
+        View { eye: building.v3(4.6, 1.0, 6.2), target: building.v3(3.1, -0.2, 4.9) },
+        // Straight down on worn paint.
+        View { eye: building.v3(-1.0, 1.2, 9.0), target: building.v3(-1.6, -0.12, 9.9) },
+    ]
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    yaw: f32
+    pitch: f32
+    eye: math.Vec3
+    /// The tour stops for good as soon as someone takes over.
+    touring: bool
+}
+
+pub fn Demo.new(_start: stage.Start) -> Demo {
+    let d = Demo { ticks: 0, scene: Scene.new(), yaw: 0.0, pitch: 0.0, eye: math.Vec3.ZERO, touring: true }
+    d.stand(0)
+    d
+}
+
+priv fn Demo.stand(mut d: Demo, place: u64) {
+    let all = views()
+    let v = all[place % all.len()]
+    let to = v.target.sub(v.eye).normalize_or_zero()
+    d.eye = v.eye
+    d.yaw = std.f32.atan2(to.z, to.x)
+    d.pitch = std.f32.asin(to.y)
+}
+
+/// Walk with the keys, look with the mouse.
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    let (look_x, look_y) = (input.look_x * 0.03 + input.mouse_x * 0.004, input.look_y * 0.02 + input.mouse_y * 0.003)
+    if look_x != 0.0 || look_y != 0.0 || input.move_x != 0.0 || input.move_y != 0.0 { d.touring = false }
+    if d.touring && d.ticks % STAY == 0 { d.stand(d.ticks / STAY) }
+    d.yaw += look_x
+    d.pitch = std.num.clamp(d.pitch - look_y, -1.4, 1.4)
+    let (s, c) = std.f32.sin_cos(d.yaw)
+    let step = building.v3(c * input.move_y - s * input.move_x, 0.0, s * input.move_y + c * input.move_x)
+    d.eye = d.eye.add(step.scale(0.04))
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let (sy, cy) = std.f32.sin_cos(d.yaw)
+    let (sp, cp) = std.f32.sin_cos(d.pitch)
+    f.camera = stage.Camera { eye: d.eye, target: d.eye.add(building.v3(cy * cp, sp, sy * cp).scale(6.0)), fov: 50.0 }
+    f.mood = stage.Mood {
+        sun: building.v3(0.55, 0.62, 0.42),
+        sun_strength: 2.1,
+        sky_strength: 0.36,
+        open_sky: true,
+        fog: 0.0,
+        shadow_area: 14.0,
+        far_shadow_area: 70.0,
+        exposure: 0.8,
+        ..stage.Mood.studio()
+    }
+    let shown = d.scene.lights(d.ticks)
+    let all: Vec<stage.Placement> = d.scene.copies.clone()
+    for c in shown.copies { all.push(c) }
+    f.place(d.scene.model, all)
+    for l in shown.lamps { f.lamps.push(l) }
+}

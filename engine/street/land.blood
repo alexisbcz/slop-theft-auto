@@ -1,0 +1,164 @@
+namespace streets
+
+/// Ground kept as a grid of heights, so that paint and repairs can lie exactly on it.
+pub struct Land {
+    low: math.Vec2
+    step: math.Vec2
+    nx: u64
+    nz: u64
+    heights: Vec<f32>
+}
+
+/// `x` and `y` of the corners are the world's x and z. `height` gives y.
+pub fn Land.new(low: math.Vec2, high: math.Vec2, step: f32, height: (f32, f32) -> f32) -> Land {
+    let nx = std.f32.ceil((high.x - low.x) / step).to_u64()
+    let nz = std.f32.ceil((high.y - low.y) / step).to_u64()
+    let size = building.v2((high.x - low.x) / nx.to_f32(), (high.y - low.y) / nz.to_f32())
+    let heights: Vec<f32> = []
+    for j in 0..nz + 1 {
+        for i in 0..nx + 1 { heights.push(height(low.x + i.to_f32() * size.x, low.y + j.to_f32() * size.y)) }
+    }
+    Land { low, step: size, nx, nz, heights }
+}
+
+priv fn Land.at(l: Land, i: u64, j: u64) -> f32 { l.heights[std.num.min(j, l.nz) * (l.nx + 1) + std.num.min(i, l.nx)] }
+
+/// Where `(x, z)` falls: its cell and how far across it.
+priv fn Land.cell(l: Land, x: f32, z: f32) -> (u64, u64, f32, f32) {
+    let u = std.f32.clamp((x - l.low.x) / l.step.x, 0.0, l.nx.to_f32())
+    let v = std.f32.clamp((z - l.low.y) / l.step.y, 0.0, l.nz.to_f32())
+    let i = std.num.min(u.to_u64(), l.nx - 1)
+    let j = std.num.min(v.to_u64(), l.nz - 1)
+    (i, j, u - i.to_f32(), v - j.to_f32())
+}
+
+/// Height on the triangles that are drawn, not on the formula they came from.
+pub fn Land.height(l: Land, x: f32, z: f32) -> f32 {
+    let (i, j, u, v) = l.cell(x, z)
+    let (a, c) = (l.at(i, j), l.at(i + 1, j + 1))
+    if v >= u {
+        let b = l.at(i, j + 1)
+        a + (b - a) * v + (c - b) * u
+    } else {
+        let b = l.at(i + 1, j)
+        a + (b - a) * u + (c - b) * v
+    }
+}
+
+/// Smooth direction of the ground.
+pub fn Land.normal(l: Land, x: f32, z: f32) -> math.Vec3 {
+    let (ex, ez) = (l.step.x * 0.5, l.step.y * 0.5)
+    let (left, right) = (l.height(x - ex, z), l.height(x + ex, z))
+    let (back, front) = (l.height(x, z - ez), l.height(x, z + ez))
+    building.v3((left - right) / (2.0 * ex), 1.0, (back - front) / (2.0 * ez)).normalize_or_zero()
+}
+
+/// Draws the whole grid. `condition` tells how new the surface is, 1 to 0.
+pub fn Land.draw(l: Land, mut m: building.Maker, condition: (f32, f32) -> f32) {
+    let first = m.mesh.vertices.len().to_u32()
+    for j in 0..l.nz + 1 {
+        for i in 0..l.nx + 1 {
+            let (x, z) = (l.low.x + i.to_f32() * l.step.x, l.low.y + j.to_f32() * l.step.y)
+            m.open = condition(x, z)
+            let _ = m.vertex(building.v3(x, l.at(i, j), z), l.normal(x, z), building.v2(x, -z))
+        }
+    }
+    m.open = 1.0
+    let row = l.nx.to_u32() + 1
+    for j in 0..l.nz.to_u32() {
+        for i in 0..l.nx.to_u32() {
+            let a = first + j * row + i
+            m.triangle(a, a + row, a + row + 1)
+            m.triangle(a, a + row + 1, a + 1)
+        }
+    }
+}
+
+/// Lays a flat outline on the ground, `lift` above it: paint, a repair, a stain. The outline is cut along the grid, so
+/// it never sinks in. Outline points are the world's x and z.
+pub fn Land.lay(l: Land, mut m: building.Maker, outline: [math.Vec2], holes: [Vec<math.Vec2>], lift: f32, condition: (f32, f32) -> f32) {
+    let flat = building.Maker.new(0)
+    flat.polygon_with_holes(outline, holes, building.Frame {}, true)
+    m.next_piece()
+    let t: u64 = 0
+    while t < flat.mesh.indices.len() {
+        let p = flat.mesh.vertices[flat.mesh.indices[t].to_u64()].position
+        let q = flat.mesh.vertices[flat.mesh.indices[t + 1].to_u64()].position
+        let r = flat.mesh.vertices[flat.mesh.indices[t + 2].to_u64()].position
+        t += 3
+        let triangle = [building.v2(p.x, p.y), building.v2(q.x, q.y), building.v2(r.x, r.y)]
+        let (_i0, j0, _u0, _v0) = l.cell(p.x, std.f32.min(p.y, std.f32.min(q.y, r.y)))
+        let (_i1, j1, _u1, _v1) = l.cell(p.x, std.f32.max(p.y, std.f32.max(q.y, r.y)))
+        for j in j0..j1 + 1 {
+            // Only the cells that the triangle crosses in this row.
+            let row = l.low.y + j.to_f32() * l.step.y
+            let (left, right) = reach(triangle, row, row + l.step.y)
+            if left > right { continue }
+            let (i0, _j0, _u2, _v2) = l.cell(left, row)
+            let (i1, _j1, _u3, _v3) = l.cell(right, row)
+            for i in i0..i1 + 1 {
+                let a = building.v2(l.low.x + i.to_f32() * l.step.x, l.low.y + j.to_f32() * l.step.y)
+                let c = a.add(l.step)
+                let up = building.v2(a.x, c.y)
+                let side = building.v2(c.x, a.y)
+                for half in [[a, side, c], [a, c, up]] {
+                    let part = clipped(triangle, half)
+                    if part.len() < 3 { continue }
+                    let first = m.mesh.vertices.len().to_u32()
+                    for v in part {
+                        m.open = condition(v.x, v.y)
+                        let _ = m.vertex(building.v3(v.x, l.height(v.x, v.y) + lift, v.y), l.normal(v.x, v.y), building.v2(v.x, -v.y))
+                    }
+                    for k in 1..part.len().to_u32() - 1 { m.triangle(first, first + k + 1, first + k) }
+                }
+            }
+        }
+    }
+    m.open = 1.0
+}
+
+/// The smallest and largest x of a triangle between two values of y. The first is larger when it is not there at all.
+priv fn reach(t: [math.Vec2], low: f32, high: f32) -> (f32, f32) {
+    let (left, right) = (1.0e9f32, -1.0e9f32)
+    for i in 0..3u64 {
+        let (a, b) = (t[i], t[(i + 1) % 3])
+        let rise = b.y - a.y
+        let from: f32 = 0.0
+        let to: f32 = 1.0
+        if rise.abs() > 1.0e-7 {
+            let (s0, s1) = ((low - a.y) / rise, (high - a.y) / rise)
+            from = std.f32.max(0.0, std.f32.min(s0, s1))
+            to = std.f32.min(1.0, std.f32.max(s0, s1))
+        } else if a.y < low || a.y > high {
+            continue
+        }
+        if from > to { continue }
+        for s in [from, to] {
+            let x = a.x + (b.x - a.x) * s
+            left = std.f32.min(left, x)
+            right = std.f32.max(right, x)
+        }
+    }
+    (left, right)
+}
+
+/// The part of a convex shape inside a triangle. Both turn counter-clockwise.
+priv fn clipped(shape: [math.Vec2], by: [math.Vec2]) -> Vec<math.Vec2> {
+    let left: Vec<math.Vec2> = shape.to_vec()
+    for k in 0..3u64 {
+        let (a, b) = (by[k], by[(k + 1) % 3])
+        let along = b.sub(a)
+        let next: Vec<math.Vec2> = []
+        let n = left.len()
+        for i in 0..n {
+            let (p, q) = (left[i], left[(i + 1) % n])
+            let sp = along.x * (p.y - a.y) - along.y * (p.x - a.x)
+            let sq = along.x * (q.y - a.y) - along.y * (q.x - a.x)
+            if sp >= 0.0 { next.push(p) }
+            if (sp > 0.0 && sq < 0.0) || (sp < 0.0 && sq > 0.0) { next.push(p.lerp(q, sp / (sp - sq))) }
+        }
+        left = move next
+        if left.len() < 3 { return [] }
+    }
+    left
+}

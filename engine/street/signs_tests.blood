@@ -1,0 +1,69 @@
+namespace streets
+
+priv const EVERY_SIGN: [RoadSign; 11] = [
+    .NoEntry, .NoParking, .NoStopping, .ZoneThirty, .TwoWayCycling, .PedestrianArea, .GiveWay, .Stop, .Crossing, .Direction, .Roadworks,
+]
+
+test "signs stay light, and every triangle faces the way its corners say" {
+    for kind in EVERY_SIGN {
+        let count: u64 = 0
+        for p in road_sign(kind, 5) {
+            count += p.mesh.triangles()
+            let i: u64 = 0
+            while i < p.mesh.indices.len() {
+                let a = p.mesh.vertices[p.mesh.indices[i].to_u64()]
+                let b = p.mesh.vertices[p.mesh.indices[i + 1].to_u64()]
+                let c = p.mesh.vertices[p.mesh.indices[i + 2].to_u64()]
+                let flat = b.position.sub(a.position).cross(c.position.sub(a.position)).normalize_or_zero()
+                if flat.length_sq() > 0.5 { assert a.normal.dot(flat) > 0.3 }
+                i += 3
+            }
+        }
+        assert count > 1000
+        assert count < 4500
+    }
+}
+
+test "nothing hangs lower than a walker's head" {
+    for kind in EVERY_SIGN {
+        if kind == .Direction || kind == .Roadworks { continue }
+        for seed in 0..12u32 {
+            let k = SignKit.new()
+            let top = k.stack(kind.faces(), 2.2, .Clamped, seed)
+            let (low, high) = (10.0f32, 0.0f32)
+            for m in k.coats {
+                for v in m.mesh.vertices {
+                    low = std.f32.min(low, v.position.y)
+                    high = std.f32.max(high, v.position.y)
+                }
+            }
+            assert low > 2.19
+            assert low < 2.21
+            assert (high - top).abs() < 0.02
+        }
+    }
+}
+
+test "every word on a sign has its letters" {
+    for (words, light) in [("SAUF", false), ("ZONE", false), ("30", false), ("CÉDEZ LE", false), ("PASSAGE", false), ("STOP", false), ("SORVANE", true), ("VAL-ORÉA 4", false), ("MARTIVEL", false), ("ATELIER 7", false), ("ÂÀÄÇÈÊËÎÏÔÖŒ.,'", true)] {
+        for c in words.chars() {
+            let code: u32 = c
+            assert code == 32 || letter(code, light).is_some()
+        }
+    }
+}
+
+test "letters keep the proportions of the official page" {
+    let widths = [("A", 0.62f32, 0.54f32), ("E", 0.52, 0.42), ("M", 0.76, 0.68), ("O", 0.60, 0.53), ("S", 0.59, 0.54), ("3", 0.52, 0.51), ("0", 0.59, 0.51)]
+    for (c, heavy, light) in widths {
+        assert (line_length(c, false) - heavy).abs() < 0.025
+        assert (line_length(c, true) - light).abs() < 0.025
+    }
+}
+
+test "the same seed builds the same sign and another seed a different one" {
+    let (a, b, c) = (no_entry_sign(3), no_entry_sign(3), no_entry_sign(4))
+    assert a.len() == b.len()
+    assert a[0].mesh.vertices[40].position == b[0].mesh.vertices[40].position
+    assert a[0].mesh.vertices[40].position != c[0].mesh.vertices[40].position
+}

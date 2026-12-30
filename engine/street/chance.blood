@@ -1,0 +1,33 @@
+namespace streets
+
+/// Small differences between things that should be alike. The same numbers always give the same answer.
+@overflow(wrap)
+pub fn chance(seed: u32, index: u32) -> f32 {
+    let h = seed * 0x9e37_79b1u32 + index * 0x85eb_ca77u32 + 0x27d4_eb2fu32
+    h = (h ^ (h >> 15)) * 0x2c1b_3c6du32
+    h = (h ^ (h >> 12)) * 0x297a_2d39u32
+    h = h ^ (h >> 15)
+    (h >> 8).to_f32() / 16777216.0
+}
+
+/// Between `-size` and `size`.
+pub fn jitter(seed: u32, index: u32, size: f32) -> f32 { (chance(seed, index) * 2.0 - 1.0) * size }
+
+/// Soft hills about one metre apart, from -1 to 1. Roads are never quite flat.
+pub fn bumps(x: f32, z: f32, seed: u32) -> f32 {
+    let (fx, fz) = (std.f32.floor(x), std.f32.floor(z))
+    let (tx, tz) = (soft(x - fx), soft(z - fz))
+    let (ix, iz) = (fx.to_i32(), fz.to_i32())
+    let near = mix(corner(ix, iz, seed), corner(ix + 1, iz, seed), tx)
+    let far = mix(corner(ix, iz + 1, seed), corner(ix + 1, iz + 1, seed), tx)
+    mix(near, far, tz)
+}
+
+@overflow(wrap)
+priv fn corner(x: i32, z: i32, seed: u32) -> f32 {
+    chance(seed + x.to_u32() * 0x1f12_3bb5u32, z.to_u32()) * 2.0 - 1.0
+}
+
+priv fn soft(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }

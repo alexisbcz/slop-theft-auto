@@ -1,0 +1,102 @@
+namespace streets
+
+/// What a cover is made of, each part in its own mesh because each has its own colour.
+pub struct Cover {
+    /// Newer asphalt in the cut around the frame.
+    pub cut: building.Maker
+    pub iron: building.Maker
+    /// Gaps, key holes and teeth, full of dirt.
+    pub dark: building.Maker
+}
+
+pub fn Cover.new() -> Cover {
+    Cover { cut: building.Maker.new(WALK), iron: building.Maker.new(STEEL), dark: building.Maker.new(DIRT) }
+}
+
+/// A turned square of ground around `at`.
+@derive(Copy)
+priv struct Spot {
+    at: math.Vec2
+    x: math.Vec2
+    y: math.Vec2
+}
+
+priv fn Spot.new(at: math.Vec2, turn: f32) -> Spot {
+    let (s, c) = std.f32.sin_cos(turn)
+    Spot { at, x: building.v2(c, s), y: building.v2(-s, c) }
+}
+
+priv fn Spot.place(s: Spot, shape: [math.Vec2]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for p in shape { out.push(s.at.add(s.x.scale(p.x)).add(s.y.scale(p.y))) }
+    out
+}
+
+priv fn square(half_x: f32, half_y: f32) -> Vec<math.Vec2> {
+    building.rectangle(building.v2(-half_x, -half_y), building.v2(half_x, half_y))
+}
+
+priv fn iron_lay(land: Land, mut m: building.Maker, outline: [math.Vec2], holes: [Vec<math.Vec2>], lift: f32) {
+    land.lay(mut m, outline, holes, lift) { _x, _z => 1.0 }
+}
+
+/// The big sewer cover: thin iron lines, square around round, filled with asphalt like the pavement.
+pub fn Cover.sewer(mut c: Cover, land: Land, at: math.Vec2, turn: f32) {
+    let s = Spot.new(at, turn)
+    let o = building.v2(0.0, 0.0)
+    land.lay(mut c.cut, s.place(square(0.60, 0.585)), [], 0.0012) { _x, _z => 0.68 }
+    iron_lay(land, mut c.iron, s.place(square(0.525, 0.525)), [s.place(square(0.488, 0.488))], 0.0035)
+    iron_lay(land, mut c.iron, s.place(building.circle(o, 0.438, 56)), [s.place(building.circle(o, 0.424, 56))], 0.0035)
+    iron_lay(land, mut c.dark, s.place(building.circle(o, 0.424, 56)), [s.place(building.circle(o, 0.417, 56))], 0.002)
+    iron_lay(land, mut c.iron, s.place(building.circle(o, 0.417, 56)), [s.place(building.circle(o, 0.402, 56))], 0.0033)
+    iron_lay(land, mut c.iron, s.place(square(0.0595, 0.0365)), [s.place(square(0.0345, 0.019))], 0.0035)
+    iron_lay(land, mut c.dark, s.place(square(0.0345, 0.019)), [], 0.0018)
+    let lever = Spot.new(s.place([building.v2(-0.335, -0.335)])[0], turn + 0.785)
+    iron_lay(land, mut c.iron, lever.place(square(0.055, 0.038)), [lever.place(square(0.044, 0.026))], 0.0036)
+    iron_lay(land, mut c.dark, lever.place(square(0.044, 0.026)), [], 0.0037)
+    // Teeth on the frame, worn away in the middle of each side.
+    for side in 0..4u64 {
+        let edge = Spot.new(at, turn + side.to_f32() * 1.5707964)
+        for i in 0..64u64 {
+            let x = -0.504 + i.to_f32() * 0.016
+            if x.abs() < 0.17 { continue }
+            let slit = building.rectangle(building.v2(x - 0.0012, -0.522), building.v2(x + 0.0012, -0.491))
+            iron_lay(land, mut c.dark, edge.place(slit), [], 0.0039)
+        }
+    }
+}
+
+/// A small square lid with a raised rim and a key hole.
+pub fn Cover.small(mut c: Cover, land: Land, at: math.Vec2, half: math.Vec2, turn: f32) {
+    let s = Spot.new(at, turn)
+    land.lay(mut c.cut, s.place(square(half.x + 0.07, half.y + 0.06)), [], 0.0012) { _x, _z => 0.3 }
+    iron_lay(land, mut c.iron, s.place(square(half.x, half.y)), [], 0.0025)
+    iron_lay(land, mut c.dark, s.place(square(half.x - 0.018, half.y - 0.018)), [s.place(square(half.x - 0.023, half.y - 0.023))], 0.0031)
+    let (nx, ny) = ((half.x * 2.0 - 0.08) / 0.034, (half.y * 2.0 - 0.08) / 0.034)
+    for j in 0..ny.to_u64() {
+        for i in 0..nx.to_u64() {
+            let p = building.v2(-half.x + 0.055 + i.to_f32() * 0.034, -half.y + 0.055 + j.to_f32() * 0.034)
+            let stud = Spot.new(s.place([p])[0], turn)
+            iron_lay(land, mut c.iron, stud.place(square(0.011, 0.011)), [], 0.0052)
+        }
+    }
+}
+
+/// Where the gutter empties: a slotted grate against the kerb, over darkness. `from` is its low end along x.
+pub fn Cover.grate(mut c: Cover, land: Land, from: f32, kerb: f32) {
+    let (long, deep) = (1.02f32, 0.32f32)
+    land.lay(mut c.cut, building.rectangle(building.v2(from - 0.09, kerb), building.v2(from + long + 0.09, kerb + deep + 0.09)), [], 0.0016) { _x, _z => 0.8 }
+    iron_lay(land, mut c.dark, building.rectangle(building.v2(from, kerb), building.v2(from + long, kerb + deep)), [], 0.002)
+    let slots: Vec<Vec<math.Vec2>> = []
+    for row in 0..4u64 {
+        let shift: f32 = if row % 2 == 0 { 0.0 } else { 0.0485 }
+        for i in 0..9u64 {
+            let x = from + 0.052 + shift + i.to_f32() * 0.097
+            let z = kerb + 0.05 + row.to_f32() * 0.06
+            let slot = building.arc(building.v2(x + 0.0575, z + 0.0125), 0.0125, -1.5707964, 1.5707964, 4)
+            for p in building.arc(building.v2(x + 0.0125, z + 0.0125), 0.0125, 1.5707964, 4.712389, 4) { slot.push(p) }
+            slots.push(slot)
+        }
+    }
+    iron_lay(land, mut c.iron, building.rectangle(building.v2(from, kerb), building.v2(from + long, kerb + deep)), slots, 0.005)
+}

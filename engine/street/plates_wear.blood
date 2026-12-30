@@ -1,0 +1,119 @@
+namespace streets
+
+/// What time did to a sheet.
+@derive(Copy)
+pub struct PlateWear {
+    /// Half the width, and the height below y = 0.
+    half: math.Vec2
+    /// Colours of the field and the border, to mix dust into.
+    blue: stage.Color
+    green: stage.Color
+    age: f32
+    seed: u32
+}
+
+/// Chips start at the screws, then at the edges and lower corners. Rust runs down from them, and rain leaves dull lines.
+pub fn PlateSheet.wear(mut s: PlateSheet, w: PlateWear, screws: [math.Vec2]) {
+    s.wash(w)
+    let pale = s.pot(ENAMEL, stage.Color { r: 0.50, g: 0.50, b: 0.47 })
+    let rust = s.pot(DIRT, stage.Color { r: 0.090, g: 0.035, b: 0.018 })
+    let burnt = s.pot(DIRT, stage.Color { r: 0.030, g: 0.016, b: 0.012 })
+    let run = s.pot(DIRT, stage.Color { r: 0.130, g: 0.065, b: 0.035 })
+    let spots: Vec<(math.Vec2, f32)> = []
+    for i in 0..screws.len() {
+        let k = i.to_u32()
+        if chance(w.seed, 100 + k) < w.age * 1.1 { spots.push((screws[i], 0.006 + w.age * 0.010 * (0.4 + chance(w.seed, 110 + k)))) }
+    }
+    let edges = (w.age * 7.0 + chance(w.seed, 120) * 1.5).to_u32()
+    for k in 0..edges {
+        let along = chance(w.seed, 130 + k)
+        let size = 0.003 + w.age * 0.010 * chance(w.seed, 150 + k) * chance(w.seed, 160 + k) * 2.0
+        // Half of them at the bottom, the others low on the sides.
+        let at = if k % 2 == 0 {
+            building.v2((along * 2.0 - 1.0) * w.half.x, -w.half.y)
+        } else {
+            building.v2(if chance(w.seed, 170 + k) < 0.5 { -w.half.x } else { w.half.x }, -w.half.y * (0.25 + along * 0.75))
+        }
+        spots.push((at, size))
+    }
+    for i in 0..spots.len() {
+        let (at, size) = spots[i]
+        let seed = w.seed * 31 + i.to_u32()
+        s.runs(run, w, at, size, seed)
+        s.stick(pale, w.kept(enamel_chip(at, size, 0.0015, seed)), [], 7.0)
+        s.stick(rust, w.kept(enamel_chip(at, size, 0.0, seed)), [], 8.0)
+        if size > 0.006 { s.stick(burnt, w.kept(enamel_chip(at.add(building.v2(size * 0.15, -size * 0.1)), size * 0.55, 0.0, seed + 7)), [], 9.0) }
+    }
+}
+
+/// Moves points that fell off the sheet back to its edge.
+pub fn PlateWear.kept(w: PlateWear, outline: [math.Vec2]) -> Vec<math.Vec2> {
+    let e: f32 = 0.0006
+    let out: Vec<math.Vec2> = []
+    for p in outline { out.push(building.v2(std.f32.clamp(p.x, e - w.half.x, w.half.x - e), std.f32.max(p.y, e - w.half.y))) }
+    out
+}
+
+/// Enamel breaks like glass: a few round bites that meet in sharp points. `rim` grows the outline unevenly.
+priv fn enamel_chip(at: math.Vec2, size: f32, rim: f32, seed: u32) -> Vec<math.Vec2> {
+    let steps: u64 = 20
+    let out: Vec<math.Vec2> = []
+    for i in 0..steps {
+        let angle = i.to_f32() / steps.to_f32() * building.TURN
+        let far = size * 0.55
+        for k in 0..6u32 {
+            // Distance to the far side of this bite's circle, seen from the middle.
+            let turn = (k.to_f32() + chance(seed, 200 + k) * 0.8) / 6.0 * building.TURN
+            let off = size * (0.35 + 0.35 * chance(seed, 210 + k))
+            let radius = size * (0.30 + 0.35 * chance(seed, 220 + k))
+            let side = off * std.f32.sin(angle - turn)
+            if side.abs() < radius { far = std.f32.max(far, off * std.f32.cos(angle - turn) + std.f32.sqrt(radius * radius - side * side)) }
+        }
+        let more = if rim > 0.0 { rim * (0.8 + 1.4 * (1.0 + std.f32.sin(angle * 2.0 + chance(seed, 230) * 6.0)) * chance(seed, 231)) } else { 0.0 }
+        out.push(at.add(building.v2(std.f32.cos(angle), std.f32.sin(angle)).scale(far + more)))
+    }
+    out
+}
+
+/// Thin brown threads that run down from a chip and end in nothing.
+pub fn PlateSheet.runs(mut s: PlateSheet, pot: u64, w: PlateWear, at: math.Vec2, size: f32, seed: u32) {
+    let count = 1 + (chance(seed, 300) * 3.0).to_u32()
+    for k in 0..count {
+        let x = at.x + jitter(seed, 310 + k, size * 0.8)
+        let top = at.y - size * 0.3
+        let low = std.f32.max(top - (0.025 + w.age * 0.12 * chance(seed, 320 + k)), 0.0012 - w.half.y)
+        if x.abs() > w.half.x - 0.003 || top - low < 0.008 { continue }
+        let wide = 0.0006 + 0.0013 * chance(seed, 330 + k)
+        s.stick(pot, rust_thread(x, top, low, wide, seed + k), [], 6.5)
+    }
+}
+
+/// A long thin drop that leans a little.
+priv fn rust_thread(x: f32, top: f32, low: f32, wide: f32, seed: u32) -> Vec<math.Vec2> {
+    let lean = jitter(seed, 340, 0.0008)
+    [
+        building.v2(x - wide, top), building.v2(x - wide * 0.8 + lean * 0.5, mix(top, low, 0.6)), building.v2(x + lean, low),
+        building.v2(x + wide * 0.8 + lean * 0.5, mix(top, low, 0.6)), building.v2(x + wide, top),
+    ]
+}
+
+/// Upright lines of dust that rain drew. They are matt, so they show most where the enamel mirrors the sky.
+pub fn PlateSheet.wash(mut s: PlateSheet, w: PlateWear) {
+    let on_blue = s.pot(DIRT, dusty(w.blue))
+    let on_green = s.pot(DIRT, dusty(w.green))
+    let count = (w.age * 12.0).to_u32()
+    for k in 0..count {
+        let x = jitter(w.seed, 400 + k, w.half.x - 0.034)
+        let top = -0.030 - 0.20 * chance(w.seed, 430 + k) * chance(w.seed, 440 + k)
+        let low = std.f32.max(top - 0.05 - 0.20 * chance(w.seed, 450 + k), 0.034 - w.half.y)
+        s.stick(on_blue, rust_thread(x, top, low, 0.0010 + 0.0025 * chance(w.seed, 460 + k), w.seed + k), [], 4.0)
+    }
+    for k in 0..count / 2 {
+        let x = jitter(w.seed, 500 + k, w.half.x - 0.004)
+        s.stick(on_green, rust_thread(x, 0.029 - w.half.y, 0.002 - w.half.y, 0.0006 + 0.0014 * chance(w.seed, 520 + k), w.seed + k), [], 2.5)
+    }
+}
+
+priv fn dusty(c: stage.Color) -> stage.Color {
+    stage.Color { r: mix(c.r, 0.30, 0.07), g: mix(c.g, 0.28, 0.07), b: mix(c.b, 0.25, 0.07) }
+}

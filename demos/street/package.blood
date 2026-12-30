@@ -1,0 +1,9 @@
+/// `street`: thirty metres of a city street, to look at closely.
+Package {
+    name: "street"
+    src: "."
+    entry: "street.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "streets", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

@@ -1,0 +1,175 @@
+namespace streets
+
+/// A quick line of marker pen, as people leave on every smooth side.
+priv fn scribble(mut m: building.Maker, seed: u32, size: f32, at: (f32, f32) -> math.Vec3) {
+    let knots: Vec<math.Vec2> = []
+    let count = 8 + (chance(seed, 1) * 6.0).to_u32()
+    for i in 0..count {
+        let x = (i.to_f32() / count.to_f32() - 0.5) * size * 1.7 + jitter(seed, 20 + i, size * 0.24)
+        let y = size * (0.12 + chance(seed, 40 + i) * 0.42)
+        knots.push(building.v2(x, if i % 2 == 0 { y } else { -y }))
+    }
+    // A smooth line through all knots.
+    let path: Vec<math.Vec2> = []
+    let n = knots.len()
+    for i in 0..n - 1 {
+        let (p, q) = (knots[i], knots[i + 1])
+        let into = q.sub(knots[if i > 0 { i - 1 } else { 0 }]).scale(0.19)
+        let out = knots[std.num.min(i + 2, n - 1)].sub(p).scale(0.19)
+        for k in building.bezier(p, p.add(into), q.sub(out), q, 6) { if path.is_empty() || path[path.len() - 1].distance(k) > 0.0008 { path.push(k) } }
+    }
+    pen_stroke(mut m, path, 0.0016 + chance(seed, 3) * 0.0016) { u, v => at(u, v) }
+}
+
+/// For plates that lie flat: x to the right, y to the back, thickness upwards.
+priv fn lying(y: f32, z: f32) -> building.Frame { building.Frame { origin: building.v3(0.0, y, z), x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y } }
+
+/// For turned parts whose axis points at the user.
+priv fn facing_front(x: f32, y: f32, z: f32) -> building.Frame { building.Frame { origin: building.v3(x, y, z), x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.Y.neg() } }
+
+/// The parking meter, our own shape inside the usual 1.89 x 0.29 x 0.275: a green post with an amber band and a round
+/// dark top. The user stands in front. The screen is on the left of a deep moulded frame, the keys on its right.
+pub fn parking_meter(seed: u32) -> Vec<Piece> {
+    let f = leaning(seed, 0.8)
+    let green = building.Maker.new(STEEL)
+    // The body stands back by as much as the frame stands out.
+    let (half, front, rear) = (0.142f32, 0.112f32, -0.1375f32)
+    let middle = (front + rear) * 0.5
+    let deep = (front - rear) * 0.5
+    slab(mut green, round_box(half + 0.003, deep, 0.026, 6), [], lying(0.0, middle), 0.058, 0.004)
+    slab(mut green, round_box(half - 0.004, deep - 0.007, 0.022, 6), [], lying(0.055, middle), 0.014, 0.0)
+    slab(mut green, round_box(half, deep - 0.003, 0.024, 6), [], lying(0.066, middle), 0.904, 0.003)
+    slab(mut green, round_box(half - 0.004, deep - 0.007, 0.022, 6), [], lying(0.968, middle), 0.010, 0.0)
+    slab(mut green, round_box(half, deep - 0.003, 0.024, 6), [], lying(0.976, middle), 0.624, 0.003)
+    let amber = building.Maker.new(STEEL)
+    slab(mut amber, round_box(half + 0.0025, deep - 0.0005, 0.026, 6), [], lying(1.600, middle), 0.100, 0.003)
+    // The top is a barrel lying across.
+    let cap = building.Maker.new(STEEL)
+    let side = building.Frame { origin: building.v3(half + 0.003, 1.70, middle), x: math.Vec3.Z, y: math.Vec3.Y, z: math.Vec3.X.neg() }
+    let barrel = [p.mul(building.v2(deep, 0.19)) for p in building.arc(math.Vec2.ZERO, 1.0, 0.0, std.f32.PI, 26)]
+    slab(mut cap, barrel, [], side, half * 2.0 + 0.006, 0.005)
+    let cell = building.Maker.new(LENS)
+    for i in 0..4u64 {
+        // Sun cells along the back slope, dusty glass over dark blue.
+        let x = (i.to_f32() - 1.5) * 0.062
+        sheet(mut cell, 1, building.v2(x - 0.028, 0.0), building.v2(x + 0.028, 0.115), 1, 6, 0.0) { a, b =>
+            let (s, c) = std.f32.sin_cos(1.25 + b * 6.6)
+            building.v3(a, 1.70 + s * 0.1908, middle + c * (deep + 0.0008))
+        }
+    }
+
+    // The frame: thick, dark, with a window for the screen and a field for the keys.
+    let grey = building.Maker.new(STEEL)
+    let face = building.Frame.at(building.v3(0.0, 0.0, front - 0.004))
+    let window = [building.v2(-0.047, 1.395).add(p) for p in round_box(0.058, 0.085, 0.010, 4)]
+    let keys = [building.v2(0.070, 1.375).add(p) for p in round_box(0.042, 0.068, 0.008, 4)]
+    let slot = [building.v2(0.070, 1.490).add(p) for p in round_box(0.036, 0.016, 0.006, 3)]
+    let mouth = [building.v2(0.0, 1.185).add(p) for p in round_box(0.062, 0.042, 0.018, 5)]
+    let edge = [building.v2(0.0, 1.325).add(p) for p in round_box(0.129, 0.222, 0.030, 7)]
+    slab(mut grey, edge, [window, keys, slot, mouth], face, 0.0295, 0.007)
+    grey.quad(building.v3(-0.12, 1.12, front + 0.0055), building.v3(0.12, 1.12, front + 0.0055), building.v3(0.12, 1.54, front + 0.0055), building.v3(-0.12, 1.54, front + 0.0055))
+    let screen = building.Maker.new(LENS)
+    slab(mut screen, [building.v2(-0.047, 1.395).add(p) for p in round_box(0.052, 0.079, 0.006, 3)], [], building.Frame.at(building.v3(0.0, 0.0, front + 0.0055)), 0.004, 0.001)
+    let ink = building.Maker.new(FILM)
+    let glassy = building.v3(-0.047, 0.0, front + 0.0100)
+    write_word(mut ink, "PAYER", 0.016, 0.0028) { x, y => building.v3(glassy.x + x, 1.445 + y, glassy.z) }
+    for i in 0..4u64 { ink.quad(building.v3(-0.090, 1.410 - i.to_f32() * 0.016, glassy.z), building.v3(-0.015 - i.to_f32() * 0.012, 1.410 - i.to_f32() * 0.016, glassy.z), building.v3(-0.015 - i.to_f32() * 0.012, 1.4135 - i.to_f32() * 0.016, glassy.z), building.v3(-0.090, 1.4135 - i.to_f32() * 0.016, glassy.z)) }
+    let steel = building.Maker.new(STEEL)
+    for row in 0..4u64 {
+        for column in 0..3u64 {
+            let at = building.v2(0.070 + (column.to_f32() - 1.0) * 0.024, 1.415 - row.to_f32() * 0.0235)
+            slab(mut steel, [at.add(p) for p in round_box(0.0088, 0.0088, 0.002, 2)], [], building.Frame.at(building.v3(0.0, 0.0, front + 0.005)), 0.0095, 0.0015)
+            if !(row == 3 && column == 1) { ink.quad(building.v3(at.x - 0.001, at.y - 0.0035, front + 0.0149), building.v3(at.x + 0.001, at.y - 0.0035, front + 0.0149), building.v3(at.x + 0.001, at.y + 0.0035, front + 0.0149), building.v3(at.x - 0.001, at.y + 0.0035, front + 0.0149)) }
+        }
+    }
+    let dark = building.Maker.new(DIRT)
+    dark.block(building.v3(0.042, 1.4875, front + 0.004), building.v3(0.098, 1.4925, front + 0.0062), 0.0)
+    dark.quad(building.v3(-0.066, 1.140, front + 0.0062), building.v3(0.066, 1.140, front + 0.0062), building.v3(0.066, 1.230, front + 0.0062), building.v3(-0.066, 1.230, front + 0.0062))
+    let ok = building.Maker.new(STEEL)
+    let stop = building.Maker.new(STEEL)
+    let knob = turned_mm([14.5, 0.0, 14.5, 3.0, 12.5, 7.0, 0.0, 7.5])
+    // Round buttons sit on the frame, so they are pressed flat into it.
+    ok.lathe(facing_front(0.070, 1.270, 0.1305), knob, 18)
+    stop.lathe(facing_front(0.0, 1.270, 0.1305), knob, 18)
+    // The flap over the ticket: a clear lid hanging in the mouth.
+    let flap = building.Maker.new(building.GLASS)
+    flap.quad(building.v3(-0.058, 1.150, front + 0.024), building.v3(0.058, 1.150, front + 0.024), building.v3(0.058, 1.222, front + 0.012), building.v3(-0.058, 1.222, front + 0.012))
+
+    // Lower door: a round lock with a steel ring.
+    let lock = facing_front(0.0, 0.900, front - 0.004)
+    steel.lathe(lock, turned_mm([17.0, 0.0, 17.0, 4.0, 15.0, 6.0, 11.0, 6.0, 11.0, 2.0]), 20)
+    dark.lathe(lock, turned_mm([11.5, 2.2, 0.0, 2.2]), 14)
+
+    let paper = building.Maker.new(FILM)
+    let blue = building.Maker.new(FILM)
+    let pen = building.Maker.new(FILM)
+    for turn in [-1.0f32, 1.0f32] {
+        // Both sides: a P in an amber disc, then the rules on white film.
+        let g = building.Frame { origin: building.v3(turn * (half + 0.0006), 0.0, middle), x: building.v3(0.0, 0.0, -turn), y: math.Vec3.Y, z: building.v3(turn, 0.0, 0.0) }
+        let disc = building.Maker.new(FILM)
+        disc.polygon(building.circle(building.v2(0.0, 1.460), 0.080, 32), g, true)
+        amber.append(disc.mesh, building.Frame {})
+        write_word(mut blue, "P", 0.105, 0.022) { x, y => g.point(building.v3(x, 1.460 + y, 0.0008)) }
+        sheet(mut paper, seed + 9, building.v2(-0.075, 0.99), building.v2(0.075, 1.34), 2, 4, 0.0) { x, y => g.point(building.v3(x, y, 0.0)) }
+        blue.polygon(building.rectangle(building.v2(-0.075, 1.275), building.v2(0.075, 1.34)), building.Frame { origin: g.point(building.v3(0.0, 0.0, 0.0006)), ..g }, true)
+        write_word(mut paper, "ZONE 2", 0.024, 0.0045) { x, y => g.point(building.v3(x, 1.307 + y, 0.0012)) }
+        for i in 0..9u32 {
+            let y = 1.245 - i.to_f32() * 0.0265
+            let long = 0.05 + chance(33, i) * 0.075
+            blue.polygon(building.rectangle(building.v2(-0.064, y - 0.0035), building.v2(-0.064 + long, y + 0.0035)), building.Frame { origin: g.point(building.v3(0.0, 0.0, 0.0006)), ..g }, true)
+        }
+        let k = seed * 37 + if turn > 0.0 { 1 } else { 0 }
+        scribble(mut pen, k, 0.10 + chance(k, 4) * 0.05) { x, y => g.point(building.v3(x, 0.60 + chance(k, 5) * 0.25 + y, 0.0008)) }
+    }
+    let s = Stickers.new()
+    for i in 0..6u32 {
+        let k = seed * 43 + i
+        let where = (i % 3).to_f32()
+        let turn = where - 1.0
+        let (s1, c1) = std.f32.sin_cos(turn * std.f32.PI * 0.5)
+        let far = if i % 3 == 1 { front + 0.0005 - 0.0032 - middle } else { half + 0.0003 }
+        s.add(k, jitter(k, 6, 0.065), if i % 3 == 1 { 0.45 + chance(k, 7) * 0.36 } else { 0.72 + chance(k, 7) * 0.24 }, 0.022 + chance(k, 8) * 0.02, 0.016 + chance(k, 9) * 0.022) { x, y, lift =>
+            let r = far + lift
+            building.v3(s1 * r + c1 * x, y, middle + c1 * r - s1 * x)
+        }
+    }
+    let chips = building.Maker.new(DIRT)
+    for i in 0..18u32 {
+        let k = seed * 47 + i
+        let r = 0.0012 + chance(k, 2) * chance(k, 3) * 0.008
+        blot(mut chips, k, jitter(k, 4, 0.125), 0.02 + chance(k, 5) * chance(k, 6) * 0.9, r, r * (0.6 + chance(k, 7) * 2.0), 0.0, 8) { x, y => building.v3(x, y, front - 0.0024 + if y < 0.0585 { 0.0032 } else { 0.0 }) }
+    }
+    let grime = building.Maker.new(DIRT)
+    for i in 0..24u64 {
+        let (a, b) = (-0.11 + i.to_f32() * 0.0091667, -0.11 + (i + 1).to_f32() * 0.0091667)
+        let z = front + 0.0004
+        grime.quad(building.v3(a, 0.004, z), building.v3(b, 0.004, z), building.v3(b, 0.006 + 0.045 * ragged(seed, b * 20.0), z), building.v3(a, 0.006 + 0.045 * ragged(seed, a * 20.0), z))
+    }
+    let out: Vec<Piece> = []
+    let ring: Vec<Piece> = []
+    footing(mut ring, seed, half, deep, 0.026, 0.022)
+    for p in ring {
+        let m = building.Maker.new(DIRT)
+        m.append(p.mesh, building.Frame {})
+        put_piece(mut out, m, p.tint, building.Frame.at(building.v3(0.0, 0.0, middle)))
+    }
+    put_piece(mut out, green, aged(DEEP_GREEN, seed), f)
+    put_piece(mut out, amber, rgb(0.62, 0.235, 0.012), f)
+    put_piece(mut out, cap, rgb(0.036, 0.038, 0.048), f)
+    put_piece(mut out, cell, rgb(0.012, 0.016, 0.040), f)
+    put_piece(mut out, grey, rgb(0.034, 0.035, 0.038), f)
+    put_piece(mut out, screen, rgb(0.055, 0.070, 0.055), f)
+    put_piece(mut out, ink, rgb(0.30, 0.34, 0.30), f)
+    put_piece(mut out, steel, rgb(0.24, 0.24, 0.235), f)
+    put_piece(mut out, dark, rgb(0.006, 0.006, 0.006), f)
+    put_piece(mut out, ok, rgb(0.030, 0.23, 0.060), f)
+    put_piece(mut out, stop, rgb(0.33, 0.022, 0.016), f)
+    put_piece(mut out, paper, rgb(0.62, 0.62, 0.58), f)
+    put_piece(mut out, blue, rgb(0.020, 0.045, 0.090), f)
+    put_piece(mut out, pen, rgb(0.33, 0.33, 0.34), f)
+    s.finish(mut out, f)
+    put_piece(mut out, chips, rgb(0.080, 0.070, 0.055), f)
+    put_piece(mut out, grime, rgb(0.055, 0.048, 0.038), f)
+    put_layer(mut out, flap, rgb(1.0, 1.0, 1.0), f, .Glass)
+    out
+}

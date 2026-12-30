@@ -1,0 +1,25 @@
+namespace streets
+
+/// White slabs with studs that warn blind people of the road. `at` maps the strip to the world: x along the kerb, y
+/// from the road side inwards. Studs stand 75 mm apart in rows that alternate, 37.5 mm from row to row.
+pub fn tactile_strip(mut m: building.Maker, length: f32, at: (f32, f32) -> math.Vec3) {
+    let depth: f32 = 0.6075
+    let slab: f32 = 0.4
+    let x: f32 = 0.0
+    while x < length - 0.01 {
+        let end = std.f32.min(x + slab, length)
+        m.next_piece()
+        let (a, b, c, d) = (at(x + 0.0015, 0.0), at(end - 0.0015, 0.0), at(end - 0.0015, depth), at(x + 0.0015, depth))
+        if b.sub(a).cross(d.sub(a)).y > 0.0 { m.quad(a, b, c, d) } else { m.quad(b, a, d, c) }
+        x = end
+    }
+    for row in 0..16u64 {
+        let y = 0.0225 + row.to_f32() * 0.0375
+        let start: f32 = if row % 2 == 0 { 0.02 } else { 0.0575 }
+        let count = ((length - 0.02 - start) / 0.075).to_u64() + 1
+        for i in 0..count {
+            let foot = at(start + i.to_f32() * 0.075, y)
+            m.lathe(building.Frame.at(foot), [building.v2(0.0125, -0.001), building.v2(0.0085, 0.005), building.v2(0.0, 0.005)], 8)
+        }
+    }
+}

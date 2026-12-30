@@ -1,0 +1,133 @@
+namespace streets
+
+// Bollards and marker posts.
+
+priv const DARK_PAINT: stage.Color = stage.Color { r: 0.016, g: 0.013, b: 0.011 }
+priv const WHITE_PAINT: stage.Color = stage.Color { r: 0.66, g: 0.63, b: 0.55 }
+
+/// A slim steel post with a collar and a slightly flattened ball. 0.8 high along a kerb, 1.2 high and white from the
+/// collar up beside a crossing or a gate.
+pub fn ball_bollard(height: f32, white_top: bool, seed: u32) -> Vec<Piece> {
+    let foot = height - 0.8
+    let tube = turned_mm([40.0, -30.0, 40.0, 668.0])
+    tube[1].y = tube[1].y + foot
+    let head = turned_mm([
+        40.0, 668.0, 45.8, 668.4, 47.0, 670.0, 47.0, 689.0, 45.6, 690.4, 36.0, 694.0, 28.4, 703.0, 27.8, 712.0,
+        34.0, 719.5, 43.5, 732.0, 48.0, 749.0, 46.8, 766.0, 39.5, 783.0, 25.6, 795.0, 12.0, 799.4, 0.0, 800.0,
+    ])
+    for i in 0..head.len() { head[i].y = head[i].y + foot }
+    let f = leaning(seed, 2.0)
+
+    let paint = building.Maker.new(STEEL)
+    paint.lathe(building.Frame {}, tube, 28)
+    let top = building.Maker.new(STEEL)
+    top.lathe(building.Frame {}, head, 28)
+
+    // Chips on the ball and its collar, where bags, helmets and bumpers knock.
+    let chips = building.Maker.new(STEEL)
+    let reach = along_to(head, height - 0.02)
+    let side = chance(seed, 1) * building.TURN
+    for i in 0..8 + (chance(seed, 2) * 5.0).to_u32() {
+        let k = seed * 131 + i
+        let along = reach * (0.10 + 0.86 * chance(k, 3))
+        let r = 0.0012 + chance(k, 4) * chance(k, 5) * chance(k, 11) * 0.014
+        blot(mut chips, k, 0.0, 0.0, r, r * (0.6 + 0.5 * chance(k, 6)), chance(k, 7) * 3.0, 8) { x, y =>
+            on_turned(head, along + y, side + jitter(k, 8, 2.2) + x / 0.044, 0.0005)
+        }
+    }
+    // Bumpers scrape one side, 300 to 600 above the road.
+    let scrapes = building.Maker.new(STEEL)
+    for i in 0..12u32 {
+        let k = seed * 173 + i
+        let y = 0.22 + chance(k, 1) * 0.42
+        let long = 0.006 + chance(k, 2) * chance(k, 3) * 0.05
+        blot(mut scrapes, k, 0.0, 0.0, 0.0006 + chance(k, 4) * 0.0012, long, jitter(k, 5, 0.9), 6) { a, b =>
+            on_turned(tube, along_to(tube, y) + b, side + jitter(k, 6, 0.9) + a / 0.04, 0.0005)
+        }
+    }
+    let dirt = building.Maker.new(DIRT)
+    splash(mut dirt, [building.v2(0.04, 0.0), building.v2(0.04, 0.3)], 28, 0.09, seed)
+
+    let dark = aged(DARK_PAINT, seed)
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.041, 0.041, 0.041, 0.022)
+    put_piece(mut out, paint, dark, f)
+    put_piece(mut out, top, if white_top { aged(WHITE_PAINT, seed + 1) } else { dark }, f)
+    put_piece(mut out, chips, if white_top { rgb(0.022, 0.018, 0.016) } else { rgb(0.085, 0.075, 0.065) }, f)
+    put_piece(mut out, scrapes, rgb(0.075, 0.066, 0.056), f)
+    put_piece(mut out, dirt, rgb(0.040, 0.034, 0.027), f)
+    out
+}
+
+/// The fat white plastic post with two reflecting bands, at the ends of islands and before cycle parking.
+pub fn island_post(seed: u32) -> Vec<Piece> {
+    let shell = turned_mm([100.0, -10.0, 100.0, 380.0, 100.0, 738.0, 98.5, 744.5, 94.0, 749.0, 86.0, 751.0, 40.0, 754.5, 0.0, 756.0])
+    let f = leaning(seed, 2.5)
+    let post = building.Maker.new(STEEL)
+    post.lathe(building.Frame {}, shell, 40)
+    let bands = building.Maker.new(FILM)
+    for (low, high) in [(0.40f32, 0.50f32), (0.58, 0.68)] {
+        bands.lathe(building.Frame {}, [building.v2(0.1007, low), building.v2(0.1007, high)], 40)
+    }
+    let marks = building.Maker.new(STEEL)
+    let side = chance(seed, 1) * building.TURN
+    for i in 0..16u32 {
+        let k = seed * 191 + i
+        let y = 0.12 + chance(k, 1) * 0.5
+        blot(mut marks, k, 0.0, 0.0, 0.004 + chance(k, 2) * chance(k, 3) * 0.055, 0.0012 + chance(k, 4) * 0.004, jitter(k, 5, 0.35), 8) { a, b =>
+            building.v3((0.1012) * std.f32.sin(side + jitter(k, 6, 1.0) + a / 0.1), y + b, 0.1012 * std.f32.cos(side + jitter(k, 6, 1.0) + a / 0.1))
+        }
+    }
+    let dirt = building.Maker.new(DIRT)
+    splash(mut dirt, [building.v2(0.1, 0.0), building.v2(0.1, 0.3)], 48, 0.07, seed)
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.101, 0.101, 0.101, 0.02)
+    put_piece(mut out, post, aged(rgb(0.47, 0.46, 0.42), seed), f)
+    put_piece(mut out, bands, rgb(0.80, 0.80, 0.79), f)
+    put_piece(mut out, marks, rgb(0.07, 0.066, 0.06), f)
+    put_piece(mut out, dirt, rgb(0.16, 0.145, 0.12), f)
+    out
+}
+
+/// The black rubber post that springs back when a car runs over it: a bolted foot, bellows, three bands.
+pub fn flexible_post(seed: u32) -> Vec<Piece> {
+    let base = turned_mm([100.0, 0.0, 100.0, 6.0, 98.0, 8.5, 88.0, 20.0, 62.0, 38.0, 45.0, 55.0, 43.0, 70.0])
+    let body = turned_mm([43.0, 70.0])
+    for i in 0..9u64 {
+        let y = 70.0 + i.to_f32() * 20.5
+        for (r, d) in [(39.0f32, 4.0f32), (42.6, 9.5), (42.6, 15.0)] { body.push(building.v2(r * 0.001, (y + d) * 0.001)) }
+    }
+    for p in turned_mm([39.0, 257.0, 41.0, 265.0, 40.0, 290.0, 40.0, 737.0, 37.0, 747.0, 30.0, 750.0, 18.0, 750.0, 17.0, 715.0, 0.0, 715.0]) { body.push(p) }
+    let f = leaning(seed, 4.0)
+    let rubber = building.Maker.new(STEEL)
+    rubber.lathe(building.Frame {}, base, 20)
+    let post = building.Maker.new(STEEL)
+    post.lathe(building.Frame {}, body, 12)
+    let bolts = building.Maker.new(STEEL)
+    for i in 0..3u64 {
+        let a = (i.to_f32() / 3.0 + 0.17) * building.TURN
+        let at = building.v3(std.f32.sin(a) * 0.079, 0.0275, std.f32.cos(a) * 0.079)
+        bolts.lathe(building.Frame.at(at), turned_mm([14.0, -4.0, 14.0, 3.0, 7.0, 4.0]), 10)
+        facets(mut bolts, building.Frame.at(at), turned_mm([8.0, 4.0, 8.0, 11.5, 0.0, 12.0]), 6)
+    }
+    let bands = building.Maker.new(FILM)
+    for (low, high) in [(0.370f32, 0.440f32), (0.495, 0.565), (0.620, 0.690)] {
+        bands.lathe(building.Frame {}, [building.v2(0.0406, low), building.v2(0.0406, high)], 12)
+    }
+    let marks = building.Maker.new(STEEL)
+    for i in 0..2u32 {
+        let k = seed * 211 + i
+        let (y, turn) = (0.33 + chance(k, 1) * 0.38, chance(k, 6) * building.TURN)
+        blot(mut marks, k, 0.0, 0.0, 0.002 + chance(k, 2) * chance(k, 3) * 0.018, 0.0008 + chance(k, 4) * 0.003, jitter(k, 5, 0.8), 7) { a, b =>
+            building.v3(0.0411 * std.f32.sin(turn + a / 0.04), y + b, 0.0411 * std.f32.cos(turn + a / 0.04))
+        }
+    }
+    let out: Vec<Piece> = []
+    footing(mut out, seed, 0.1, 0.1, 0.1, 0.008)
+    put_piece(mut out, rubber, rgb(0.026, 0.025, 0.024), building.Frame {})
+    put_piece(mut out, post, rgb(0.017, 0.017, 0.018), f)
+    put_piece(mut out, bolts, rgb(0.20, 0.19, 0.18), building.Frame {})
+    put_piece(mut out, bands, rgb(0.74, 0.74, 0.72), f)
+    put_piece(mut out, marks, rgb(0.035, 0.033, 0.03), f)
+    out
+}

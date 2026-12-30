@@ -1,0 +1,202 @@
+namespace streets
+
+// Things bent from tube and wire: barriers, cycle racks, fences round trees.
+
+/// A point on a straight round bar: `along` it from `a`, `around` it in metres from the side that faces `up`.
+priv fn on_bar(a: math.Vec3, b: math.Vec3, up: math.Vec3, radius: f32, along: f32, around: f32, lift: f32) -> math.Vec3 {
+    let d = b.sub(a).normalize_or_zero()
+    let u = up.sub(d.scale(up.dot(d))).normalize_or_zero()
+    let (s, c) = std.f32.sin_cos(around / radius)
+    a.add(d.scale(along)).add(u.scale(c).add(u.cross(d).scale(s)).scale(radius + lift))
+}
+
+/// Bare or worn places along a bar, long in its direction.
+priv fn wear_bar(mut m: building.Maker, seed: u32, count: u32, size: f32, a: math.Vec3, b: math.Vec3, up: math.Vec3, radius: f32) {
+    let long = a.distance(b)
+    for i in 0..count {
+        let k = seed * 97 + i
+        let half = size * (0.25 + chance(k, 1) * chance(k, 2) * 2.0)
+        let at = half + chance(k, 3) * std.f32.max(long - half * 2.0, 0.0)
+        blot(mut m, k, 0.0, 0.0, half, std.f32.min(radius * 0.5, half * (0.15 + chance(k, 4) * 0.4)), 0.0, 9) { x, y =>
+            on_bar(a, b, up, radius, at + x, y + jitter(k, 5, radius * 0.9), 0.0006)
+        }
+    }
+}
+
+/// The barrier with a cross in it, 1.4 between posts and 0.8 high, centred on the origin. `mesh` fills it with wire, as
+/// outside schools.
+pub fn cross_barrier(mesh: bool, seed: u32) -> Vec<Piece> {
+    let f = leaning(seed, 1.2)
+    let (x, top, low) = (0.7f32, 0.78f32, 0.13f32)
+    let steel = building.Maker.new(STEEL)
+    for side in [-x, x] {
+        steel.lathe(building.Frame.at(building.v3(side, 0.0, 0.0)), turned_mm([20.0, -20.0, 20.0, 792.0, 24.0, 793.5, 24.5, 796.0, 24.5, 802.0, 22.0, 806.0, 10.0, 809.5, 0.0, 810.0]), 16)
+    }
+    for y in [top, low] { steel.tube([building.v3(-x, y, 0.0), building.v3(x, y, 0.0)], if y == top { 0.02 } else { 0.0175 }, 16, math.Vec3.Y) }
+    // Two flat bars, one passing in front of the other. One in five barriers has been kicked.
+    let bent = if chance(seed, 1) < 0.2 { 0.06f32 } else { 0.0f32 }
+    for (side, z, bend) in [(1.0f32, 0.0055f32, bent), (-1.0, -0.0055, 0.0)] {
+        let (a, b) = (building.v3(-x * side, top - 0.01, z), building.v3(x * side, low + 0.01, z))
+        let path: Vec<math.Vec3> = []
+        for i in 0..9u64 {
+            let t = i.to_f32() / 8.0
+            let push = if t > 0.5 { std.f32.sin((t - 0.5) * 2.0 * std.f32.PI) * bend } else { 0.0 }
+            path.push(a.lerp(b, t).add(building.v3(0.0, push * -0.5, push)))
+        }
+        steel.sweep(building.Sweep { section: building.rectangle(building.v2(-0.015, -0.004), building.v2(0.015, 0.004)), path: move path, up: math.Vec3.Z })
+    }
+    // The round boss where the bars meet.
+    let middle = (top + low) * 0.5
+    for face in [1.0f32, -1.0f32] {
+        steel.lathe(building.Frame { origin: building.v3(0.0, middle, 0.0), x: building.v3(face, 0.0, 0.0), y: math.Vec3.Z.scale(face), z: math.Vec3.Y.neg() }, turned_mm([36.0, 0.0, 36.0, 17.0, 33.0, 20.5, 14.0, 22.0, 13.0, 27.0, 9.0, 29.0, 0.0, 29.5]), 24)
+    }
+    if mesh {
+        let wire = building.rectangle(building.v2(-0.002, -0.002), building.v2(0.002, 0.002))
+        for i in 1..28u64 {
+            let at = -x + i.to_f32() * 0.05
+            steel.sweep(building.Sweep { section: wire.clone(), path: [building.v3(at, low, -0.012), building.v3(at, top, -0.012)], up: math.Vec3.Z, caps: false })
+        }
+        for i in 1..13u64 {
+            let at = low + i.to_f32() * 0.05
+            steel.sweep(building.Sweep { section: wire.clone(), path: [building.v3(-x, at, -0.016), building.v3(x, at, -0.016)], up: math.Vec3.Z, caps: false })
+        }
+    }
+    let bare = building.Maker.new(STEEL)
+    wear_bar(mut bare, seed + 1, 30, 0.014, building.v3(-x + 0.03, top, 0.0), building.v3(x - 0.03, top, 0.0), math.Vec3.Y, 0.02)
+    wear_bar(mut bare, seed + 2, 8, 0.012, building.v3(-x + 0.03, low, 0.0), building.v3(x - 0.03, low, 0.0), math.Vec3.Y, 0.0175)
+    for side in [-x, x] { wear_bar(mut bare, seed + side.abs().to_bits() % 7 + if side > 0.0 { 3 } else { 9 }, 8, 0.012, building.v3(side, 0.1, 0.0), building.v3(side, 0.74, 0.0), math.Vec3.Z, 0.02) }
+    let s = Stickers.new()
+    s.add(seed * 5 + 1, 0.0, 0.0, 0.017, 0.015) { a, b, lift => building.v3(a, middle + b + 0.001, 0.0222 - (a * a + b * b) * 1.4 + lift * 6.0) }
+    let dirt = building.Maker.new(DIRT)
+    let out: Vec<Piece> = []
+    for side in [-x, x] {
+        let foot = building.Maker.new(DIRT)
+        splash(mut foot, [building.v2(0.02, 0.0), building.v2(0.02, 0.3)], 20, 0.08, seed + 3)
+        dirt.append(foot.mesh, building.Frame.at(building.v3(side, 0.0, 0.0)))
+        let ring: Vec<Piece> = []
+        footing(mut ring, seed + if side > 0.0 { 5 } else { 0 }, 0.021, 0.021, 0.021, 0.022)
+        for p in ring {
+            let m = building.Maker.new(DIRT)
+            m.append(p.mesh, building.Frame {})
+            put_piece(mut out, m, p.tint, building.Frame.at(building.v3(side, 0.0, 0.0)))
+        }
+    }
+    put_piece(mut out, steel, aged(DARK_PAINT, seed), f)
+    put_piece(mut out, bare, rgb(0.075, 0.064, 0.054), f)
+    put_piece(mut out, dirt, rgb(0.040, 0.034, 0.027), f)
+    s.finish(mut out, f)
+    out
+}
+
+/// A plain hoop for two bicycles, 0.8 long and 0.7 high, with one low bar across it and a bolted foot 0.15 wide under
+/// each leg. It stands along x. One in three keeps a lock that nobody came back for.
+pub fn cycle_rack(seed: u32) -> Vec<Piece> {
+    let f = leaning(seed, 1.0)
+    let (r, x, top, bend) = (0.024f32, 0.376f32, 0.676f32, 0.12f32)
+    let steel = building.Maker.new(STEEL)
+    let path: Vec<math.Vec3> = [building.v3(-x, 0.0, 0.0)]
+    for p in building.arc(building.v2(-x + bend, top - bend), bend, std.f32.PI, std.f32.PI * 0.5, 10) { path.push(p.extend(0.0)) }
+    for p in building.arc(building.v2(x - bend, top - bend), bend, std.f32.PI * 0.5, 0.0, 10) { path.push(p.extend(0.0)) }
+    path.push(building.v3(x, 0.0, 0.0))
+    steel.tube(path, r, 18, math.Vec3.Z)
+    steel.tube([building.v3(-x, 0.26, 0.0), building.v3(x, 0.26, 0.0)], 0.016, 14, math.Vec3.Y)
+    let bolts = building.Maker.new(STEEL)
+    let ground = building.Frame { origin: math.Vec3.ZERO, x: math.Vec3.X, y: math.Vec3.Z.neg(), z: math.Vec3.Y }
+    for side in [-x, x] {
+        // Weld rings at the low bar and at the foot.
+        let inside = if side > 0.0 { -1.0f32 } else { 1.0f32 }
+        steel.lathe(building.Frame { origin: building.v3(side + inside * 0.018, 0.26, 0.0), x: math.Vec3.Y.scale(inside), y: math.Vec3.X.scale(inside), z: math.Vec3.Z.neg() }, turned_mm([20.0, 0.0, 21.0, 4.0, 19.0, 8.0, 16.0, 10.0]), 14)
+        steel.lathe(building.Frame.at(building.v3(side, 0.0, 0.0)), turned_mm([31.0, 8.0, 30.0, 11.0, 24.0, 17.0]), 18)
+        let plate = [building.v2(side, 0.0).add(p) for p in round_box(0.040, 0.075, 0.012, 4)]
+        slab(mut steel, plate, [], ground, 0.009, 0.002)
+        for z in [-0.055f32, 0.055f32] {
+            let at = building.Frame.at(building.v3(side, 0.009, z))
+            bolts.lathe(at, turned_mm([13.0, 0.0, 13.0, 2.0, 11.0, 2.5]), 14)
+            facets(mut bolts, at, turned_mm([8.5, 1.0, 8.5, 9.0, 7.5, 10.0, 0.0, 10.0]), 6)
+            bolts.lathe(at, turned_mm([4.5, 9.0, 4.5, 17.0, 0.0, 17.5]), 8)
+        }
+    }
+    // Locks and frames rub the paint off the shoulders and the middle of the top.
+    let bright = building.Maker.new(STEEL)
+    wear_bar(mut bright, seed + 1, 22, 0.017, building.v3(-x + bend, top, 0.0), building.v3(x - bend, top, 0.0), math.Vec3.Y, r)
+    for (side, face) in [(-x, 1.0f32), (x, 1.0), (-x, -1.0), (x, -1.0)] {
+        wear_bar(mut bright, seed + (side * 10.0 + 20.0 + face).to_u32(), 9, 0.012, building.v3(side, 0.34, 0.0), building.v3(side, top - bend, 0.0), building.v3(0.0, 0.0, face), r)
+    }
+    wear_bar(mut bright, seed + 4, 9, 0.014, building.v3(-x + 0.05, 0.26, 0.0), building.v3(x - 0.05, 0.26, 0.0), math.Vec3.Z, 0.016)
+    let out: Vec<Piece> = []
+    for side in [-x, x] {
+        let ring: Vec<Piece> = []
+        footing(mut ring, seed + if side > 0.0 { 5 } else { 0 }, 0.040, 0.075, 0.012, 0.012)
+        for p in ring {
+            let m = building.Maker.new(DIRT)
+            m.append(p.mesh, building.Frame {})
+            put_piece(mut out, m, p.tint, building.Frame.at(building.v3(side, 0.0, 0.0)))
+        }
+    }
+    let paint = aged(rgb(0.042, 0.034, 0.033), seed)
+    put_piece(mut out, steel, paint, f)
+    put_piece(mut out, bolts, rgb(0.17, 0.15, 0.13), f)
+    put_piece(mut out, bright, rgb(0.20, 0.185, 0.17), f)
+    if chance(seed, 12) < 0.34 {
+        let lock = building.Maker.new(STEEL)
+        let box = building.Maker.new(STEEL)
+        // A shackle lock hangs from the low bar, turned a little.
+        let hang = building.Frame.turned(building.v3(jitter(seed, 3, 0.2), 0.276, 0.0), math.Quat.from_axis_angle(math.Vec3.Y, 1.2 + jitter(seed, 4, 0.5)))
+        let bow: Vec<math.Vec3> = [building.v3(-0.05, -0.19, 0.0)]
+        for p in building.arc(building.v2(0.0, -0.045), 0.05, std.f32.PI, 0.0, 10) { bow.push(p.extend(0.0)) }
+        bow.push(building.v3(0.05, -0.19, 0.0))
+        lock.tube(bow, 0.007, 10, math.Vec3.Z)
+        box.tube([building.v3(-0.085, -0.19, 0.0), building.v3(0.085, -0.19, 0.0)], 0.017, 14, math.Vec3.Y)
+        let g = building.Frame { origin: f.point(hang.origin), x: f.direction(hang.x), y: f.direction(hang.y), z: f.direction(hang.z) }
+        put_piece(mut out, lock, rgb(0.23, 0.19, 0.15), g)
+        put_piece(mut out, box, rgb(0.025, 0.025, 0.028), g)
+    }
+    out
+}
+
+/// A low wire fence round a tree: a square of `side` metres, 0.65 high. Wires cross in diamonds and loop over at the top.
+pub fn tree_fence(side: f32, seed: u32) -> Vec<Piece> {
+    let half = side * 0.5
+    let steel = building.Maker.new(STEEL)
+    let wire = building.circle(math.Vec2.ZERO, 0.0029, 3)
+    for face in 0..4u32 {
+        let k = seed * 7 + face
+        let (s, c) = std.f32.sin_cos(face.to_f32() * std.f32.PI * 0.5)
+        let f = building.Frame { origin: building.v3(s * half, 0.0, c * half), x: building.v3(c, 0.0, -s), y: math.Vec3.Y, z: building.v3(s, 0.0, c) }
+        // Someone sat on it: the top of one stretch hangs out.
+        let (sag, at) = (if chance(k, 1) < 0.45 { 0.05 + chance(k, 2) * 0.09 } else { 0.012 }, jitter(k, 3, half * 0.5))
+        let out = if chance(k, 4) < 0.5 { -1.0f32 } else { 1.0f32 }
+        let count = (side / 0.1 + 0.5).to_u64() + 8
+        for i in 0..count {
+            let middle = (i.to_f32() - (count - 1).to_f32() * 0.5) * side / (count - 8).to_f32()
+            let line: Vec<math.Vec2> = []
+            for j in 0..3u64 { line.push(building.v2(-0.358, 0.08).lerp(building.v2(-0.0433, 0.625), j.to_f32() / 3.0)) }
+            for p in building.arc(building.v2(0.0, 0.60), 0.05, 2.6179938, 0.5235988, 5) { line.push(p) }
+            for j in 1..4u64 { line.push(building.v2(0.0433, 0.625).lerp(building.v2(0.358, 0.08), j.to_f32() / 3.0)) }
+            let path: Vec<math.Vec3> = []
+            for j in 0..line.len() {
+                let x = middle + line[j].x
+                if x.abs() > half - 0.004 { continue }
+                let near = (x - at) / 0.32
+                let push = sag * out * std.f32.exp(-near * near) * line[j].y * line[j].y * 2.4 * (1.0 - (x / half) * (x / half))
+                // Going up a wire passes in front, coming down behind.
+                path.push(f.point(building.v3(x, line[j].y - push.abs() * 0.25, push + if j < 5 { 0.0027 } else { -0.0027 })))
+            }
+            steel.sweep(building.Sweep { section: wire.clone(), path: move path, up: f.z, caps: false })
+        }
+        for y in [0.08f32, 0.36f32] {
+            let bar: Vec<math.Vec3> = []
+            for j in 0..9u64 {
+                let x = (j.to_f32() / 4.0 - 1.0) * half
+                let near = (x - at) / 0.32
+                bar.push(f.point(building.v3(x, y, sag * out * std.f32.exp(-near * near) * y * y * 2.4 * (1.0 - (x / half) * (x / half)) - 0.008)))
+            }
+            steel.sweep(building.Sweep { section: building.rectangle(building.v2(-0.003, -0.008), building.v2(0.003, 0.008)), path: move bar, up: math.Vec3.Y, caps: false })
+        }
+        let post = building.Frame.turned(building.v3(f.origin.x + f.x.x * half, 0.0, f.origin.z + f.x.z * half), math.Quat.from_axis_angle(building.v3(1.0, 0.0, 0.0), jitter(k, 6, 0.03)))
+        steel.lathe(post, turned_mm([15.0, -20.0, 15.0, 640.0, 19.0, 642.0, 19.0, 650.0, 13.0, 656.0, 12.0, 660.0, 17.0, 668.0, 19.0, 678.0, 17.0, 688.0, 10.0, 695.0, 0.0, 697.0]), 12)
+    }
+    let out: Vec<Piece> = []
+    put_piece(mut out, steel, aged(rgb(0.0075, 0.047, 0.030), seed), building.Frame {})
+    out
+}

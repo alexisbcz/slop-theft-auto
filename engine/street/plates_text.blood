@@ -1,0 +1,125 @@
+namespace streets
+
+/// A line of text as outlines, centred on x = 0 by its ink, its foot on y = 0. Metres.
+pub struct SetLine {
+    pub shapes: Vec<Ring>
+    /// Ink width.
+    pub width: f32
+    /// Height of a capital.
+    pub height: f32
+}
+
+/// Sets one line `height` metres high. `stretch` widens it, below 1 narrows it.
+pub fn set_line(text: str, height: f32, stretch: f32, glyph: u32 -> Option<Glyph>) -> SetLine {
+    let shapes: Vec<Ring> = []
+    let (pen, left, right) = (0.0f32, 1.0e9f32, -1.0e9f32)
+    let before: u32 = 0
+    for ch in text.chars() {
+        let c: u32 = ch
+        if c == 32 {
+            pen += PLATE_SPACE
+            before = 0
+            continue
+        }
+        let .Some(g) = glyph(c) else { continue }
+        pen += plate_kern(before, c) + g.before
+        left = std.f32.min(left, pen)
+        right = std.f32.max(right, pen + g.width)
+        for r in g.shapes { shapes.push(r.moved(pen)) }
+        pen += g.width + g.after
+        before = c
+    }
+    if shapes.is_empty() { return SetLine { shapes, width: 0.0, height } }
+    let middle = (left + right) * 0.5
+    let out = [r.sized(middle, height * stretch, height) for r in shapes]
+    SetLine { shapes: out, width: (right - left) * height * stretch, height }
+}
+
+priv fn change_each(points: [math.Vec2], change: math.Vec2 -> math.Vec2) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for p in points { out.push(change(p)) }
+    out
+}
+
+pub fn Ring.moved(r: Ring, x: f32) -> Ring {
+    Ring {
+        outer: change_each(r.outer) { p => building.v2(p.x + x, p.y) },
+        holes: [change_each(h) { p => building.v2(p.x + x, p.y) } for h in r.holes],
+    }
+}
+
+pub fn Ring.sized(r: Ring, middle: f32, wide: f32, high: f32) -> Ring {
+    Ring {
+        outer: change_each(r.outer) { p => building.v2((p.x - middle) * wide, p.y * high) },
+        holes: [change_each(h) { p => building.v2((p.x - middle) * wide, p.y * high) } for h in r.holes],
+    }
+}
+
+/// Lower case marks a small connecting word.
+priv fn is_small(text: str) -> bool {
+    for ch in text.chars() {
+        let c: u32 = ch
+        if (c >= 65 && c <= 90) || (c >= 192 && c <= 222) { return false }
+    }
+    true
+}
+
+/// The same glyphs whatever the case, because a plate has capitals only.
+priv fn plate_capital(c: u32) -> Option<Glyph> {
+    let up = if (c >= 97 && c <= 122) || (c >= 224 && c <= 254) { c - 32 } else if c == 339 { 338 } else { c }
+    plate_letter(up)
+}
+
+/// Where one line of a plate goes: its foot, measured down from the top of the body, its height and its stretch.
+@derive(Copy)
+pub struct PlateRow {
+    pub foot: f32
+    pub height: f32
+    pub stretch: f32
+}
+
+/// Everything about a plate that follows from its text.
+pub struct PlateLayout {
+    pub width: f32
+    pub height: f32
+    pub rows: Vec<PlateRow>
+}
+
+/// The narrowest a line may be squeezed, as the makers do.
+pub const PLATE_SQUEEZE: f32 = 0.86
+/// Border and clear space on both sides together.
+const PLATE_SIDES: f32 = 0.09
+
+/// Picks the smallest usual plate on which the longest line fits.
+pub fn plate_layout(lines: [str], note: str) -> PlateLayout {
+    let small = [is_small(l) for l in lines]
+    let mixed = lines.len() == 3 && small[1]
+    let feet: Vec<f32> = match (lines.len(), !note.is_empty()) {
+        (1, false) => [0.204]
+        (1, true) => [0.172, 0.262]
+        (2, false) => [0.142, 0.252]
+        (2, true) => [0.113, 0.230, 0.286]
+        (_, false) => if mixed { [0.113, 0.183, 0.274] } else { [0.118, 0.206, 0.294] }
+        (_, true) => if mixed { [0.098, 0.156, 0.232, 0.284] } else { [0.095, 0.162, 0.230, 0.284] }
+    }
+    let full: f32 = if lines.len() >= 3 && !note.is_empty() { 0.051 } else { 0.060 }
+    let longest: f32 = 0.0
+    for i in 0..lines.len() {
+        if !small[i] { longest = std.f32.max(longest, set_line(lines[i], full, 1.0) { c => plate_capital(c) }.width) }
+    }
+    let width: f32 = 1.0
+    for w in [1.0f32, 0.9, 0.8, 0.72, 0.66, 0.6, 0.53, 0.425] { if longest * PLATE_SQUEEZE <= w - PLATE_SIDES + 0.0005 { width = w } }
+    let stretch = std.f32.min(1.0, (width - PLATE_SIDES) / std.f32.max(longest, 0.001))
+    let rows: Vec<PlateRow> = []
+    for i in 0..std.num.min(lines.len(), 3) {
+        rows.push(if small[i] { PlateRow { foot: feet[i], height: full * 0.5, stretch: 1.12 } } else { PlateRow { foot: feet[i], height: full, stretch } })
+    }
+    if !note.is_empty() {
+        let long = set_line(note, 0.020, 1.0) { c => plate_capital(c) }.width
+        let fit = std.f32.min(1.0, (width - PLATE_SIDES) / std.f32.max(long, 0.001))
+        // Beyond the usual squeeze the whole line gets smaller instead.
+        let size = std.f32.min(1.0, fit / PLATE_SQUEEZE)
+        rows.push(PlateRow { foot: feet[rows.len()], height: 0.020 * size, stretch: fit / size })
+    }
+    PlateLayout { width, height: 0.35, rows }
+}
