@@ -1,0 +1,56 @@
+namespace stage
+
+// Lines, triangles and soft panels over the picture, for maps and other drawn screens. They share the list of
+// characters, so what is added later covers what came before.
+
+const INK_LINE: u32 = 1
+const TRIANGLE: u32 = 2
+
+/// How things are drawn: inside which panel, and with which halo around letters.
+@derive(Copy)
+pub struct Ink {
+    /// 1 more than the place of the panel that cuts everything off at its edge, or 0.
+    holder: u32 = 0
+    /// Above zero a white halo around letters, below zero a dark one. At most 1.
+    pub halo: f32 = 0.0
+}
+
+/// A panel, and an ink that never leaves it.
+pub fn Frame.window(mut f: Frame, x: f32, y: f32, width: f32, height: f32, radius: f32, color: Color) -> Ink {
+    f.panel(x, y, width, height, radius, color)
+    Ink { holder: f.glyphs.len().to_u32() }
+}
+
+pub fn Ink.with_halo(i: Ink, halo: f32) -> Ink { Ink { halo, ..i } }
+
+pub fn Ink.code(i: Ink, kind: u32) -> u32 { kind | (i.holder << 10) }
+
+pub fn Ink.panel(i: Ink, mut f: Frame, x: f32, y: f32, width: f32, height: f32, radius: f32, color: Color) {
+    f.glyphs.push(Glyph { x, y, width, height, color, code: i.code(0), radius })
+}
+
+/// Only the rim of a panel, `thick` units inwards from its edge.
+pub fn Ink.rim(i: Ink, mut f: Frame, x: f32, y: f32, width: f32, height: f32, radius: f32, thick: f32, color: Color) {
+    f.glyphs.push(Glyph { x, y, width, height, color, code: i.code(0), radius, more_y: thick })
+}
+
+/// A panel whose edge fades over `soft` units to both sides: a shadow or a glow.
+pub fn Ink.haze(i: Ink, mut f: Frame, x: f32, y: f32, width: f32, height: f32, radius: f32, soft: f32, color: Color) {
+    f.glyphs.push(Glyph { x, y, width, height, color, code: i.code(0), radius, more_x: soft })
+}
+
+pub fn Ink.disc(i: Ink, mut f: Frame, x: f32, y: f32, radius: f32, color: Color) { i.panel(mut f, x - radius, y - radius, radius * 2.0, radius * 2.0, radius, color) }
+
+pub fn Ink.ring(i: Ink, mut f: Frame, x: f32, y: f32, radius: f32, thick: f32, color: Color) {
+    i.rim(mut f, x - radius, y - radius, radius * 2.0, radius * 2.0, radius, thick, color)
+}
+
+/// A line with round ends.
+pub fn Ink.line(i: Ink, mut f: Frame, ax: f32, ay: f32, bx: f32, by: f32, width: f32, color: Color) {
+    f.glyphs.push(Glyph { x: ax, y: ay, width: bx, height: by, color, code: i.code(INK_LINE), radius: width * 0.5 })
+}
+
+/// Its edges are not smoothed, so that triangles side by side show no seam. Draw a thin line along those that are seen.
+pub fn Ink.triangle(i: Ink, mut f: Frame, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, color: Color) {
+    f.glyphs.push(Glyph { x: ax, y: ay, width: bx, height: by, color, code: i.code(TRIANGLE), more_x: cx, more_y: cy })
+}

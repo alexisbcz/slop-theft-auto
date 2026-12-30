@@ -1,0 +1,292 @@
+namespace maps
+
+@derive(Copy, Eq)
+pub enum Travel { Car, Foot }
+
+/// What to do where roads meet.
+@derive(Copy, Eq)
+pub enum Turn { Straight, SlightLeft, SlightRight, Left, Right, SharpLeft, SharpRight, Around, Roundabout, Arrive }
+
+@derive(Copy)
+pub struct Step {
+    pub turn: Turn
+    /// Metres from the start of the route.
+    pub at: f32
+    /// Where on the map.
+    pub spot: math.Vec2
+    /// The street it leads into.
+    pub street: u64
+    /// Which way out of a roundabout, counted from 1.
+    pub exit: u64 = 0
+    /// How far to the right it goes, in radians. For a roundabout, from the way in to the way out.
+    pub angle: f32 = 0.0
+}
+
+pub struct Route {
+    pub points: Vec<math.Vec2>
+    /// Metres and seconds from the start, for each point.
+    pub marks: Vec<f32>
+    pub clock: Vec<f32>
+    /// The last one is always the arrival.
+    pub steps: Vec<Step>
+    /// Where it was asked to go. The road may end a few metres before it.
+    pub goal: math.Vec2
+}
+
+pub fn Route.long(r: Route) -> f32 { r.marks[r.marks.len() - 1] }
+
+pub fn Route.seconds(r: Route) -> f32 { r.clock[r.clock.len() - 1] }
+
+const NONE: u64 = 0xffff_ffff
+const NEVER: f32 = 1e9
+/// Nobody turns round in the road if there is another way.
+const TURN_BACK: f32 = 45.0
+const WALKING: f32 = 1.5
+const JOGGING: f32 = 3.0
+
+/// Something that waits to be looked at, the soonest first.
+@derive(Copy)
+priv struct Waiting {
+    total: f32
+    arc: u64
+}
+
+priv struct Heap { items: Vec<Waiting> }
+
+pub fn Heap.put(mut h: Heap, w: Waiting) {
+    let i = h.items.len()
+    h.items.push(w)
+    while i > 0 {
+        let up = (i - 1) / 2
+        if h.items[up].total <= w.total { break }
+        h.items[i] = h.items[up]
+        i = up
+    }
+    h.items[i] = w
+}
+
+pub fn Heap.take(mut h: Heap) -> Option<Waiting> {
+    let count = h.items.len()
+    if count == 0 { return .None }
+    let first = h.items[0]
+    let last = h.items[count - 1]
+    h.items.truncate(count - 1)
+    count -= 1
+    if count > 0 {
+        let i: u64 = 0
+        while true {
+            let low = i * 2 + 1
+            if low >= count { break }
+            if low + 1 < count && h.items[low + 1].total < h.items[low].total { low += 1 }
+            if h.items[low].total >= last.total { break }
+            h.items[i] = h.items[low]
+            i = low
+        }
+        h.items[i] = last
+    }
+    .Some(first)
+}
+
+// An arc is a link in one direction: twice the number of the link, plus one when it is driven backwards.
+
+pub fn Atlas.ends(a: Atlas, arc: u64) -> (u64, u64) {
+    let l = a.links[arc / 2]
+    if arc % 2 == 0 { (l.from, l.to) } else { (l.to, l.from) }
+}
+
+pub fn Atlas.way(a: Atlas, arc: u64) -> math.Vec2 {
+    let (from, to) = a.ends(arc)
+    unit(less(a.nodes[to].at, a.nodes[from].at))
+}
+
+pub fn Atlas.open(a: Atlas, arc: u64, by: Travel) -> bool { by == .Foot || arc % 2 == 0 || !a.links[arc / 2].one_way }
+
+pub fn Atlas.pace(a: Atlas, arc: u64, by: Travel) -> f32 {
+    let l = a.links[arc / 2]
+    if by == .Foot { return JOGGING }
+    if l.ring { 6.5 } else { a.streets[l.street].class.usual() }
+}
+
+/// Seconds that are lost where one road leads into the next.
+pub fn Atlas.delay(a: Atlas, from: u64, to: u64, by: Travel) -> f32 {
+    if by == .Foot { return 0.0 }
+    if from / 2 == to / 2 { return TURN_BACK }
+    if a.links[from / 2].ring && a.links[to / 2].ring { return 0.0 }
+    if a.links[to / 2].ring { return 2.5 }
+    let turn = turn_between(a.way(from), a.way(to))
+    // Turning left means waiting for those who come the other way.
+    if turn.abs() < 0.4 { 0.8 } else if turn.abs() > 2.3 { 9.0 } else if turn > 0.0 { 3.0 } else { 5.5 }
+}
+
+/// The quickest way from one place to another. `ahead` is the way the car goes now, if it goes anywhere, so that it is not
+/// asked to turn round at once.
+pub fn Atlas.route(a: Atlas, from: math.Vec2, ahead: Option<math.Vec2>, goal: math.Vec2, by: Travel) -> Option<Route> {
+    let .Some(start) = a.nearest_road(from) else { return .None }
+    let .Some(end) = a.nearest_road(goal) else { return .None }
+    let count = a.links.len() * 2
+    let last = count
+    let best = Vec.filled<f32>(count + 1, NEVER)
+    let before = Vec.filled<u64>(count + 1, NONE)
+    let done = Vec.filled<bool>(count + 1, false)
+    let heap = Heap { items: [] }
+    let quickest = if by == .Foot { JOGGING } else { Class.Avenue.usual() }
+    let long = a.links[start.link].long
+    for arc in [start.link * 2, start.link * 2 + 1] {
+        if !a.open(arc, by) { continue }
+        let gone = if arc % 2 == 0 { start.along } else { long - start.along }
+        let pace = a.pace(arc, by)
+        let cost: f32 = 0.0
+        if ahead is .Some(way) {
+            if along(way, a.way(arc)) < -0.2 { cost = TURN_BACK }
+        }
+        best[arc] = cost + (long - gone) / pace
+        heap.put(Waiting { total: best[arc] + far(a.nodes[a.ends(arc).1].at, end.at) / quickest, arc })
+        // The goal may lie ahead on the same road.
+        let there = if arc % 2 == 0 { end.along } else { long - end.along }
+        if end.link == start.link && there >= gone && cost + (there - gone) / pace < best[last] {
+            best[last] = cost + (there - gone) / pace
+            before[last] = arc
+            heap.put(Waiting { total: best[last], arc: last })
+        }
+    }
+    // What comes before the last arc.
+    let tail = NONE
+    while true {
+        let .Some(w) = heap.take() else { return .None }
+        if w.arc == last { break }
+        if done[w.arc] { continue }
+        done[w.arc] = true
+        let (_, here) = a.ends(w.arc)
+        for j in a.joins[here] {
+            let next = if a.links[j].from == here { j * 2 } else { j * 2 + 1 }
+            if !a.open(next, by) { continue }
+            let pace = a.pace(next, by)
+            let cost = best[w.arc] + a.delay(w.arc, next, by)
+            if j == end.link {
+                // The last arc is told apart from others, since a way round may end on the arc where it began.
+                let part = if next % 2 == 0 { end.along } else { a.links[j].long - end.along }
+                if cost + part / pace < best[last] {
+                    best[last] = cost + part / pace
+                    before[last] = next
+                    tail = w.arc
+                    heap.put(Waiting { total: best[last], arc: last })
+                }
+            }
+            if done[next] { continue }
+            let total = cost + a.links[j].long / pace
+            if total < best[next] {
+                best[next] = total
+                before[next] = w.arc
+                heap.put(Waiting { total: total + far(a.nodes[a.ends(next).1].at, end.at) / quickest, arc: next })
+            }
+        }
+    }
+    let arcs: Vec<u64> = [before[last]]
+    let arc = tail
+    while arc != NONE {
+        arcs.push(arc)
+        arc = before[arc]
+    }
+    let forward: Vec<u64> = []
+    for i in 0..arcs.len() { forward.push(arcs[arcs.len() - 1 - i]) }
+    .Some(a.told(forward, start.at, end.at, goal, by))
+}
+
+/// Turns a list of arcs into a line and into what to tell the driver.
+pub fn Atlas.told(a: Atlas, arcs: Vec<u64>, start: math.Vec2, end: math.Vec2, goal: math.Vec2, by: Travel) -> Route {
+    let r = Route { points: [start], marks: [0.0], clock: [0.0], steps: [], goal }
+    let entered: Option<u64> = .None
+    let exits: u64 = 0
+    for i in 0..arcs.len() {
+        let arc = arcs[i]
+        let (_, node) = a.ends(arc)
+        let pace = a.pace(arc, by)
+        let to = if i + 1 == arcs.len() { end } else { a.nodes[node].at }
+        let n = r.points.len() - 1
+        let long = far(r.points[n], to)
+        r.points.push(to)
+        r.marks.push(r.marks[n] + long)
+        r.clock.push(r.clock[n] + long / pace + if i + 1 < arcs.len() { a.delay(arc, arcs[i + 1], by) } else { 0.0 })
+        if i + 1 == arcs.len() { break }
+        let next = arcs[i + 1]
+        let (now, then) = (a.links[arc / 2], a.links[next / 2])
+        let mark = r.marks[n + 1]
+        if by == .Car && then.ring && !now.ring {
+            entered = .Some(r.steps.len())
+            exits = 0
+            r.steps.push(Step { turn: .Roundabout, at: mark, spot: to, street: now.street, exit: 1, angle: 0.0 })
+            continue
+        }
+        if by == .Car && now.ring {
+            for j in a.joins[node] {
+                let l = a.links[j]
+                if !l.ring && (l.from == node || !l.one_way) { exits += 1 }
+            }
+            if !then.ring {
+                if entered is .Some(k) {
+                    r.steps[k].exit = std.num.max(exits, 1)
+                    r.steps[k].street = then.street
+                    let came = a.way_in(arcs, i)
+                    r.steps[k].angle = turn_between(came, a.way(next))
+                    entered = .None
+                } else {
+                    r.steps.push(Step { turn: .SlightRight, at: mark, spot: to, street: then.street, angle: 0.6 })
+                }
+            }
+            continue
+        }
+        let angle = turn_between(a.way(arc), a.way(next))
+        let turn = turn_named(angle)
+        if arc / 2 == next / 2 { turn = .Around }
+        // Where a road only bends there is nothing to decide.
+        if turn == .Straight || (a.joins[node].len() < 3 && turn != .Around) { continue }
+        r.steps.push(Step { turn, at: mark, spot: to, street: then.street, angle })
+    }
+    let n = r.points.len() - 1
+    let last = a.links[arcs[arcs.len() - 1] / 2].street
+    let side = if n > 0 { turn_between(less(r.points[n], r.points[n - 1]), less(goal, r.points[n])) } else { 0.0 }
+    r.steps.push(Step { turn: .Arrive, at: r.marks[n], spot: end, street: last, angle: if far(goal, end) > 4.0 { side } else { 0.0 } })
+    r
+}
+
+/// Which way the road went that led into the roundabout which is left after `arcs[i]`.
+pub fn Atlas.way_in(a: Atlas, arcs: Vec<u64>, i: u64) -> math.Vec2 {
+    let k = i
+    while k > 0 && a.links[arcs[k] / 2].ring { k -= 1 }
+    a.way(arcs[k])
+}
+
+priv fn turn_named(angle: f32) -> Turn {
+    let size = angle.abs()
+    let right = angle > 0.0
+    if size < 0.38 { return .Straight }
+    if size < 0.85 { return if right { .SlightRight } else { .SlightLeft } }
+    if size < 2.2 { return if right { .Right } else { .Left } }
+    if size < 3.0 { return if right { .SharpRight } else { .SharpLeft } }
+    .Around
+}
+
+/// The place that many metres from the start.
+pub fn Route.place(r: Route, metres: f32) -> math.Vec2 {
+    let i = r.piece(metres)
+    if i + 1 >= r.points.len() { return r.points[r.points.len() - 1] }
+    let long = r.marks[i + 1] - r.marks[i]
+    if long < 0.0001 { return r.points[i] }
+    between(r.points[i], r.points[i + 1], std.num.clamp((metres - r.marks[i]) / long, 0.0, 1.0))
+}
+
+/// Seconds from the start to a place that many metres along.
+pub fn Route.time(r: Route, metres: f32) -> f32 {
+    let i = r.piece(metres)
+    if i + 1 >= r.points.len() { return r.seconds() }
+    let long = r.marks[i + 1] - r.marks[i]
+    if long < 0.0001 { return r.clock[i] }
+    r.clock[i] + (r.clock[i + 1] - r.clock[i]) * std.num.clamp((metres - r.marks[i]) / long, 0.0, 1.0)
+}
+
+/// The piece of the line that holds a place.
+pub fn Route.piece(r: Route, metres: f32) -> u64 {
+    let i: u64 = 0
+    while i + 2 < r.marks.len() && r.marks[i + 1] <= metres { i += 1 }
+    i
+}

@@ -1,7 +1,7 @@
 # Assets
 
-`font.r8` is a 768 x 384 picture of the printable ASCII characters, one byte per pixel. It was drawn from
-Geist Mono Medium by `bake_font.swift`. Geist Mono is Copyright 2024 The Geist Project Authors and is used under
+`font.r8` is a 768 x 1024 picture of two typefaces, one byte per pixel: the printable ASCII characters of Geist Mono
+Medium, then those of Geist Medium with the letters of French. It was drawn by `bake_font.swift`. Both are Copyright 2024 The Geist Project Authors and are used under
 the SIL Open Font License 1.1 (https://openfontlicense.org).
 
 `people.body` is the mannequin and `people.motion` its movements. `tools/assets/bake_people.ts` makes both from:

@@ -1,0 +1,184 @@
+namespace maps
+
+// Signs on the map, drawn from lines and discs so that they stay sharp at any size.
+
+/// Draws in a square of 2 by 2 around a point.
+@derive(Copy)
+priv struct Pen {
+    x: f32
+    y: f32
+    r: f32
+    code: u32
+    color: stage.Color
+}
+
+pub fn Pen.line(p: Pen, ax: f32, ay: f32, bx: f32, by: f32, wide: f32) -> stage.Glyph {
+    stage.Glyph { x: p.x + ax * p.r, y: p.y + ay * p.r, width: p.x + bx * p.r, height: p.y + by * p.r, radius: wide * p.r * 0.5, code: p.code | 1, color: p.color }
+}
+
+pub fn Pen.box(p: Pen, left: f32, top: f32, wide: f32, tall: f32, round: f32) -> stage.Glyph {
+    stage.Glyph { x: p.x + left * p.r, y: p.y + top * p.r, width: wide * p.r, height: tall * p.r, radius: round * p.r, code: p.code, color: p.color }
+}
+
+/// What kind of place it is.
+priv fn draw_sign(i: stage.Ink, mut f: stage.Frame, k: Kind, x: f32, y: f32, r: f32, c: stage.Color) {
+    let pen = Pen { x, y, r, code: i.code(0), color: c }
+    match k {
+        .Home => {
+            f.glyphs.push(pen.line(-0.8, 0.0, 0.0, -0.72, 0.24))
+            f.glyphs.push(pen.line(0.8, 0.0, 0.0, -0.72, 0.24))
+            f.glyphs.push(pen.box(-0.55, -0.1, 0.38, 0.8, 0.06))
+            f.glyphs.push(pen.box(0.17, -0.1, 0.38, 0.8, 0.06))
+            f.glyphs.push(pen.box(-0.45, -0.35, 0.9, 0.5, 0.06))
+        }
+        .Food => {
+            for n in 0..3u64 { f.glyphs.push(pen.line(-0.62 + n.to_f32() * 0.2, -0.75, -0.62 + n.to_f32() * 0.2, -0.25, 0.12)) }
+            f.glyphs.push(pen.line(-0.6, -0.2, -0.24, -0.2, 0.16))
+            f.glyphs.push(pen.line(-0.42, -0.2, -0.42, 0.75, 0.18))
+            f.glyphs.push(pen.line(0.42, -0.72, 0.42, 0.75, 0.18))
+            f.glyphs.push(pen.box(0.3, -0.8, 0.34, 0.85, 0.15))
+        }
+        .Shop => {
+            f.glyphs.push(pen.box(-0.62, -0.3, 1.24, 1.05, 0.16))
+            f.glyphs.push(stage.Glyph { more_y: 0.15 * r, ..pen.box(-0.36, -0.8, 0.72, 0.9, 0.36) })
+        }
+        .Garage => {
+            f.glyphs.push(pen.line(-0.5, 0.55, 0.3, -0.25, 0.3))
+            f.glyphs.push(stage.Glyph { more_y: 0.24 * r, ..pen.box(0.0, -0.8, 0.8, 0.8, 0.4) })
+        }
+        .Fuel => {
+            f.glyphs.push(stage.Glyph { more_y: 0.2 * r, ..pen.box(-0.6, -0.72, 0.8, 0.8, 0.12) })
+            f.glyphs.push(pen.box(-0.6, -0.1, 0.8, 0.85, 0.06))
+            f.glyphs.push(pen.line(0.35, -0.5, 0.6, -0.25, 0.14))
+            f.glyphs.push(pen.line(0.6, -0.25, 0.6, 0.5, 0.14))
+            f.glyphs.push(pen.line(0.6, 0.5, 0.25, 0.5, 0.14))
+        }
+        .Health => {
+            f.glyphs.push(pen.box(-0.22, -0.72, 0.44, 1.44, 0.08))
+            f.glyphs.push(pen.box(-0.72, -0.22, 1.44, 0.44, 0.08))
+        }
+        .Police => {
+            f.glyphs.push(pen.box(-0.6, -0.7, 1.2, 0.8, 0.12))
+            f.glyphs.push(stage.Glyph { x: x - 0.6 * r, y: y, width: x + 0.6 * r, height: y, more_x: x, more_y: y + 0.85 * r, code: i.code(2), color: c })
+        }
+        .Park => {
+            f.glyphs.push(pen.box(-0.62, -0.8, 1.24, 1.1, 0.55))
+            f.glyphs.push(pen.line(0.0, 0.0, 0.0, 0.75, 0.22))
+        }
+        .Culture => {
+            f.glyphs.push(stage.Glyph { x: x - 0.8 * r, y: y - 0.3 * r, width: x + 0.8 * r, height: y - 0.3 * r, more_x: x, more_y: y - 0.8 * r, code: i.code(2), color: c })
+            for n in 0..3u64 { f.glyphs.push(pen.line(-0.5 + n.to_f32() * 0.5, -0.1, -0.5 + n.to_f32() * 0.5, 0.4, 0.2)) }
+            f.glyphs.push(pen.line(-0.65, 0.65, 0.65, 0.65, 0.2))
+        }
+        .Station => {
+            f.glyphs.push(stage.Glyph { more_y: 0.22 * r, ..pen.box(-0.58, -0.8, 1.16, 1.2, 0.28) })
+            f.glyphs.push(pen.line(-0.45, -0.12, 0.45, -0.12, 0.2))
+            f.glyphs.push(pen.line(-0.3, 0.45, -0.55, 0.78, 0.16))
+            f.glyphs.push(pen.line(0.3, 0.45, 0.55, 0.78, 0.16))
+        }
+        .Sight => {
+            for n in 0..3u64 {
+                let (s, co) = std.f32.sin_cos(n.to_f32() * std.f32.PI / 3.0)
+                f.glyphs.push(pen.line(-s * 0.75, -co * 0.75, s * 0.75, co * 0.75, 0.24))
+            }
+        }
+    }
+}
+
+pub fn Kind.badge(k: Kind, i: stage.Ink, mut f: stage.Frame, x: f32, y: f32, r: f32) {
+    i.haze(mut f, x - r, y - r + r * 0.2, r * 2.0, r * 2.0, r, r * 0.35, BLACK.alpha(0.3))
+    i.disc(mut f, x, y, r, WHITE)
+    i.disc(mut f, x, y, r * 0.88, k.color())
+    draw_sign(i, mut f, k, x, y, r * 0.52, WHITE)
+}
+
+const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+const BLACK: stage.Color = stage.Color { r: 0.0, g: 0.0, b: 0.0 }
+
+/// The pin over the goal. `x`, `y` is its tip.
+pub fn draw_pin(i: stage.Ink, mut f: stage.Frame, x: f32, y: f32, r: f32, color: stage.Color) {
+    i.haze(mut f, x - r * 0.5, y - r * 0.2, r, r * 0.4, r * 0.2, r * 0.25, BLACK.alpha(0.45))
+    let top = y - r * 2.1
+    for (grow, c) in [(1.0f32, WHITE), (0.84f32, color)] {
+        let w = r * grow
+        i.triangle(mut f, x - w * 0.86, top + w * 0.5, x + w * 0.86, top + w * 0.5, x, y - (1.0 - grow) * r * 1.6, c)
+        i.line(mut f, x - w * 0.86, top + w * 0.5, x, y - (1.0 - grow) * r * 1.6, 1.5, c)
+        i.line(mut f, x + w * 0.86, top + w * 0.5, x, y - (1.0 - grow) * r * 1.6, 1.5, c)
+        i.disc(mut f, x, top, w, c)
+    }
+    i.disc(mut f, x, top, r * 0.34, WHITE)
+}
+
+priv fn put(x: f32, y: f32, s: f32, c: f32, ax: f32, ay: f32) -> (f32, f32) { (x + c * ax - s * ay, y + s * ax + c * ay) }
+
+/// The traveller: an arrow head that points along `angle`, clockwise from up.
+pub fn draw_self(i: stage.Ink, mut f: stage.Frame, x: f32, y: f32, r: f32, angle: f32) {
+    let (s, c) = std.f32.sin_cos(angle)
+    i.haze(mut f, x - r, y - r * 0.8, r * 2.0, r * 2.0, r, r * 0.5, BLACK.alpha(0.35))
+    let (tip, left, dent, right) = (put(x, y, s, c, 0.0, -1.15 * r), put(x, y, s, c, -0.85 * r, 0.85 * r), put(x, y, s, c, 0.0, 0.45 * r), put(x, y, s, c, 0.85 * r, 0.85 * r))
+    // The rim is the same shape with thick white lines around it.
+    for (a, b) in [(tip, left), (left, dent), (dent, right), (right, tip)] { i.line(mut f, a.0, a.1, b.0, b.1, r * 0.5, WHITE) }
+    let color = stage.Color.hex(0x1f6df2)
+    i.triangle(mut f, tip.0, tip.1, left.0, left.1, dent.0, dent.1, color)
+    i.triangle(mut f, tip.0, tip.1, dent.0, dent.1, right.0, right.1, stage.Color.hex(0x4a90ff))
+    for (a, b) in [(tip, left), (left, dent), (dent, right), (right, tip)] { i.line(mut f, a.0, a.1, b.0, b.1, 1.4, color) }
+}
+
+/// What to do next, as a bent arrow in a square of 2 by 2.
+pub fn Step.draw(s: Step, mut f: stage.Frame, x: f32, y: f32, r: f32, color: stage.Color) {
+    let i = stage.Ink {}
+    let wide = r * 0.3
+    if s.turn == .Arrive {
+        i.ring(mut f, x, y, r * 0.8, r * 0.24, color)
+        i.disc(mut f, x, y, r * 0.3, color)
+        return
+    }
+    let (sin, cos) = std.f32.sin_cos(s.angle)
+    // The road bends in the middle, from below into the way out.
+    let bend: f32 = if s.turn == .Straight { 0.0 } else { 0.15 }
+    let (mx, my) = (x - sin * r * 0.3, y + r * bend)
+    let (tx, ty) = (mx + sin * r * 0.95, my - cos * r * 0.95)
+    if s.turn == .Roundabout {
+        i.ring(mut f, x, y, r * 0.42, r * 0.17, color.alpha(0.55))
+        i.line(mut f, x, y + r * 0.95, x, y + r * 0.42, wide, color)
+        // Round to the right, against the clock, as far as the way out.
+        let from = std.f32.PI * 0.5
+        let to = s.angle - std.f32.PI * 0.5
+        let sweep = std.f32.rem_euclid(from - to, std.f32.TAU)
+        let (px, py) = (x, y + r * 0.34)
+        for n in 1..=12u64 {
+            let a = from - sweep * n.to_f32() / 12.0
+            let (qx, qy) = (x + std.f32.cos(a) * r * 0.34, y + std.f32.sin(a) * r * 0.34)
+            i.line(mut f, px, py, qx, qy, wide * 0.8, color)
+            px = qx
+            py = qy
+        }
+        arrow(i, mut f, x + sin * r * 0.4, y - cos * r * 0.4, x + sin * r, y - cos * r, wide, color)
+        return
+    }
+    if s.turn == .Around {
+        i.line(mut f, x + r * 0.4, y + r * 0.9, x + r * 0.4, y - r * 0.2, wide, color)
+        let (px, py) = (x + r * 0.4, y - r * 0.2)
+        for n in 1..=8u64 {
+            let (sa, ca) = std.f32.sin_cos(n.to_f32() / 8.0 * std.f32.PI)
+            let (qx, qy) = (x + ca * r * 0.4, y - r * 0.2 - sa * r * 0.4)
+            i.line(mut f, px, py, qx, qy, wide, color)
+            px = qx
+            py = qy
+        }
+        arrow(i, mut f, px, py, px, y + r * 0.7, wide, color)
+        return
+    }
+    i.line(mut f, mx, y + r * 0.95, mx, my, wide, color)
+    arrow(i, mut f, mx, my, tx, ty, wide, color)
+}
+
+priv fn arrow(i: stage.Ink, mut f: stage.Frame, ax: f32, ay: f32, bx: f32, by: f32, wide: f32, color: stage.Color) {
+    let way = unit(less(at(bx, by), at(ax, ay)))
+    let side = right_of(way)
+    let neck = less(at(bx, by), times(way, wide * 1.5))
+    i.line(mut f, ax, ay, neck.x, neck.y, wide, color)
+    let (l, r) = (less(neck, times(side, wide * 1.25)), plus(neck, times(side, wide * 1.25)))
+    i.triangle(mut f, bx, by, l.x, l.y, r.x, r.y, color)
+    for (a, b) in [(l, r), (r, at(bx, by)), (at(bx, by), l)] { i.line(mut f, a.x, a.y, b.x, b.y, wide * 0.25, color) }
+}

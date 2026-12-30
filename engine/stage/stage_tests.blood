@@ -221,3 +221,32 @@ test "a switch leaves its part out, and without any the picture is the same" {
     assert bare.lamps.is_empty() && bare.shapes.len() == 1 && !bare.lit
     assert read_u32(bare.encode(0, 640, 360), 124) == 2
 }
+
+test "accents keep their width, and unknown letters do not trap" {
+    assert (words_width("\u{e9}", 100.0) - words_width("e", 100.0)).abs() < 0.01
+    let f = Frame.new(1.777)
+    f.words("Rue \u{c9}l\u{e9}a \u{4e2d}", 0.0, 0.0, 20.0, Color.hex(0xffffff), .Left)
+    assert f.glyphs.len() == 8
+}
+
+test "ink remembers the panel that holds it" {
+    let f = Frame.new(1.777)
+    f.text("ab", 0.0, 0.0, 20.0, Color.hex(0), .Left)
+    let ink = f.window(0.0, 0.0, 10.0, 10.0, 2.0, Color.hex(0))
+    ink.line(mut f, 0.0, 0.0, 5.0, 5.0, 1.0, Color.hex(0))
+    assert f.glyphs[3].code == 1 | (3 << 10)
+}
+
+test "an open screen gets Escape, and settings from before the map key still open" {
+    let s = Session.new()
+    s.yields = true
+    let i = s.tick(record([ESCAPE], 0.0)) ?? Input {}
+    assert i.held(BUTTON_BACK) && s.page == .Closed
+    let old = Settings { mouse: 150, ..Settings {} }.encode()
+    let read = Settings.decode(old.view_of()[0..18])
+    assert read.mouse == 150 && read.keys[10] == KEY_M
+    let taken = Settings { mouse: 150, ..Settings {} }
+    taken.keys[0] = KEY_M
+    let moved = Settings.decode(taken.encode().view_of()[0..18])
+    assert moved.keys[10] != KEY_M
+}

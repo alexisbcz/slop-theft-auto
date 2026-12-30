@@ -1,0 +1,8 @@
+/// `maps`: a map of streets, the way through them, and how both are drawn: a small map for the corner of the screen and a
+/// large one to plan with. It knows nothing about any one town. See `docs/maps.md`.
+Package {
+    name: "maps"
+    src: "."
+    deps: [Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+}

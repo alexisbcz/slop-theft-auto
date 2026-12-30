@@ -41,6 +41,8 @@ pub struct Session {
     before: Raw
     ticks: u64
     tools: Tools
+    /// Set by a demo that has a screen of its own open: Escape then goes to the demo, and does not open the menu.
+    pub yields: bool
 }
 
 pub fn Session.new() -> Session {
@@ -55,6 +57,7 @@ pub fn Session.new() -> Session {
         before: Raw.decode([]),
         ticks: 0,
         tools: Tools.new(),
+        yields: false,
     }
 }
 
@@ -85,7 +88,9 @@ pub fn Session.tick(mut s: Session, record: [u8]) -> Option<Input> {
     s.ticks += 1
     // The key above Tab. Keyboards from Europe have it in either of two places.
     if s.tools.ready && s.waiting.is_none() && (s.pressed(raw, BACKQUOTE) || s.pressed(raw, LESS)) { s.tools.show = (s.tools.show + 1) % (SHOW_ALL + 1) }
-    if s.pressed(raw, ESCAPE) || s.pad(raw, PAD_MENU) {
+    if s.yields && was == .Closed {
+        // Its own screen is open.
+    } else if s.pressed(raw, ESCAPE) || s.pad(raw, PAD_MENU) {
         s.escape()
     } else if s.page != .Closed {
         s.menu(raw)
@@ -104,16 +109,21 @@ pub fn Session.play(s: Session, raw: Raw) -> Input {
     let i = raw.pad
     // The arrows always work as well as the chosen keys.
     i.move_x = std.num.clamp(i.move_x + raw.axis(keys[3], keys[2]) + raw.axis(ARROW_RIGHT, ARROW_LEFT), -1.0, 1.0)
-    i.move_y = std.num.clamp(i.move_y + raw.axis(keys[0], keys[1]) + raw.axis(ARROW_UP, ARROW_DOWN), -1.0, 1.0)
+    i.move_y = std.num.clamp(i.move_y + raw.axis(keys[0], keys[1]) + (if s.yields { 0.0 } else { raw.axis(ARROW_UP, ARROW_DOWN) }), -1.0, 1.0)
     let speed = s.settings.mouse.to_f32() / 100.0
     let flip: f32 = if s.settings.invert { -1.0 } else { 1.0 }
     i.mouse_x = i.mouse_x * speed
-    i.mouse_y = i.mouse_y * speed * flip
+    // Upside-down looking is for a camera, not for a pointer on a map.
+    i.mouse_y = i.mouse_y * speed * (if s.yields { 1.0 } else { flip })
     i.look_y = i.look_y * flip
     i.buttons = i.buttons & 0xffff
     for a in 0..ACTION_BUTTONS.len() {
         if raw.key(keys[FIRST_BUTTON + a]) { i.buttons = i.buttons | ACTION_BUTTONS[a] }
     }
+    if s.yields && (raw.key(ESCAPE) || raw.pad.held(PAD_MENU)) { i.buttons = i.buttons | BUTTON_BACK }
+    if raw.key(ARROW_UP) || raw.pad.held(PAD_UP) { i.buttons = i.buttons | BUTTON_ARROW_UP }
+    if raw.key(ARROW_DOWN) || raw.pad.held(PAD_DOWN) { i.buttons = i.buttons | BUTTON_ARROW_DOWN }
+    if raw.pad.held(PAD_RIGHT) { i.buttons = i.buttons | BUTTON_MAP }
     if (raw.mouse & 1) != 0 { i.buttons = i.buttons | BUTTON_PRIMARY }
     if (raw.mouse & 2) != 0 { i.buttons = i.buttons | BUTTON_SECONDARY }
     i

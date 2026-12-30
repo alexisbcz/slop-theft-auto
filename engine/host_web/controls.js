@@ -10,7 +10,7 @@ export class Controls {
   #held = new Set();
   /** Keys pressed since the last record, so that a quick tap between two ticks still counts. */
   #tapped = new Set();
-  #mouse = { x: 0, y: 0, buttons: 0, tapped: 0 };
+  #mouse = { x: 0, y: 0, buttons: 0, tapped: 0, wheel: 0 };
   #pointer = [0, -1];
   #captured = false;
   #wanted = true;
@@ -39,6 +39,11 @@ export class Controls {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("pointerdown", () => this.#lock());
     for (const kind of ["pointerdown", "pointerup", "pointermove"]) canvas.addEventListener(kind, (e) => this.#move(e));
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      // One notch counts 1, whatever unit the browser gives. Away from the player is positive.
+      this.#mouse.wheel -= e.deltaY / [100, 3, 1][e.deltaMode];
+    }, { passive: false });
     canvas.addEventListener("pointerleave", () => this.#pointer = [0, -1]);
     document.addEventListener("pointerlockchange", () => {
       const captured = document.pointerLockElement === canvas;
@@ -123,13 +128,14 @@ export class Controls {
     const buttons = PAD_BUTTONS.reduce((bits, [i, bit]) => pad?.buttons[i]?.pressed ? bits | bit : bits, 0);
     record.setUint32(32, buttons, true);
     record.setUint32(36, this.#mouse.buttons | this.#mouse.tapped, true);
+    record.setFloat32(40, this.#mouse.wheel, true);
     for (const code of [...this.#held, ...this.#tapped]) {
       const key = this.numbers.get(code);
       const at = 48 + (key >> 5) * 4;
       record.setUint32(at, (record.getUint32(at, true) | (1 << (key & 31))) >>> 0, true);
     }
     this.#tapped.clear();
-    this.#mouse.x = this.#mouse.y = this.#mouse.tapped = 0;
+    this.#mouse.x = this.#mouse.y = this.#mouse.tapped = this.#mouse.wheel = 0;
     return new Uint8Array(record.buffer);
   }
 }

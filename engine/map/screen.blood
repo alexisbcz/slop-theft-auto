@@ -1,0 +1,445 @@
+namespace maps
+
+// The large map: look around, choose where to go, drop pins. The pointer is part of the map and moved by the same input as
+// the camera, so mouse and gamepad work alike.
+
+/// Everything is laid out from the middle of the screen. This much to each side fits on every usual screen.
+const HALF: f32 = 860.0
+const PANEL_WIDTH: f32 = 380.0
+const ROW: f32 = 54.0
+const ROWS: u64 = 9
+const CHIPS_TOP: f32 = 186.0
+const LIST_TOP: f32 = 310.0
+const CLOSEST: f32 = 7.0
+const MOST_PINS: u64 = 12
+
+pub struct Screen {
+    pub open: bool
+    /// 0 is shut, 1 is open. It glides, for the picture.
+    pub shown: f32
+    pub style: Style
+    pub pins: Vec<math.Vec2>
+    middle: math.Vec2
+    scale: f32
+    /// Where the map glides to, if anywhere.
+    aim: Option<math.Vec2>
+    aim_scale: f32
+    /// Of the pointer, from the middle of the screen and from its top.
+    x: f32
+    y: f32
+    only: Option<Kind>
+    /// The places in the list, nearest first, the one that is lit, and the first that is shown.
+    list: Vec<u64>
+    lit: Option<u64>
+    first: u64
+    /// How far the map was dragged since the button went down, and whether it went down on the map.
+    dragged: f32
+    holds: bool
+    before: stage.Input
+}
+
+pub fn Screen.new() -> Screen {
+    Screen {
+        open: false, shown: 0.0, style: .Day, pins: [], middle: at(0.0, 0.0), scale: 1.0, aim: .None, aim_scale: 1.0, x: 0.0, y: 540.0,
+        only: .None, list: [], lit: .None, first: 0, dragged: 0.0, holds: false, before: stage.Input {},
+    }
+}
+
+/// What the pointer is on.
+@derive(Copy, Eq)
+priv enum Under {
+    Map
+    Panel
+    Chip { index: u64 }
+    Row { index: u64 }
+    Stop
+    Closer
+    Wider
+    Me
+    Look
+}
+
+/// The round buttons at the right edge, from the top.
+const BUTTONS: [Under; 5] = [.Closer, .Wider, .Me, .Look, .Stop]
+
+priv fn button_at(n: u64) -> (f32, f32) { (HALF - 32.0, 330.0 + n.to_f32() * 74.0) }
+
+/// Left, top and width of the button for one kind of place, or for all of them.
+priv fn chip_at(n: u64) -> (f32, f32) { (-HALF + 20.0 + (n % 6).to_f32() * 58.0, CHIPS_TOP + (n / 6).to_f32() * 56.0) }
+
+pub fn Screen.under(s: Screen) -> Under {
+    for n in 0..BUTTONS.len() {
+        let (x, y) = button_at(n)
+        if std.f32.hypot(s.x - x, s.y - y) < 32.0 { return BUTTONS[n] }
+    }
+    if s.x < -HALF || s.x > -HALF + PANEL_WIDTH || s.y < 48.0 || s.y > LIST_TOP + ROWS.to_f32() * ROW + 16.0 { return .Map }
+    for n in 0..=KINDS.len() {
+        let (x, y) = chip_at(n)
+        if s.x >= x && s.x < x + 52.0 && s.y >= y && s.y < y + 50.0 { return .Chip(n) }
+    }
+    if s.y >= LIST_TOP {
+        let row = ((s.y - LIST_TOP) / ROW).to_u64()
+        if row < ROWS && s.first + row < s.list.len() { return .Row(s.first + row) }
+    }
+    .Panel
+}
+
+pub fn Screen.lens(s: Screen, half_width: f32) -> Lens {
+    Lens { middle: s.middle, x: half_width, y: 540.0, scale: s.scale, left: 0.0, top: 0.0, width: half_width * 2.0, height: stage.SCREEN_HEIGHT, relief: 0.55 }
+}
+
+/// Smallest scale: the whole town.
+priv fn widest(a: Atlas) -> f32 { std.num.min(1500.0 / std.num.max(a.high.x - a.low.x, 1.0), 980.0 / std.num.max(a.high.y - a.low.y, 1.0)) * 0.92 }
+
+/// Opens it where the traveller is, at the scale of the small map. The key that opened it does not count again.
+pub fn Screen.show(mut s: Screen, a: Atlas, t: Traveller, from: f32, input: stage.Input) {
+    s.before = input
+    s.open = true
+    s.middle = t.at
+    s.scale = from
+    s.aim = .None
+    s.aim_scale = 1.5
+    s.x = 0.0
+    s.y = 540.0
+    s.lit = .None
+    s.holds = false
+    s.fill(a, t)
+}
+
+pub fn Screen.fill(mut s: Screen, a: Atlas, t: Traveller) {
+    s.list.clear()
+    let away: Vec<(f32, u64)> = []
+    for i in 0..a.places.len() {
+        if s.only is .Some(kind) { if a.places[i].kind != kind { continue } }
+        away.push((far(a.places[i].at, t.at), i))
+    }
+    away.sort_by { (p: (f32, u64), q: (f32, u64)) -> std.Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else if p.1 < q.1 { .Less } else { .Greater } }
+    for (_, i) in away { s.list.push(i) }
+    s.first = 0
+}
+
+pub fn Screen.pressed(s: Screen, input: stage.Input, button: u32) -> bool { input.held(button) && !s.before.held(button) }
+
+/// One tick, open or not. `input` counts only while the map is open.
+pub fn Screen.tick(mut s: Screen, a: Atlas, mut guide: Guide, input: stage.Input, t: Traveller) {
+    s.shown += ((if s.open { 1.0 } else { 0.0 }) - s.shown) * 0.24
+    if !s.open {
+        s.before = input
+        return
+    }
+    if s.pressed(input, stage.BUTTON_BACK) || s.pressed(input, stage.BUTTON_MAP) {
+        s.open = false
+        s.before = input
+        return
+    }
+    let held = input.held(stage.BUTTON_PRIMARY)
+    let click = s.pressed(input, stage.BUTTON_JUMP)
+    if held && !s.before.held(stage.BUTTON_PRIMARY) {
+        s.dragged = 0.0
+        s.holds = s.under() == .Map
+    }
+    let (dx, dy) = (-input.mouse_x, input.mouse_y)
+    s.x = std.num.clamp(s.x + dx, -950.0, 950.0)
+    s.y = std.num.clamp(s.y + dy, 6.0, 1074.0)
+    if held {
+        s.dragged += dx.abs() + dy.abs()
+        if s.holds && s.dragged > 8.0 {
+            // The place under the pointer stays under it.
+            s.middle = less(s.middle, times(at(dx, dy), 1.0 / s.scale))
+            s.aim = .None
+        }
+    } else if s.before.held(stage.BUTTON_PRIMARY) && s.dragged <= 8.0 {
+        click = true
+    }
+    let pan = times(at(input.move_x, -input.move_y), 13.0 / s.scale)
+    if pan.x != 0.0 || pan.y != 0.0 {
+        s.middle = plus(s.middle, pan)
+        s.aim = .None
+    }
+    let over = s.under()
+    let on_list = over != .Map && s.x < 0.0
+    if on_list && input.wheel != 0.0 { s.scroll(if input.wheel > 0.0 { -1 } else { 1 }) }
+    let zoom = (if on_list { 0.0 } else { input.wheel * 0.24 }) + input.look_y * 0.03
+    if zoom != 0.0 { s.zoom_to(a, s.aim_scale * std.f32.exp(zoom)) }
+    s.glide()
+    s.middle = at(std.num.clamp(s.middle.x, a.low.x - 60.0, a.high.x + 60.0), std.num.clamp(s.middle.y, a.low.y - 60.0, a.high.y + 60.0))
+
+    for (button, by) in [(stage.BUTTON_ARROW_DOWN, 1i64), (stage.BUTTON_ARROW_UP, -1i64)] {
+        if s.pressed(input, button) && s.list.len() > 0 {
+            let last = s.list.len().to_i64() - 1
+            let now = if s.lit is .Some(n) { std.num.clamp(n.to_i64() + by, 0, last) } else { 0 }
+            s.lit = .Some(now.to_u64())
+            if now.to_u64() < s.first { s.first = now.to_u64() }
+            if now.to_u64() >= s.first + ROWS { s.first = now.to_u64() + 1 - ROWS }
+            s.aim = .Some(a.places[s.list[now.to_u64()]].at)
+        }
+    }
+    if s.pressed(input, stage.BUTTON_ACTION) {
+        if s.lit is .Some(n) { s.choose(a, mut guide, t, n) }
+    }
+    if s.pressed(input, stage.BUTTON_WALK) { guide.stop() }
+    if s.pressed(input, stage.BUTTON_CROUCH) { s.style = s.style.next() }
+    if s.pressed(input, stage.BUTTON_RESET) { s.aim = .Some(t.at) }
+    if s.pressed(input, stage.BUTTON_SPRINT) { s.pick_kind(a, t, (s.chip() + 1) % (KINDS.len() + 1)) }
+    if s.pressed(input, stage.BUTTON_SECONDARY) && over == .Map { s.pin(s.lens(0.0).under(s.x, s.y)) }
+    if click {
+        match over {
+            .Map => s.go(a, mut guide, t)
+            .Panel => {}
+            .Chip(n) => s.pick_kind(a, t, n)
+            .Row(n) => {
+                s.lit = .Some(n)
+                s.choose(a, mut guide, t, n)
+            }
+            .Stop => guide.stop()
+            .Closer => s.zoom_from_middle(a, 1.5)
+            .Wider => s.zoom_from_middle(a, 1.0 / 1.5)
+            .Me => s.aim = .Some(t.at)
+            .Look => s.style = s.style.next()
+        }
+    }
+    s.before = input
+}
+
+pub fn Screen.zoom_to(mut s: Screen, a: Atlas, scale: f32) { s.aim_scale = std.num.clamp(scale, widest(a), CLOSEST) }
+
+pub fn Screen.zoom_from_middle(mut s: Screen, a: Atlas, by: f32) {
+    if s.aim.is_none() { s.aim = .Some(s.middle) }
+    s.zoom_to(a, s.aim_scale * by)
+}
+
+/// Moves on towards the wanted place and scale. While zooming, what is under the pointer stays there.
+pub fn Screen.glide(mut s: Screen) {
+    let held = s.lens(0.0).under(s.x, s.y)
+    s.scale = s.scale * std.f32.exp(std.f32.ln(s.aim_scale / s.scale) * 0.2)
+    if s.aim is .Some(goal) {
+        s.middle = between(s.middle, goal, 0.16)
+        if far(s.middle, goal) < 0.4 && (s.scale / s.aim_scale - 1.0).abs() < 0.01 { s.aim = .None }
+    } else {
+        s.middle = plus(s.middle, less(held, s.lens(0.0).under(s.x, s.y)))
+    }
+}
+
+pub fn Screen.scroll(mut s: Screen, by: i64) {
+    let last = std.num.max(s.list.len().to_i64() - ROWS.to_i64(), 0)
+    s.first = std.num.clamp(s.first.to_i64() + by, 0, last).to_u64()
+}
+
+/// The number of the button of the kind that is shown. 0 is all of them.
+pub fn Screen.chip(s: Screen) -> u64 {
+    let .Some(kind) = s.only else { return 0 }
+    for i in 0..KINDS.len() { if KINDS[i] == kind { return i + 1 } }
+    0
+}
+
+pub fn Screen.pick_kind(mut s: Screen, a: Atlas, t: Traveller, n: u64) {
+    s.only = if n == 0 || n == s.chip() { .None } else { .Some(KINDS[n - 1]) }
+    s.lit = .None
+    s.fill(a, t)
+}
+
+priv fn ahead_of(t: Traveller) -> Option<math.Vec2> { if t.speed > 1.0 { .Some(heading(t.yaw)) } else { .None } }
+
+pub fn Screen.choose(mut s: Screen, a: Atlas, mut guide: Guide, t: Traveller, row: u64) {
+    let p = s.list[row]
+    s.lit = .Some(row)
+    s.aim = .Some(a.places[p].at)
+    guide.travel = t.travel
+    guide.go(a, t.at, ahead_of(t), a.places[p].at, a.places[p].name)
+}
+
+/// The place whose sign is under the pointer.
+pub fn Screen.place_under(s: Screen, a: Atlas) -> Option<u64> {
+    let lens = s.lens(0.0)
+    let best: Option<u64> = .None
+    let least: f32 = 22.0
+    for i in s.list {
+        let p = lens.see(a.places[i].at, 0.0)
+        let away = std.f32.hypot(p.x - s.x, p.y - s.y)
+        if away < least {
+            least = away
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Goes to what is under the pointer. The goal itself is taken away.
+pub fn Screen.go(mut s: Screen, a: Atlas, mut guide: Guide, t: Traveller) {
+    let lens = s.lens(0.0)
+    if guide.goal is .Some(goal) {
+        let p = lens.see(goal, 0.0)
+        // The pin stands above its place.
+        if (p.x - s.x).abs() < 18.0 && s.y > p.y - 50.0 && s.y < p.y + 10.0 {
+            guide.stop()
+            return
+        }
+    }
+    guide.travel = t.travel
+    if s.place_under(a) is .Some(i) {
+        guide.go(a, t.at, ahead_of(t), a.places[i].at, a.places[i].name)
+        return
+    }
+    let p = lens.under(s.x, s.y)
+    let name = "Dropped pin"
+    if a.nearest_road(p) is .Some(spot) { name = a.streets[a.links[spot.link].street].name.clone() }
+    guide.go(a, t.at, ahead_of(t), p, name)
+}
+
+/// Leaves a pin, or takes away the one that is there. The oldest goes when there are too many.
+pub fn Screen.pin(mut s: Screen, p: math.Vec2) {
+    let kept: Vec<math.Vec2> = []
+    for q in s.pins { if far(p, q) * s.scale > 20.0 { kept.push(q) } }
+    let taken = kept.len() < s.pins.len()
+    if !taken { kept.push(p) }
+    s.pins = if kept.len() > MOST_PINS { kept.slice(1, kept.len()) } else { kept }
+}
+
+pub fn Screen.draw(s: Screen, a: Atlas, mut f: stage.Frame, guide: Guide, t: Traveller) {
+    if s.shown < 0.01 { return }
+    let middle = f.screen_width() * 0.5
+    let k = s.style.look()
+    let ease = std.num.clamp(s.shown, 0.0, 1.0)
+    // It opens like a window out of the middle.
+    let shut = (1.0 - ease) * 0.5
+    let (w, h) = (f.screen_width(), stage.SCREEN_HEIGHT)
+    if ease < 0.98 { f.panel(0.0, 0.0, w, h, 0.0, BLACK.alpha(ease * 0.7)) }
+    let ink = f.window(w * shut * 0.3, h * shut * 0.3, w * (1.0 - shut * 0.6), h * (1.0 - shut * 0.6), 40.0 * (1.0 - ease), k.field)
+    let lens = s.lens(middle)
+    let near = s.scale > 1.15
+    a.paint(mut f, ink, lens, k, guide, Detail { place_names: near || s.only.is_some(), only: s.only, letters: 18.0, sign: if near { 15.0 } else { 12.0 } })
+    for p in s.pins {
+        let q = lens.see(p, 0.0)
+        draw_pin(ink, mut f, q.x, q.y, 12.0, stage.Color.hex(PIN))
+    }
+    if guide.goal is .Some(goal) {
+        let q = lens.see(goal, 0.0)
+        draw_pin(ink, mut f, q.x, q.y, 18.0, k.route)
+    }
+    let me = lens.see(t.at, 0.0)
+    draw_self(ink, mut f, me.x, me.y, 17.0, wrap(std.f32.PI - t.yaw))
+    if ease < 0.9 { return }
+    s.draw_panel(a, mut f, middle, guide, t)
+    s.draw_buttons(mut f, middle, guide)
+    s.draw_scale(mut f, middle)
+    s.draw_pointer(a, mut f, middle, t)
+}
+
+pub fn Screen.draw_panel(s: Screen, a: Atlas, mut f: stage.Frame, middle: f32, guide: Guide, t: Traveller) {
+    let plain = stage.Ink {}
+    let left = middle - HALF
+    let tall = LIST_TOP + ROWS.to_f32() * ROW + 16.0 - 48.0
+    plain.haze(mut f, left, 54.0, PANEL_WIDTH, tall, 26.0, 20.0, BLACK.alpha(0.35))
+    plain.panel(mut f, left, 48.0, PANEL_WIDTH, tall, 26.0, stage.Color.hex(DARK).alpha(0.94))
+    if guide.route.is_some() {
+        plain.panel(mut f, left + 14.0, 62.0, PANEL_WIDTH - 28.0, 104.0, 18.0, stage.Color.hex(0x1f63d6))
+        f.words(guide.name, left + 34.0, 72.0, fitting(guide.name, 23.0, PANEL_WIDTH - 68.0), WHITE, .Left)
+        f.words(time_text(guide.seconds_left()), left + 34.0, 108.0, 30.0, WHITE, .Left)
+        f.words(distance_text(guide.metres_left()), left + PANEL_WIDTH - 34.0, 114.0, 23.0, WHITE.alpha(0.8), .Right)
+    } else {
+        let here = a.district(t.at)
+        f.words(here, left + 26.0, 66.0, fitting(here, 34.0, PANEL_WIDTH - 52.0), WHITE, .Left)
+        f.words("Where to?", left + 27.0, 118.0, 20.0, WHITE.alpha(0.55), .Left)
+    }
+    let now = s.chip()
+    for n in 0..=KINDS.len() {
+        let (x, y) = chip_at(n)
+        let on = n == now
+        plain.panel(mut f, middle + x, y, 52.0, 50.0, 14.0, if on { WHITE.alpha(0.95) } else { WHITE.alpha(0.08) })
+        let ink = if on { stage.Color.hex(DARK) } else { WHITE }
+        if n == 0 { f.words("All", middle + x + 26.0, y + 14.0, 18.0, ink, .Center) } else { draw_sign(plain, mut f, KINDS[n - 1], middle + x + 26.0, y + 25.0, 13.0, if on { KINDS[n - 1].color() } else { WHITE.alpha(0.85) }) }
+    }
+    let over = s.under()
+    for row in 0..ROWS {
+        let n = s.first + row
+        if n >= s.list.len() { break }
+        let p = s.list[n]
+        let y = LIST_TOP + row.to_f32() * ROW
+        if over == .Row(n) || s.lit == .Some(n) { plain.panel(mut f, left + 10.0, y + 2.0, PANEL_WIDTH - 20.0, ROW - 4.0, 13.0, WHITE.alpha(if s.lit == .Some(n) { 0.16 } else { 0.09 })) }
+        a.places[p].kind.badge(plain, mut f, left + 40.0, y + ROW * 0.5, 16.0)
+        f.words(a.places[p].name, left + 68.0, y + 14.0, fitting(a.places[p].name, 19.0, PANEL_WIDTH - 170.0), WHITE, .Left)
+        f.words(distance_text(far(a.places[p].at, t.at)), left + PANEL_WIDTH - 26.0, y + 16.0, 16.0, WHITE.alpha(0.5), .Right)
+    }
+    if s.list.len() > ROWS {
+        // How far down the list is.
+        let room = ROWS.to_f32() * ROW - 12.0
+        let share = ROWS.to_f32() / s.list.len().to_f32()
+        plain.panel(mut f, left + PANEL_WIDTH - 9.0, LIST_TOP + 6.0 + room * s.first.to_f32() / s.list.len().to_f32(), 4.0, room * share, 2.0, WHITE.alpha(0.3))
+    }
+}
+
+pub fn Screen.draw_buttons(s: Screen, mut f: stage.Frame, middle: f32, guide: Guide) {
+    let plain = stage.Ink {}
+    let over = s.under()
+    for n in 0..BUTTONS.len() {
+        if BUTTONS[n] == .Stop && guide.route.is_none() { continue }
+        let (bx, y) = button_at(n)
+        let x = middle + bx
+        plain.haze(mut f, x - 30.0, y - 26.0, 60.0, 60.0, 30.0, 9.0, BLACK.alpha(0.3))
+        plain.disc(mut f, x, y, 30.0, if BUTTONS[n] == .Stop { stage.Color.hex(0xd23b3f) } else { stage.Color.hex(DARK).alpha(0.94) })
+        if over == BUTTONS[n] { plain.disc(mut f, x, y, 30.0, WHITE.alpha(0.16)) }
+        match BUTTONS[n] {
+            .Closer => {
+                plain.line(mut f, x - 10.0, y, x + 10.0, y, 3.6, WHITE)
+                plain.line(mut f, x, y - 10.0, x, y + 10.0, 3.6, WHITE)
+            }
+            .Wider => plain.line(mut f, x - 10.0, y, x + 10.0, y, 3.6, WHITE)
+            .Me => {
+                plain.ring(mut f, x, y, 9.5, 3.0, WHITE)
+                plain.disc(mut f, x, y, 3.6, WHITE)
+                for (ax, ay) in [(0.0f32, -1.0f32), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] { plain.line(mut f, x + ax * 10.0, y + ay * 10.0, x + ax * 14.0, y + ay * 14.0, 3.0, WHITE) }
+            }
+            .Look => f.words(s.style.label(), x, y - 10.0, 15.0, WHITE, .Center)
+            _ => {
+                plain.line(mut f, x - 8.0, y - 8.0, x + 8.0, y + 8.0, 3.6, WHITE)
+                plain.line(mut f, x + 8.0, y - 8.0, x - 8.0, y + 8.0, 3.6, WHITE)
+            }
+        }
+    }
+}
+
+/// A line of a known length, and which way is north.
+pub fn Screen.draw_scale(s: Screen, mut f: stage.Frame, middle: f32) {
+    let plain = stage.Ink {}
+    let metres: f32 = 500.0
+    for m in [200.0f32, 100.0, 50.0, 20.0] { if metres * s.scale > 230.0 { metres = m } }
+    let (right, y) = (middle + HALF, 1012.0f32)
+    let wide = metres * s.scale
+    plain.panel(mut f, right - wide - 34.0, y - 34.0, wide + 34.0, 50.0, 14.0, stage.Color.hex(DARK).alpha(0.85))
+    plain.panel(mut f, right - wide - 17.0, y + 1.0, wide, 4.0, 2.0, WHITE)
+    f.words(distance_text(metres), right - wide * 0.5 - 17.0, y - 29.0, 16.0, WHITE, .Center)
+    let (x, top) = (right - 32.0, 252.0f32)
+    plain.disc(mut f, x, top, 30.0, stage.Color.hex(DARK).alpha(0.94))
+    plain.triangle(mut f, x, top - 22.0, x - 6.5, top, x + 6.5, top, stage.Color.hex(0xff5147))
+    plain.triangle(mut f, x, top + 22.0, x - 6.5, top, x + 6.5, top, WHITE.alpha(0.75))
+}
+
+pub fn Screen.draw_pointer(s: Screen, a: Atlas, mut f: stage.Frame, middle: f32, t: Traveller) {
+    let plain = stage.Ink {}
+    let (x, y) = (middle + s.x, s.y)
+    if s.under() == .Map {
+        let p = s.lens(0.0).under(s.x, s.y)
+        let name = ""
+        let more = distance_text(far(p, t.at))
+        if s.place_under(a) is .Some(i) {
+            name = a.places[i].name.clone()
+            more = "${a.places[i].kind.label()}, ${distance_text(far(a.places[i].at, t.at))}"
+        } else if a.nearest_road(p) is .Some(spot) {
+            if spot.far < 12.0 { name = a.streets[a.links[spot.link].street].name.clone() }
+        }
+        if !name.is_empty() {
+            let wide = std.num.max(stage.words_width(name, 19.0), stage.words_width(more, 15.0)) + 32.0
+            // On the other side of the pointer near the right edge.
+            let left = if s.x > 560.0 { x - wide - 26.0 } else { x + 26.0 }
+            plain.haze(mut f, left, y - 24.0, wide, 58.0, 14.0, 9.0, BLACK.alpha(0.35))
+            plain.panel(mut f, left, y - 28.0, wide, 58.0, 14.0, stage.Color.hex(DARK).alpha(0.94))
+            f.words(name, left + 16.0, y - 22.0, 19.0, WHITE, .Left)
+            f.words(more, left + 16.0, y + 4.0, 15.0, WHITE.alpha(0.6), .Left)
+        }
+    }
+    let r: f32 = if s.under() == .Map { 13.0 } else { 9.0 }
+    plain.ring(mut f, x, y, r + 1.5, 5.0, BLACK.alpha(0.55))
+    plain.ring(mut f, x, y, r, 2.5, WHITE)
+    plain.disc(mut f, x, y, 3.4, BLACK.alpha(0.55))
+    plain.disc(mut f, x, y, 2.4, WHITE)
+}

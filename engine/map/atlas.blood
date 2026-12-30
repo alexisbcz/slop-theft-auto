@@ -1,0 +1,261 @@
+namespace maps
+
+/// What a road is for, which gives its width on the map and the speed on it.
+@derive(Copy, Eq)
+pub enum Class { Avenue, Street, Lane }
+
+/// Metres per second that are allowed.
+pub fn Class.limit(c: Class) -> f32 { c.sign().to_f32() / 3.6 }
+
+/// The same as it is written on a sign.
+pub fn Class.sign(c: Class) -> u32 { match c { .Avenue => 50, .Street => 40, .Lane => 30 } }
+
+/// What a driver really makes of it, with crossings and other people about.
+pub fn Class.usual(c: Class) -> f32 { c.limit() * 0.78 }
+
+pub struct Street {
+    pub name: str
+    pub class: Class
+    /// Of the carriageway, in metres.
+    pub width: f32
+    /// Its nodes in order, for names and arrows. Filled by [[Atlas.finish]].
+    pub chain: Vec<u64>
+}
+
+/// Where roads meet or bend.
+@derive(Copy)
+pub struct Node {
+    pub at: math.Vec2
+}
+
+/// A straight piece of road between two nodes.
+@derive(Copy)
+pub struct Link {
+    pub from: u64
+    pub to: u64
+    pub street: u64
+    /// Only from `from` to `to`.
+    pub one_way: bool = false
+    pub bridge: bool = false
+    /// Part of a roundabout.
+    pub ring: bool = false
+    pub long: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Ground { Land, Field, Sand, Water, Pavement, Park, Square }
+
+/// A piece of ground without dents. Later ones lie on top of earlier ones.
+pub struct Patch {
+    pub kind: Ground
+    pub ring: Vec<math.Vec2>
+    pub middle: math.Vec2
+    pub reach: f32
+}
+
+pub fn Patch.new(kind: Ground, move ring: Vec<math.Vec2>) -> Patch {
+    let m = middle(ring)
+    Patch { kind, middle: m, reach: reach(ring, m), ring: move ring }
+}
+
+pub struct Building {
+    pub ring: Vec<math.Vec2>
+    pub middle: math.Vec2
+    pub reach: f32
+    pub tall: f32
+    pub seed: u32
+}
+
+/// Houses around a yard, which far away are drawn as one shape.
+pub struct Plot {
+    pub ring: Vec<math.Vec2>
+    /// Empty when the whole plot is built on.
+    pub yard: Vec<math.Vec2>
+    pub middle: math.Vec2
+    pub reach: f32
+    pub tall: f32
+    pub houses: Vec<Building>
+}
+
+@derive(Copy)
+pub struct Tree {
+    pub at: math.Vec2
+    pub wide: f32
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Home, Food, Shop, Garage, Fuel, Health, Police, Park, Culture, Station, Sight }
+
+pub const KINDS: [Kind; 11] = [.Home, .Food, .Shop, .Garage, .Fuel, .Health, .Police, .Park, .Culture, .Station, .Sight]
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Home => "Home"
+        .Food => "Food"
+        .Shop => "Shops"
+        .Garage => "Garage"
+        .Fuel => "Fuel"
+        .Health => "Health"
+        .Police => "Police"
+        .Park => "Parks"
+        .Culture => "Culture"
+        .Station => "Stations"
+        .Sight => "Sights"
+    }
+}
+
+/// Somewhere to go.
+pub struct Place {
+    pub name: str
+    pub kind: Kind
+    pub at: math.Vec2
+}
+
+pub struct District {
+    pub name: str
+    pub at: math.Vec2
+}
+
+/// Everything a map knows. Fill it, then call [[Atlas.finish]] once.
+pub struct Atlas {
+    pub streets: Vec<Street>
+    pub nodes: Vec<Node>
+    pub links: Vec<Link>
+    pub ground: Vec<Patch>
+    pub plots: Vec<Plot>
+    pub trees: Vec<Tree>
+    pub places: Vec<Place>
+    pub districts: Vec<District>
+    /// The links at each node.
+    pub joins: Vec<Vec<u64>>
+    /// The corners of the box around all nodes.
+    pub low: math.Vec2
+    pub high: math.Vec2
+}
+
+/// The place on a road that is nearest to somewhere.
+@derive(Copy)
+pub struct Spot {
+    pub link: u64
+    /// Metres from the start of the link.
+    pub along: f32
+    pub at: math.Vec2
+    pub far: f32
+}
+
+pub fn Atlas.new() -> Atlas {
+    Atlas { streets: [], nodes: [], links: [], ground: [], plots: [], trees: [], places: [], districts: [], joins: [], low: at(0.0, 0.0), high: at(0.0, 0.0) }
+}
+
+/// Works out what follows from the roads: lengths, which links meet, and the order of each street.
+pub fn Atlas.finish(mut a: Atlas) {
+    a.joins = []
+    for _ in 0..a.nodes.len() { a.joins.push([]) }
+    for i in 0..a.links.len() {
+        let l = a.links[i]
+        a.links[i].long = far(a.nodes[l.from].at, a.nodes[l.to].at)
+        a.joins[l.from].push(i)
+        a.joins[l.to].push(i)
+    }
+    for i in 0..a.nodes.len() {
+        let p = a.nodes[i].at
+        if i == 0 {
+            a.low = p
+            a.high = p
+        }
+        a.low = at(std.num.min(a.low.x, p.x), std.num.min(a.low.y, p.y))
+        a.high = at(std.num.max(a.high.x, p.x), std.num.max(a.high.y, p.y))
+    }
+    for s in 0..a.streets.len() { a.streets[s].chain = a.chain_of(s) }
+}
+
+/// The nodes of a street in the order they are driven past.
+pub fn Atlas.chain_of(a: Atlas, street: u64) -> Vec<u64> {
+    let mine: Vec<u64> = []
+    for i in 0..a.links.len() { if a.links[i].street == street { mine.push(i) } }
+    if mine.is_empty() { return [] }
+    // An end has only one link of this street. A ring has none, and may start anywhere.
+    let start = a.links[mine[0]].from
+    for i in mine {
+        for n in [a.links[i].from, a.links[i].to] {
+            let count: u64 = 0
+            for j in a.joins[n] { if a.links[j].street == street { count += 1 } }
+            if count == 1 { start = n }
+        }
+    }
+    let used = Vec.filled<bool>(mine.len(), false)
+    let chain: Vec<u64> = [start]
+    let here = start
+    while true {
+        let next: Option<u64> = .None
+        for k in 0..mine.len() {
+            let l = a.links[mine[k]]
+            if used[k] || (l.from != here && l.to != here) { continue }
+            used[k] = true
+            next = .Some(if l.from == here { l.to } else { l.from })
+            break
+        }
+        let .Some(n) = next else { break }
+        chain.push(n)
+        here = n
+    }
+    chain
+}
+
+pub fn Atlas.nearest_road(a: Atlas, p: math.Vec2) -> Option<Spot> {
+    let best: Option<Spot> = .None
+    let least: f32 = 1e9
+    for i in 0..a.links.len() {
+        let l = a.links[i]
+        let (from, to) = (a.nodes[l.from].at, a.nodes[l.to].at)
+        let u = share_on(p, from, to)
+        let on = between(from, to, u)
+        let away = far(on, p)
+        if away < least {
+            least = away
+            best = .Some(Spot { link: i, along: u * l.long, at: on, far: away })
+        }
+    }
+    best
+}
+
+/// The name of the part of town that a place is in.
+pub fn Atlas.district(a: Atlas, p: math.Vec2) -> str {
+    let least: f32 = 1e9
+    let name = ""
+    for d in a.districts {
+        if far(d.at, p) < least {
+            least = far(d.at, p)
+            name = d.name.clone()
+        }
+    }
+    name
+}
+
+/// Whether every road can be reached from every other one, by car.
+pub fn Atlas.whole(a: Atlas) -> bool {
+    if a.nodes.is_empty() { return true }
+    for back in [false, true] {
+        let seen = Vec.filled<bool>(a.nodes.len(), false)
+        let open: Vec<u64> = [0]
+        seen[0] = true
+        let count: u64 = 1
+        let i: u64 = 0
+        while i < open.len() {
+            let n = open[i]
+            i += 1
+            for j in a.joins[n] {
+                let l = a.links[j]
+                let to = if l.from == n { l.to } else { l.from }
+                if l.one_way && (l.from == n) == back { continue }
+                if !seen[to] {
+                    seen[to] = true
+                    count += 1
+                    open.push(to)
+                }
+            }
+        }
+        if count != a.nodes.len() { return false }
+    }
+    true
+}

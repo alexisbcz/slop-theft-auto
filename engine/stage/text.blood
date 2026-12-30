@@ -5,8 +5,8 @@ pub const SCREEN_HEIGHT: f32 = 1080.0
 /// Width of one character, as a share of the text size. The font is monospaced.
 pub const CHAR_WIDTH: f32 = 0.6
 
-/// One character on screen, or a filled panel when `code` is 0. Sizes are in screen units, and `x` and `y` are the
-/// top left. Later ones are drawn over earlier ones.
+/// One character on screen, a filled panel when `code` is 0, or a line or triangle, see `ink.blood`. Sizes are in screen
+/// units, and `x` and `y` are the top left. Later ones are drawn over earlier ones.
 @derive(Copy)
 pub struct Glyph {
     pub x: f32
@@ -15,8 +15,12 @@ pub struct Glyph {
     pub height: f32
     pub color: Color
     pub code: u32
-    /// Rounded corners, for panels only.
+    /// Rounded corners of a panel, half the width of a line, or how far a letter is turned, in radians.
     pub radius: f32 = 0.0
+    /// The last corner of a triangle. For a panel, how soft its edge is and how wide its rim. For a letter, its halo: above
+    /// zero is white, below is dark.
+    pub more_x: f32 = 0.0
+    pub more_y: f32 = 0.0
 }
 
 @derive(Copy, Eq)

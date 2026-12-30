@@ -1,0 +1,96 @@
+namespace maps
+
+@derive(Copy, Eq)
+pub enum Style { Day, Night, Photo }
+
+pub fn Style.label(s: Style) -> str { match s { .Day => "Day", .Night => "Night", .Photo => "Aerial" } }
+
+pub fn Style.next(s: Style) -> Style { match s { .Day => .Night, .Night => .Photo, .Photo => .Day } }
+
+/// The colours of a map.
+@derive(Copy)
+pub struct Look {
+    pub land: stage.Color
+    pub field: stage.Color
+    pub sand: stage.Color
+    pub water: stage.Color
+    pub shore: stage.Color
+    pub pavement: stage.Color
+    pub park: stage.Color
+    pub square: stage.Color
+    pub yard: stage.Color
+    /// The darkest and the lightest house, and how much sides are darker than roofs.
+    pub roof: stage.Color
+    pub other_roof: stage.Color
+    pub wall: f32
+    pub eaves: stage.Color
+    pub tree: stage.Color
+    pub other_tree: stage.Color
+    /// For avenues, streets and lanes.
+    pub road: [stage.Color; 3]
+    pub kerb: [stage.Color; 3]
+    pub shadow: stage.Color
+    pub words: stage.Color
+    pub halo: f32
+    pub route: stage.Color
+    pub route_rim: stage.Color
+    /// Dashes in the middle of wide roads.
+    pub paint: Option<stage.Color> = .None
+}
+
+priv fn hex(rgb: u32) -> stage.Color { stage.Color.hex(rgb) }
+
+pub fn Style.look(s: Style) -> Look {
+    match s {
+        .Day => Look {
+            land: hex(0xe9e6df), field: hex(0xd5e2c0), sand: hex(0xf3e6c0), water: hex(0x9fcbe8), shore: hex(0x86b5d6),
+            pavement: hex(0xf1eee7), park: hex(0xbcdca8), square: hex(0xefe6d3), yard: hex(0xe6e9da),
+            roof: hex(0xd6d0c5), other_roof: hex(0xe3ddd2), wall: 0.80, eaves: hex(0xbfb8ab),
+            tree: hex(0x9cc586), other_tree: hex(0x8bb876),
+            road: [hex(0xfde29a), hex(0xffffff), hex(0xffffff)], kerb: [hex(0xdcae52), hex(0xcbc6ba), hex(0xd4cfc4)],
+            shadow: hex(0x3a3f55).alpha(0.16), words: hex(0x3b3f47), halo: 0.95,
+            route: hex(0x2f7cf6), route_rim: hex(0x1450b4),
+        }
+        .Night => Look {
+            land: hex(0x20262f), field: hex(0x1f2d2a), sand: hex(0x3a372f), water: hex(0x14344f), shore: hex(0x1e4c70),
+            pavement: hex(0x272e39), park: hex(0x1f3d33), square: hex(0x343741), yard: hex(0x232b33),
+            roof: hex(0x3a4352), other_roof: hex(0x465063), wall: 0.62, eaves: hex(0x59657a),
+            tree: hex(0x2c5745), other_tree: hex(0x35634f),
+            road: [hex(0x8d8468), hex(0x657083), hex(0x515b6c)], kerb: [hex(0x1a1c20), hex(0x181d24), hex(0x181d24)],
+            shadow: hex(0x05070b).alpha(0.38), words: hex(0xe8ecf2), halo: -0.85,
+            route: hex(0x4aa3ff), route_rim: hex(0x0c3d7a),
+        }
+        .Photo => Look {
+            land: hex(0x6d6b62), field: hex(0x5f7142), sand: hex(0xc9b68a), water: hex(0x2b5160), shore: hex(0x3f6b73),
+            pavement: hex(0x8b887f), park: hex(0x566e3b), square: hex(0xaaa08c), yard: hex(0x66704f),
+            roof: hex(0x6d7680), other_roof: hex(0xa3a19a), wall: 0.90, eaves: hex(0xc9c4b7),
+            tree: hex(0x3a5429), other_tree: hex(0x4b6833),
+            road: [hex(0x4c4d50), hex(0x505154), hex(0x555659)], kerb: [hex(0x9c988d), hex(0x98948a), hex(0x928e84)],
+            shadow: hex(0x0a0d14).alpha(0.42), words: hex(0xffffff), halo: -1.0,
+            route: hex(0x39a0ff), route_rim: hex(0x0b3f86), paint: .Some(hex(0xd8d6cc)),
+        }
+    }
+}
+
+pub fn Kind.color(k: Kind) -> stage.Color {
+    match k {
+        .Home => hex(0x2fa866)
+        .Food => hex(0xf0802e)
+        .Shop => hex(0xe0a417)
+        .Garage => hex(0x6a7486)
+        .Fuel => hex(0x4a63d8)
+        .Health => hex(0xe5484d)
+        .Police => hex(0x2b62c4)
+        .Park => hex(0x3b9a4b)
+        .Culture => hex(0x9455c9)
+        .Station => hex(0x1c93a8)
+        .Sight => hex(0xc2528b)
+    }
+}
+
+/// Between two colours.
+priv fn mix(a: stage.Color, b: stage.Color, u: f32) -> stage.Color {
+    stage.Color { r: a.r + (b.r - a.r) * u, g: a.g + (b.g - a.g) * u, b: a.b + (b.b - a.b) * u, a: a.a + (b.a - a.a) * u }
+}
+
+priv fn darker(c: stage.Color, by: f32) -> stage.Color { stage.Color { r: c.r * by, g: c.g * by, b: c.b * by, a: c.a } }

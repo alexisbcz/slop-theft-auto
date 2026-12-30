@@ -8,7 +8,9 @@
 // Same order as the fields and BUTTON_ bits in engine/stage/input.blood.
 typedef struct {
   float moveX, moveY, lookX, lookY, mouseX, mouseY, pointerX, pointerY;
-  uint32_t buttons, mouse, spare[2], keys[4];
+  uint32_t buttons, mouse;
+  float wheel;
+  uint32_t spare, keys[4];
 } Input;
 _Static_assert(sizeof(Input) == INPUT_BYTES, "input record size");
 
@@ -50,7 +52,7 @@ static NSString *printed(uint16_t code) {
   NSArray<NSDictionary *> *keyList;
   // Key codes held now, and those pressed since the last tick, so that a quick tap still counts.
   NSMutableSet<NSNumber *> *_keys, *_tapped;
-  float _mouseX, _mouseY;
+  float _mouseX, _mouseY, _wheel;
   uint32_t _mouseButtons, _mouseTapped, _revision;
   BOOL _captured;
   double _last, _owed, _checked, _drawn;
@@ -169,8 +171,14 @@ static NSString *printed(uint16_t code) {
 - (void)mouseDragged:(NSEvent *)e { [self drag:e]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self drag:e]; }
 
+// In notches, positive away from the player whatever the system's scroll direction is. Trackpads report points.
+- (void)scrollWheel:(NSEvent *)e {
+  double turned = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 40 : e.scrollingDeltaY;
+  _wheel += e.directionInvertedFromDevice && !e.hasPreciseScrollingDeltas ? -turned : turned;
+}
+
 - (Input)input {
-  Input i = {.mouseX = _mouseX, .mouseY = _mouseY, .pointerY = -1, .mouse = _mouseButtons | _mouseTapped};
+  Input i = {.mouseX = _mouseX, .mouseY = _mouseY, .pointerY = -1, .mouse = _mouseButtons | _mouseTapped, .wheel = _wheel};
   if (!_captured) {
     NSPoint p = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     CGFloat unit = 1080 / self.bounds.size.height;
@@ -181,7 +189,7 @@ static NSString *printed(uint16_t code) {
     NSNumber *code = keyList[n][@"mac"];
     if ([_keys containsObject:code] || [_tapped containsObject:code]) i.keys[n / 32] |= 1u << (n % 32);
   }
-  _mouseX = _mouseY = _mouseTapped = 0;
+  _mouseX = _mouseY = _wheel = _mouseTapped = 0;
   [_tapped removeAllObjects];
 
   GCExtendedGamepad *pad = GCController.current.extendedGamepad;

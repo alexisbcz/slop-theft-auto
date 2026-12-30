@@ -1,0 +1,344 @@
+namespace navigate
+
+// The town as one sees it from the street, made from the same plan as the map.
+
+const WET: f32 = -2.6
+const CURB: f32 = 0.12
+/// Trees further away than this are left out.
+const TREES_SEEN: f32 = 330.0
+
+pub struct World {
+    pub model: stage.Model
+    pub car: car_shape.Car
+    still: Vec<stage.Placement>
+    trees: Vec<stage.Placement>
+}
+
+/// Rows of the street in the table of materials, see `engine/street/materials.blood`.
+const ROAD: u32 = 32
+const WALK: u32 = 33
+const KERB: u32 = 34
+const ROAD_PAINT: u32 = 35
+const WATER: u32 = 38
+const EARTH: u32 = 39
+
+const FACADES: [u32; 7] = [0xd9cdb4, 0xe0d6c2, 0xcfc2a6, 0xd8c9ad, 0xe6dccb, 0xc9b99b, 0xdbcab6]
+const AWNINGS: [u32; 6] = [0x7a1f24, 0x1f4a3a, 0x1f3357, 0x8a5a1c, 0x3a3a40, 0x5b2747]
+
+priv fn up(p: math.Vec2, y: f32) -> math.Vec3 { math.Vec3 { x: p.x, y, z: p.y } }
+
+/// Gives everything added since `from` a colour.
+priv fn tint(mut m: building.Maker, from: u64, color: u32) {
+    let s = stage.shade(stage.Color.hex(color))
+    for i in from..m.mesh.vertices.len() { m.mesh.vertices[i].shade = s }
+}
+
+/// The top of a ring, seen from above.
+priv fn top(mut m: building.Maker, ring: Vec<math.Vec2>, y: f32, material: u32, color: u32) {
+    let from = m.mesh.vertices.len()
+    m.paint(material)
+    let first: u32 = 0
+    for i in 0..ring.len() {
+        let n = m.vertex(up(ring[i], y), math.Vec3.Y, ring[i])
+        if i == 0 { first = n }
+    }
+    for i in 2..ring.len().to_u32() { m.triangle(first, first + i, first + i - 1) }
+    tint(mut m, from, color)
+}
+
+/// An upright side below a line of a ring, seen from outside of it.
+priv fn side(mut m: building.Maker, a: math.Vec2, b: math.Vec2, low: f32, high: f32) { m.quad(up(b, low), up(a, low), up(a, high), up(b, high)) }
+
+priv fn sides(mut m: building.Maker, ring: Vec<math.Vec2>, low: f32, high: f32, material: u32, color: u32) {
+    let from = m.mesh.vertices.len()
+    m.paint(material)
+    for i in 0..ring.len() { side(mut m, ring[i], ring[(i + 1) % ring.len()], low, high) }
+    tint(mut m, from, color)
+}
+
+pub fn World.new(t: Town, mut chance: Chance) -> World {
+    let model = stage.Model.new()
+    let car = car_shape.Car.load(mut model)
+    let w = World { car: move car, model: move model, still: [], trees: [] }
+    w.lay_ground(t)
+    w.lay_paint(t)
+    for i in 0..t.map.plots.len() {
+        let m = building.Maker.new(building.RENDER)
+        if t.map.plots[i].yard.len() > 2 { top(mut m, t.map.plots[i].yard, CURB + 0.02, building.FLOOR_STONE, 0xb8b2a4) }
+        for h in t.map.plots[i].houses { build_house(mut m, h, t.map.plots[i].ring) }
+        w.keep(move m)
+    }
+    w.grow(t, mut chance)
+    w
+}
+
+pub fn World.keep(mut w: World, move m: building.Maker) {
+    if m.mesh.vertices.is_empty() { return }
+    // Around its own middle, so that what is out of view can be left out.
+    let (middle, _) = m.mesh.ball()
+    for i in 0..m.mesh.vertices.len() { m.mesh.vertices[i].position = m.mesh.vertices[i].position.sub(middle) }
+    let id = w.model.add(m.mesh, .Solid)
+    w.still.push(stage.Placement { part: id, position: middle })
+}
+
+pub fn World.lay_ground(mut w: World, t: Town) {
+    for ring in t.asphalt {
+        let m = building.Maker.new(ROAD)
+        top(mut m, ring, 0.0, ROAD, 0xffffff)
+        w.keep(move m)
+    }
+    for ring in t.fields {
+        let m = building.Maker.new(EARTH)
+        top(mut m, ring, -0.02, EARTH, 0x7f9a4c)
+        w.keep(move m)
+    }
+    for i in 0..t.map.ground.len() {
+        let m = building.Maker.new(ROAD)
+        let ring = t.map.ground[i].ring.clone()
+        match t.map.ground[i].kind {
+            .Water => {
+                let pond = t.map.ground[i].reach < 34.0
+                top(mut m, ring, if pond { CURB + 0.06 } else { WET }, WATER, if pond { 0x35524a } else { 0x2f5560 })
+            }
+            .Sand => {
+                let from = m.mesh.vertices.len()
+                m.paint(EARTH)
+                m.quad(up(ring[0], WET - 0.5), up(ring[3], WET - 0.5), up(ring[2], 0.0), up(ring[1], 0.0))
+                tint(mut m, from, 0xe6d3a3)
+            }
+            .Pavement => {
+                top(mut m, ring, CURB, building.FLOOR_STONE, 0xb9b5ab)
+                sides(mut m, ring, 0.0, CURB, KERB, 0xb9b6ae)
+            }
+            .Park => {
+                top(mut m, ring, CURB + 0.03, EARTH, 0x6f9446)
+            }
+            .Square => top(mut m, ring, CURB + 0.02, building.FLOOR_STONE, 0xd8cdb6)
+            _ => {}
+        }
+        w.keep(move m)
+    }
+    for (a, b) in t.banks {
+        // A quay wall down to the water. The water is on its right.
+        let m = building.Maker.new(building.WORN_STONE)
+        side(mut m, b, a, WET - 0.5, 0.0)
+        w.keep(move m)
+    }
+    for x in t.walls {
+        if x.house || x.thick > 0.9 { continue }
+        let m = building.Maker.new(building.STONE)
+        let out = maps.times(maps.right_of(maps.unit(maps.less(x.b, x.a))), x.thick * 0.5)
+        let ring: Vec<math.Vec2> = [maps.less(x.a, out), maps.less(x.b, out), maps.plus(x.b, out), maps.plus(x.a, out)]
+        sides(mut m, ring, -0.6, 0.95, building.STONE, 0xd9d0bd)
+        top(mut m, ring, 0.95, building.STONE, 0xe2dac8)
+        w.keep(move m)
+    }
+    for r in t.rounds {
+        let m = building.Maker.new(KERB)
+        let ring: Vec<math.Vec2> = []
+        for i in 0..28u64 {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / 28.0 * std.f32.TAU)
+            ring.push(maps.plus(r.at, maps.at(c * (r.radius - 5.5), s * (r.radius - 5.5))))
+        }
+        sides(mut m, ring, 0.0, 0.2, KERB, 0xc8c4ba)
+        top(mut m, ring, 0.2, EARTH, 0x6f9446)
+        // A column in the middle, to find the way by.
+        m.paint(building.STONE)
+        let c = up(r.at, 0.0)
+        for (half, low, high) in [(2.2f32, 0.0f32, 1.2f32), (1.5, 1.2, 3.2), (0.65, 3.2, r.radius * 0.62), (1.1, r.radius * 0.62, r.radius * 0.62 + 0.7)] { m.block(c.add(building.v3(-half, low, -half)), c.add(building.v3(half, high, half)), 0.08) }
+        m.paint(building.GILDING)
+        m.block(c.add(building.v3(-0.4, r.radius * 0.62 + 0.7, -0.4)), c.add(building.v3(0.4, r.radius * 0.62 + 2.6, 0.4)), 0.3)
+        w.keep(move m)
+    }
+}
+
+/// Lines between lanes, and crossings for people on foot.
+pub fn World.lay_paint(mut w: World, t: Town) {
+    for l in t.map.links {
+        if l.ring || l.long < 30.0 { continue }
+        let (a, b) = (t.map.nodes[l.from].at, t.map.nodes[l.to].at)
+        let way = maps.unit(maps.less(b, a))
+        let across = maps.right_of(way)
+        let wide = t.map.streets[l.street].width
+        let m = building.Maker.new(ROAD_PAINT)
+        m.open = 0.85
+        let ends = [t.half_road(l.from) + 3.0, t.half_road(l.to) + 3.0]
+        if !l.one_way {
+            let s = ends[0] + 6.0
+            while s + 3.0 < l.long - ends[1] - 5.0 {
+                stripe(mut m, maps.plus(a, maps.times(way, s)), way, across, 3.0, 0.07)
+                s += 8.0
+            }
+        }
+        if t.map.streets[l.street].class != .Lane {
+            for (n, from) in [(l.from, ends[0]), (l.to, l.long - ends[1] - 3.0)] {
+                if t.map.joins[n].len() < 3 { continue }
+                let x = -wide * 0.5 + 0.7
+                while x < wide * 0.5 - 0.4 {
+                    stripe(mut m, maps.plus(maps.plus(a, maps.times(way, from)), maps.times(across, x)), way, across, 3.0, 0.25)
+                    x += 1.0
+                }
+            }
+        }
+        w.keep(move m)
+    }
+}
+
+/// Half the width of the widest road at a node.
+pub fn Town.half_road(t: Town, node: u64) -> f32 {
+    let most: f32 = 0.0
+    for j in t.map.joins[node] { most = std.num.max(most, t.map.streets[t.map.links[j].street].width * 0.5) }
+    most
+}
+
+priv fn stripe(mut m: building.Maker, from: math.Vec2, way: math.Vec2, across: math.Vec2, long: f32, half: f32) {
+    let (l, r) = (maps.times(across, -half), maps.times(across, half))
+    let end = maps.plus(from, maps.times(way, long))
+    m.quad(up(maps.plus(from, r), 0.006), up(maps.plus(end, r), 0.006), up(maps.plus(end, l), 0.006), up(maps.plus(from, l), 0.006))
+}
+
+/// Whether a side of a house lies on the street.
+priv fn on_street(plot: Vec<math.Vec2>, a: math.Vec2, b: math.Vec2) -> bool {
+    for i in 0..plot.len() {
+        let (p, q) = (plot[i], plot[(i + 1) % plot.len()])
+        if maps.far(a, maps.between(p, q, maps.share_on(a, p, q))) < 0.2 && maps.far(b, maps.between(p, q, maps.share_on(b, p, q))) < 0.2 { return true }
+    }
+    false
+}
+
+/// A block of flats: shops below, windows, two long balconies and a steep roof.
+priv fn build_house(mut m: building.Maker, h: maps.Building, plot: Vec<math.Vec2>) {
+    let color = FACADES[(h.seed % 7).to_u64()]
+    let n = h.ring.len()
+    sides(mut m, h.ring, 0.0, h.tall, building.RENDER, color)
+    let crown = h.ring.clone()
+    for i in 0..n {
+        let j = (i + 1) % n
+        let (a, b) = (h.ring[i], h.ring[j])
+        let long = maps.far(a, b)
+        if long < 2.0 || !on_street(plot, a, b) { continue }
+        let way = maps.unit(maps.less(b, a))
+        let inwards = maps.right_of(way)
+        crown[i] = maps.plus(crown[i], maps.times(inwards, 1.6))
+        crown[j] = maps.plus(crown[j], maps.times(inwards, 1.6))
+        let from = m.mesh.vertices.len()
+        m.paint(building.PAINT)
+        // Shops and doors.
+        band(mut m, a, way, 0.5, long - 0.5, CURB, 3.2, 0.03)
+        tint(mut m, from, AWNINGS[(h.seed / 7 % 6).to_u64()])
+        let glass = m.mesh.vertices.len()
+        m.paint(WATER)
+        let count = (long / 3.0).to_u64()
+        for k in 0..count {
+            let s = (k.to_f32() + 0.5) / count.to_f32() * long
+            band(mut m, a, way, s - 1.05, s + 1.05, 0.55, 2.7, 0.05)
+        }
+        let floor: f32 = 3.9
+        let bays = std.num.max((long / 2.6).to_u64(), 1)
+        while floor + 2.4 < h.tall {
+            for k in 0..bays {
+                let s = (k.to_f32() + 0.5) / bays.to_f32() * long
+                band(mut m, a, way, s - 0.52, s + 0.52, floor, floor + 2.0, 0.02)
+            }
+            floor += 3.1
+        }
+        tint(mut m, glass, 0x2b3238)
+        let iron = m.mesh.vertices.len()
+        m.paint(building.IRON)
+        for y in [6.8f32, h.tall - 2.6] {
+            ledge(mut m, a, way, 0.2, long - 0.2, y, y + 0.10, 0.55)
+            band(mut m, a, way, 0.2, long - 0.2, y + 0.1, y + 0.85, 0.55)
+        }
+        tint(mut m, iron, 0x24262b)
+        let stone = m.mesh.vertices.len()
+        m.paint(building.STONE)
+        ledge(mut m, a, way, 0.0, long, h.tall - 0.35, h.tall, 0.45)
+        ledge(mut m, a, way, 0.0, long, 3.3, 3.55, 0.18)
+        tint(mut m, stone, color)
+    }
+    let slate = m.mesh.vertices.len()
+    m.paint(building.SLATE)
+    for i in 0..n {
+        let j = (i + 1) % n
+        m.quad(up(h.ring[j], h.tall), up(h.ring[i], h.tall), up(crown[i], h.tall + 2.9), up(crown[j], h.tall + 2.9))
+    }
+    tint(mut m, slate, 0xc4ccd6)
+    top(mut m, crown, h.tall + 2.9, building.ZINC, 0xd5dbe2)
+    // Chimneys.
+    let c = up(h.middle, h.tall + 2.9)
+    m.paint(building.BRICK)
+    m.block(c.add(building.v3(-0.5, 0.0, -0.35)), c.add(building.v3(0.5, 1.7, 0.35)), 0.0)
+}
+
+/// An upright strip in front of a wall that goes from `a` along `way`.
+priv fn band(mut m: building.Maker, a: math.Vec2, way: math.Vec2, from: f32, to: f32, low: f32, high: f32, out: f32) {
+    let shift = maps.times(maps.right_of(way), -out)
+    side(mut m, maps.plus(maps.plus(a, maps.times(way, from)), shift), maps.plus(maps.plus(a, maps.times(way, to)), shift), low, high)
+}
+
+/// The same with a top and an underside.
+priv fn ledge(mut m: building.Maker, a: math.Vec2, way: math.Vec2, from: f32, to: f32, low: f32, high: f32, out: f32) {
+    band(mut m, a, way, from, to, low, high, out)
+    let shift = maps.times(maps.right_of(way), -out)
+    let (p, q) = (maps.plus(a, maps.times(way, from)), maps.plus(a, maps.times(way, to)))
+    let (r, s) = (maps.plus(p, shift), maps.plus(q, shift))
+    m.quad(up(p, high), up(q, high), up(s, high), up(r, high))
+    m.quad(up(r, low), up(s, low), up(q, low), up(p, low))
+}
+
+/// Three trees of different size, and a copy of one of them wherever the map has one.
+pub fn World.grow(mut w: World, t: Town, mut chance: Chance) {
+    let kinds: Vec<stage.PartId> = []
+    for size in 0..3u64 {
+        let m = building.Maker.new(building.OAK)
+        let wide = 4.8 + size.to_f32() * 1.9
+        let from = m.mesh.vertices.len()
+        m.block(building.v3(-0.14, 0.0, -0.14), building.v3(0.14, wide * 0.62, 0.14), 0.05)
+        tint(mut m, from, 0x8a7a66)
+        for k in 0..5u64 {
+            let (s, c) = std.f32.sin_cos(k.to_f32() * 1.2566 + size.to_f32())
+            let r = wide * (if k == 4 { 0.36 } else { 0.30 })
+            let middle = if k == 4 { building.v3(0.0, wide * 0.98, 0.0) } else { building.v3(c * wide * 0.23, wide * 0.72 + s * 0.3, s * wide * 0.23) }
+            leaves(mut m, middle, r, if k % 2 == 0 { 0x55752f } else { 0x466527 }, mut chance)
+        }
+        kinds.push(w.model.add(m.mesh, .Solid))
+    }
+    for i in 0..t.map.trees.len() {
+        let x = t.map.trees[i]
+        let kind: u64 = if x.wide < 5.6 { 0 } else if x.wide < 7.6 { 1 } else { 2 }
+        w.trees.push(stage.Placement { part: kinds[kind], position: up(x.at, CURB), rotation: math.Quat.from_rotation_y(i.to_f32() * 2.4), seed: i.to_u32() })
+    }
+}
+
+/// A round and ragged bunch of leaves.
+priv fn leaves(mut m: building.Maker, middle: math.Vec3, r: f32, color: u32, mut chance: Chance) {
+    let from = m.mesh.vertices.len()
+    m.paint(EARTH)
+    let (around, high): (u64, u64) = (9, 6)
+    let first = from.to_u32()
+    for i in 0..=high {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / high.to_f32() * std.f32.PI)
+        for k in 0..around {
+            let (sa, ca) = std.f32.sin_cos(k.to_f32() / around.to_f32() * std.f32.TAU)
+            let way = building.v3(s * ca, c, s * sa)
+            let _ = m.vertex(middle.add(way.scale(r * chance.from(0.84, 1.12))), way, building.v2(way.x, way.y))
+        }
+    }
+    for i in 0..high.to_u32() {
+        for k in 0..around.to_u32() {
+            let n = around.to_u32()
+            let (a, b) = (first + i * n + k, first + i * n + (k + 1) % n)
+            m.triangle(a, b, b + n)
+            m.triangle(a, b + n, a + n)
+        }
+    }
+    tint(mut m, from, color)
+}
+
+pub fn World.draw(w: World, mut f: stage.Frame) {
+    f.place(w.model, w.still)
+    let near: Vec<stage.Placement> = []
+    let eye = f.camera.eye
+    for p in w.trees { if p.position.distance(eye) < TREES_SEEN { near.push(p) } }
+    f.place(w.model, near)
+}

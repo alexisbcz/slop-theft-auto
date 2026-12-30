@@ -199,7 +199,9 @@ struct Skinned {
 fn skinned(i: u32, n: u32) -> Skinned {
   let v = skin[i];
   let w = unpack4x8unorm(v.weights).xyz;
-  let weight = vec4f(w, max(0.0, 1.0 - w.x - w.y - w.z));
+  let raw = vec4f(w, max(0.0, 1.0 - w.x - w.y - w.z));
+  // Rounded weights may add up to a little more than one, which would pull the corner away from the origin of the world.
+  let weight = raw / (raw.x + raw.y + raw.z + raw.w);
   var x = vec4f(0.0);
   var y = vec4f(0.0);
   var z = vec4f(0.0);

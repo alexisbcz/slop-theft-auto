@@ -13,6 +13,8 @@ pub struct Input {
     pub mouse_x: f32 = 0.0
     pub mouse_y: f32 = 0.0
     pub buttons: u32 = 0
+    /// Notches of the mouse wheel turned since the last tick, positive away from the player.
+    pub wheel: f32 = 0.0
 }
 
 pub const BUTTON_JUMP: u32 = 1
@@ -23,6 +25,11 @@ pub const BUTTON_PRIMARY: u32 = 16
 pub const BUTTON_SECONDARY: u32 = 32
 pub const BUTTON_WALK: u32 = 64
 pub const BUTTON_RESET: u32 = 128
+pub const BUTTON_MAP: u32 = 256
+/// Escape, while [[Session.yields]] is set.
+pub const BUTTON_BACK: u32 = 512
+pub const BUTTON_ARROW_UP: u32 = 1024
+pub const BUTTON_ARROW_DOWN: u32 = 2048
 /// Only in raw records: the gamepad's menu button and its cross.
 const PAD_MENU: u32 = 1 << 16
 const PAD_UP: u32 = 1 << 17
@@ -33,7 +40,7 @@ const PAD_RIGHT: u32 = 1 << 20
 pub fn Input.held(i: Input, button: u32) -> bool { (i.buttons & button) != 0 }
 
 /// What a host saw during one tick, before the player's key choices are applied. Its fields are in the order of
-/// the record: six floats, pointer, gamepad buttons, mouse buttons, two spare words, then one bit per key.
+/// the record: six floats, pointer, gamepad buttons, mouse buttons, mouse wheel, a spare word, then one bit per key.
 @derive(Copy)
 pub struct Raw {
     pad: Input
@@ -58,6 +65,7 @@ pub fn Raw.decode(b: [u8]) -> Raw {
             mouse_x: read_f32(b, 16),
             mouse_y: read_f32(b, 20),
             buttons: read_u32(b, 32),
+            wheel: read_f32(b, 40),
         },
         pointer_x: read_f32(b, 24),
         pointer_y: read_f32(b, 28),

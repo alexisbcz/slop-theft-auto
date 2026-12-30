@@ -189,8 +189,8 @@ pub fn Frame.encode(f: Frame, tick: u64, width: u32, height: u32) -> std.bytes.B
         push4(mut out, g.color.r, g.color.g, g.color.b, g.color.a)
         out.push_u32_le(g.code)
         push_f32(mut out, g.radius)
-        out.push_u32_le(0)
-        out.push_u32_le(0)
+        push_f32(mut out, g.more_x)
+        push_f32(mut out, g.more_y)
     }
     for p in f.people {
         push4(mut out, p.body.r, p.body.g, p.body.b, 0.0)

@@ -1,0 +1,141 @@
+namespace maps
+
+// Flat geometry seen from above: x goes east and y goes south, in metres. A place in the world has the same x, and its z
+// is y here. Rings of corners turn clockwise as seen on the map, so their inside is on the right.
+
+pub fn at(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+
+pub fn flat(p: math.Vec3) -> math.Vec2 { at(p.x, p.z) }
+
+pub fn plus(a: math.Vec2, b: math.Vec2) -> math.Vec2 { at(a.x + b.x, a.y + b.y) }
+
+pub fn less(a: math.Vec2, b: math.Vec2) -> math.Vec2 { at(a.x - b.x, a.y - b.y) }
+
+pub fn times(a: math.Vec2, k: f32) -> math.Vec2 { at(a.x * k, a.y * k) }
+
+pub fn along(a: math.Vec2, b: math.Vec2) -> f32 { a.x * b.x + a.y * b.y }
+
+/// Above zero when `b` points to the right of `a`.
+pub fn aside(a: math.Vec2, b: math.Vec2) -> f32 { a.x * b.y - a.y * b.x }
+
+pub fn far(a: math.Vec2, b: math.Vec2) -> f32 { std.f32.hypot(a.x - b.x, a.y - b.y) }
+
+pub fn between(a: math.Vec2, b: math.Vec2, u: f32) -> math.Vec2 { at(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u) }
+
+pub fn unit(a: math.Vec2) -> math.Vec2 {
+    let long = std.f32.hypot(a.x, a.y)
+    if long > 0.000001 { times(a, 1.0 / long) } else { at(0.0, 0.0) }
+}
+
+/// A quarter turn to the right.
+pub fn right_of(a: math.Vec2) -> math.Vec2 { at(-a.y, a.x) }
+
+/// Which way someone who is turned by `yaw` looks.
+pub fn heading(yaw: f32) -> math.Vec2 { at(std.f32.sin(yaw), std.f32.cos(yaw)) }
+
+/// How far `b` turns to the right of `a`, in radians, from -pi to pi.
+pub fn turn_between(a: math.Vec2, b: math.Vec2) -> f32 { std.f32.atan2(aside(a, b), along(a, b)) }
+
+/// How far along the line from `a` to `b` a point is, from 0 to 1.
+pub fn share_on(p: math.Vec2, a: math.Vec2, b: math.Vec2) -> f32 {
+    let way = less(b, a)
+    let long2 = along(way, way)
+    if long2 < 0.000001 { 0.0 } else { std.num.clamp(along(less(p, a), way) / long2, 0.0, 1.0) }
+}
+
+/// Twice nothing for a line, above zero for a ring that turns the right way.
+pub fn area(ring: Vec<math.Vec2>) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..ring.len() { sum += aside(ring[i], ring[(i + 1) % ring.len()]) }
+    sum * 0.5
+}
+
+pub fn middle(ring: Vec<math.Vec2>) -> math.Vec2 {
+    let sum = at(0.0, 0.0)
+    for p in ring { sum = plus(sum, p) }
+    times(sum, 1.0 / std.num.max(ring.len(), 1).to_f32())
+}
+
+/// Distance from a point to the furthest corner.
+pub fn reach(ring: Vec<math.Vec2>, from: math.Vec2) -> f32 {
+    let most: f32 = 0.0
+    for p in ring { most = std.num.max(most, far(p, from)) }
+    most
+}
+
+/// Whether a point is inside a ring without dents.
+pub fn inside(ring: Vec<math.Vec2>, p: math.Vec2) -> bool {
+    if ring.len() < 3 { return false }
+    for i in 0..ring.len() {
+        if aside(less(ring[(i + 1) % ring.len()], ring[i]), less(p, ring[i])) < 0.0 { return false }
+    }
+    true
+}
+
+/// The part of a ring on the side of a line that `keep` points to.
+pub fn cut(ring: Vec<math.Vec2>, on: math.Vec2, keep: math.Vec2) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+        let (da, db) = (along(less(a, on), keep), along(less(b, on), keep))
+        if da >= 0.0 { out.push(a) }
+        if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) { out.push(between(a, b, da / (da - db))) }
+    }
+    out
+}
+
+/// The ring moved inwards, each side by its own distance. Nothing is left of a ring that is too small.
+pub fn inset(ring: Vec<math.Vec2>, by: Vec<f32>) -> Vec<math.Vec2> {
+    let out = ring.clone()
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+        let inwards = right_of(unit(less(b, a)))
+        if inwards.x == 0.0 && inwards.y == 0.0 { continue }
+        out = cut(out, plus(a, times(inwards, by[i])), inwards)
+        if out.len() < 3 { return [] }
+    }
+    out
+}
+
+/// The ring without corners that hardly bend and without sides that are too short to see.
+pub fn tidy(ring: Vec<math.Vec2>, least: f32) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    let n = ring.len()
+    for i in 0..n {
+        let (a, b, c) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n])
+        if out.len() > 0 && far(out[out.len() - 1], b) < least { continue }
+        if turn_between(less(b, a), less(c, b)).abs() < 0.004 { continue }
+        out.push(b)
+    }
+    if out.len() > 1 && far(out[0], out[out.len() - 1]) < least { out.truncate(out.len() - 1) }
+    out
+}
+
+/// The area that a ring without dents sweeps over when it moves, for the shadow of something tall.
+pub fn swept(ring: Vec<math.Vec2>, by: math.Vec2) -> Vec<math.Vec2> {
+    let all: Vec<math.Vec2> = []
+    for p in ring {
+        all.push(p)
+        all.push(plus(p, by))
+    }
+    wrapped(all)
+}
+
+/// The smallest ring without dents around some points.
+pub fn wrapped(points: Vec<math.Vec2>) -> Vec<math.Vec2> {
+    let all = points.clone()
+    all.sort_by { (a: math.Vec2, b: math.Vec2) -> std.Ordering => if a.x < b.x { .Less } else if a.x > b.x { .Greater } else if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { .Equal } }
+    let out: Vec<math.Vec2> = []
+    // Along the north from west to east, then back along the south.
+    for back in [false, true] {
+        let first = out.len()
+        for i in 0..all.len() {
+            let p = if back { all[all.len() - 1 - i] } else { all[i] }
+            while out.len() >= first + 2 && aside(less(out[out.len() - 1], out[out.len() - 2]), less(p, out[out.len() - 1])) <= 0.0 { out.truncate(out.len() - 1) }
+            out.push(p)
+        }
+        // The last one is also the first of the way back.
+        out.truncate(out.len() - 1)
+    }
+    out
+}

@@ -1,0 +1,9 @@
+/// `navigate`: a town to drive and walk through with a map, a small map in the corner and turn by turn directions.
+Package {
+    name: "navigate"
+    src: "."
+    entry: "navigate.root"
+    deps: [Dep { name: "maps", caps: [] }, Dep { name: "people", caps: [] }, Dep { name: "vehicles", caps: [] }, Dep { name: "car_shape", caps: [] }, Dep { name: "physics", caps: [] }, Dep { name: "building", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

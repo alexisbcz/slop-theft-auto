@@ -113,6 +113,7 @@ Then run `make doctor` to check everything again.
 | `street` | Road, kerbs, signs and street furniture |
 | `heights` | A mannequin that walks and climbs |
 | `drive` | A car to get into, drive, damage and load |
+| `navigate` | A town with a map, a minimap and directions, on foot or by car |
 
 <details>
 <summary><b>Every other demo</b></summary>
@@ -203,7 +204,7 @@ No. It's an independent project, with no code or assets from their games.
 
 ## Docs
 
-[Working in this repo](AGENTS.md) · [How the engine works](docs/architecture.md) · [Making buildings](docs/buildings.md) · [Indoor light](docs/lighting.md) · [Finding what is slow](docs/performance.md) · [Assets and their licences](engine/assets/README.md)
+[Working in this repo](AGENTS.md) · [How the engine works](docs/architecture.md) · [Making buildings](docs/buildings.md) · [Maps and directions](docs/maps.md) · [Indoor light](docs/lighting.md) · [Finding what is slow](docs/performance.md) · [Assets and their licences](engine/assets/README.md)
 
 ## License
 
@@ -216,6 +217,6 @@ No. It's an independent project, with no code or assets from their games.
 | [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html), by Quaternius | The mannequin | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) | Textures for buildings | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | [Model of a car](https://github.com/SDX-LV/model_of_Saab_9000), by Sergejs (SDX-LV) | The car, cut into parts and without badges | [Apache 2.0](engine/assets/car/LICENSE-APACHE-2.0.txt) |
-| [Geist Mono](https://github.com/vercel/geist-font), by the Geist Project Authors | Letters on the screen | [SIL OFL 1.1](https://openfontlicense.org) |
+| [Geist and Geist Mono](https://github.com/vercel/geist-font), by the Geist Project Authors | Letters on the screen | [SIL OFL 1.1](https://openfontlicense.org) |
 
 [More about each asset](engine/assets/README.md)

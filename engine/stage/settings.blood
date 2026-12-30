@@ -1,16 +1,16 @@
 namespace stage
 
 /// What a key can be given to. The order is the order in saved settings: append, never renumber.
-pub const ACTIONS: [str; 10] = [
-    "FORWARD", "BACKWARD", "LEFT", "RIGHT", "JUMP / CLIMB", "SPRINT", "CROUCH", "WALK", "ACTION", "START AGAIN",
+pub const ACTIONS: [str; 11] = [
+    "FORWARD", "BACKWARD", "LEFT", "RIGHT", "JUMP / CLIMB", "SPRINT", "CROUCH", "WALK", "ACTION", "START AGAIN", "MAP",
 ]
-pub const ACTION_COUNT: u64 = 10
-const DEFAULT_KEYS: [u32; 10] = [KEY_W, KEY_S, KEY_A, KEY_D, SPACE, SHIFT_LEFT, KEY_C, KEY_X, KEY_E, KEY_R]
+pub const ACTION_COUNT: u64 = 11
+const DEFAULT_KEYS: [u32; 11] = [KEY_W, KEY_S, KEY_A, KEY_D, SPACE, SHIFT_LEFT, KEY_C, KEY_X, KEY_E, KEY_R, KEY_M]
 const FIRST_BUTTON: u64 = 4
-const ACTION_BUTTONS: [u32; 6] = [BUTTON_JUMP, BUTTON_SPRINT, BUTTON_CROUCH, BUTTON_WALK, BUTTON_ACTION, BUTTON_RESET]
+const ACTION_BUTTONS: [u32; 7] = [BUTTON_JUMP, BUTTON_SPRINT, BUTTON_CROUCH, BUTTON_WALK, BUTTON_ACTION, BUTTON_RESET, BUTTON_MAP]
 
 const SETTINGS_VERSION: u8 = 1
-const SETTINGS_BYTES: u64 = 18
+const SETTINGS_BYTES: u64 = 8
 
 /// What the player chose in the menu. Hosts keep it between visits without looking inside.
 @derive(Copy, Eq)
@@ -26,7 +26,7 @@ pub struct Settings {
     pub mouse: u32 = 100
     pub invert: bool = false
     pub layout: Layout = .Auto
-    pub keys: [u32; 10] = DEFAULT_KEYS
+    pub keys: [u32; 11] = DEFAULT_KEYS
 }
 
 /// Low, medium, high. Returns `None` for a mix the player made.
@@ -68,9 +68,23 @@ pub fn Settings.encode(s: Settings) -> std.bytes.Bytes {
     out
 }
 
+/// `wanted`, or the first letter that none of the first `count` actions uses.
+priv fn Settings.free_key(s: Settings, count: u64, wanted: u32) -> u32 {
+    let key = wanted
+    let next: u32 = 0
+    for _ in 0..=count {
+        let taken = false
+        for i in 0..count { if s.keys[i] == key { taken = true } }
+        if !taken { return key }
+        key = next
+        next += 1
+    }
+    key
+}
+
 /// Anything unknown or out of range gives the defaults: a saved file must never stop a demo.
 pub fn Settings.decode(b: [u8]) -> Settings {
-    if b.len() != SETTINGS_BYTES || b[0] != SETTINGS_VERSION { return Settings {} }
+    if b.len() < SETTINGS_BYTES || b.len() > SETTINGS_BYTES + ACTION_COUNT || b[0] != SETTINGS_VERSION { return Settings {} }
     let s = Settings {
         scale: b[1].to_u32(),
         shadows: b[2].to_u32(),
@@ -85,7 +99,10 @@ pub fn Settings.decode(b: [u8]) -> Settings {
             _ => .Auto
         },
     }
-    for i in 0..ACTION_COUNT { s.keys[i] = b[8 + i].to_u32() }
+    // Settings saved before an action existed have no key for it. It gets the usual one, unless that is taken.
+    let saved = b.len() - SETTINGS_BYTES
+    for i in 0..saved { s.keys[i] = b[SETTINGS_BYTES + i].to_u32() }
+    for i in saved..ACTION_COUNT { s.keys[i] = s.free_key(saved, s.keys[i]) }
     let good = s.scale >= 50 && s.scale <= 100 && s.shadows <= 2 && s.contact <= 2
         && s.view >= 70 && s.view <= 140 && s.mouse >= 10 && s.mouse <= 250
     if good { s } else { Settings {} }

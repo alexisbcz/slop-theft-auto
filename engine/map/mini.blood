@@ -1,0 +1,175 @@
+namespace maps
+
+/// The small map in the bottom left corner, with the next turn above it.
+@derive(Copy)
+pub struct Mini {
+    /// Screen units per metre, and the way that is up. Both glide.
+    pub scale: f32
+    up: f32
+    lean: f32
+    /// 0 is small, 1 is large.
+    size: f32
+    pub large: bool
+    /// North stays up instead of the way ahead.
+    pub north_up: bool
+}
+
+/// Who the map is about.
+@derive(Copy)
+pub struct Traveller {
+    pub at: math.Vec2
+    /// The way they face, and the way the picture looks, both around the vertical.
+    pub yaw: f32
+    pub look: f32
+    /// Metres per second.
+    pub speed: f32
+    pub travel: Travel
+}
+
+pub fn Mini.new(yaw: f32) -> Mini { Mini { scale: 1.6, up: yaw, lean: 0.0, size: 0.0, large: false, north_up: false } }
+
+priv fn wrap(angle: f32) -> f32 { std.f32.rem_euclid(angle + std.f32.PI, std.f32.TAU) - std.f32.PI }
+
+pub fn Mini.tick(mut m: Mini, t: Traveller) {
+    let driving = t.travel == .Car
+    // The faster, the further ahead.
+    let near: f32 = if driving { 1.75 - std.num.clamp(t.speed / 22.0, 0.0, 1.0) * 0.75 } else { 2.5 }
+    if m.large { near = near * 0.62 }
+    m.scale += (near - m.scale) * 0.045
+    m.size += ((if m.large { 1.0 } else { 0.0 }) - m.size) * 0.16
+    let up = if m.north_up { std.f32.PI } else { t.look }
+    m.up = wrap(m.up + wrap(up - m.up) * 0.22)
+    m.lean += ((if driving && !m.north_up { 0.62 } else { 0.0 }) - m.lean) * 0.06
+}
+
+/// Left, top, width and height.
+pub fn Mini.frame(m: Mini) -> (f32, f32, f32, f32) {
+    let (w, h) = (350.0 + 170.0 * m.size, 232.0 + 168.0 * m.size)
+    (48.0, stage.SCREEN_HEIGHT - 48.0 - h, w, h)
+}
+
+pub fn Mini.lens(m: Mini, t: Traveller) -> Lens {
+    let (left, top, width, height) = m.frame()
+    // More of what lies ahead than of what is behind.
+    let ahead = m.lean / 0.62 * 0.20 * height
+    Lens { middle: t.at, x: left + width * 0.5, y: top + height * 0.5 + ahead, scale: m.scale, up: m.up, lean: m.lean, left, top, width, height, relief: 0.5 }
+}
+
+pub fn Mini.draw(m: Mini, a: Atlas, mut f: stage.Frame, t: Traveller, guide: Guide, pins: Vec<math.Vec2>, style: Style) {
+    let (left, top, width, height) = m.frame()
+    let k = style.look()
+    let lens = m.lens(t)
+    let plain = stage.Ink {}
+    plain.haze(mut f, left - 2.0, top + 4.0, width + 4.0, height, 26.0, 16.0, BLACK.alpha(0.45))
+    let ink = f.window(left, top, width, height, 24.0, k.field)
+    a.paint(mut f, ink, lens, k, guide, Detail { names: m.size > 0.5, letters: 14.0, sign: 11.0 })
+    for p in pins {
+        let s = lens.see(p, 0.0)
+        if lens.shows(p, 0.0) { draw_pin(ink, mut f, s.x, s.y, 9.0, stage.Color.hex(PIN)) }
+    }
+    if guide.goal is .Some(goal) {
+        let (x, y, off) = on_edge(lens, goal, 20.0)
+        if off {
+            // Out of view: a mark on the edge, in its direction.
+            ink.disc(mut f, x, y, 13.0, WHITE)
+            ink.disc(mut f, x, y, 10.5, k.route)
+            ink.disc(mut f, x, y, 4.0, WHITE)
+        } else {
+            draw_pin(ink, mut f, x, y, 13.0, k.route)
+        }
+    }
+    let me = lens.see(t.at, 0.0)
+    draw_self(ink, mut f, me.x, me.y, 13.0, wrap(m.up - t.yaw))
+    // North, always on the edge.
+    let (nx, ny, _) = on_edge(lens, plus(t.at, at(0.0, -5000.0)), 16.0)
+    ink.disc(mut f, nx, ny, 12.0, stage.Color.hex(0x17181c).alpha(0.88))
+    ink.turned_words(mut f, "N", nx, ny, 16.0, 0.0, 0.0, WHITE)
+    ink.rim(mut f, left, top, width, height, 24.0, 2.5, WHITE.alpha(0.75))
+    m.draw_road(a, mut f, t)
+    m.draw_guide(a, mut f, guide)
+}
+
+/// Where a place is on the small map. One that is out of view goes to the edge, and the last value says so.
+priv fn on_edge(lens: Lens, p: math.Vec2, room: f32) -> (f32, f32, bool) {
+    let s = lens.see(p, 0.0)
+    let (left, right) = (lens.left + room, lens.left + lens.width - room)
+    let (top, bottom) = (lens.top + room, lens.top + lens.height - room)
+    if s.x >= left && s.x <= right && s.y >= top && s.y <= bottom { return (s.x, s.y, false) }
+    // By its direction, since things behind the eye have no place on the screen.
+    let u = heading(lens.up)
+    let d = less(p, lens.middle)
+    let (dx, dy) = (along(d, right_of(u)), -along(d, u) * std.f32.cos(lens.lean))
+    let kx = if dx > 0.001 { (right - lens.x) / dx } else if dx < -0.001 { (left - lens.x) / dx } else { 1e9 }
+    let ky = if dy > 0.001 { (bottom - lens.y) / dy } else if dy < -0.001 { (top - lens.y) / dy } else { 1e9 }
+    let k = std.num.min(kx, ky)
+    (lens.x + dx * k, lens.y + dy * k, true)
+}
+
+/// The street and part of town, on a strip along the bottom, and the speed that is allowed.
+pub fn Mini.draw_road(m: Mini, a: Atlas, mut f: stage.Frame, t: Traveller) {
+    let (left, top, width, height) = m.frame()
+    let .Some(spot) = a.nearest_road(t.at) else { return }
+    let street = a.links[spot.link].street
+    let plain = stage.Ink {}
+    let name = if spot.far < 22.0 { a.streets[street].name.clone() } else { a.district(t.at) }
+    let size = fitting(name, 19.0, width - 60.0)
+    let wide = stage.words_width(name, size) + 28.0
+    plain.panel(mut f, left + 12.0, top + height - 44.0, wide, 32.0, 16.0, stage.Color.hex(DARK).alpha(0.82))
+    f.words(name, left + 26.0, top + height - 28.0 - size * 0.65, size, WHITE, .Left)
+    if t.travel == .Car && spot.far < 22.0 {
+        let limit = a.streets[street].class.sign()
+        let (x, y) = (left + width - 34.0, top + height - 34.0)
+        let fast = t.speed * 3.6 > limit.to_f32() + 6.0
+        plain.disc(mut f, x, y, 22.0, stage.Color.hex(0xd8232a))
+        plain.disc(mut f, x, y, 17.0, if fast { stage.Color.hex(0xffd9d6) } else { WHITE })
+        f.words("${limit}", x, y - 13.0, 20.0, stage.Color.hex(0x17181c), .Center)
+    }
+}
+
+/// The largest size, up to `most`, at which a line fits.
+priv fn fitting(text: str, most: f32, room: f32) -> f32 {
+    let wide = stage.words_width(text, most)
+    if wide <= room { most } else { most * room / wide }
+}
+
+/// The next turn, how far it is, and when the traveller will be there.
+pub fn Mini.draw_guide(m: Mini, a: Atlas, mut f: stage.Frame, guide: Guide) {
+    let (left, top, width, _) = m.frame()
+    let plain = stage.Ink {}
+    if guide.arrived < 5.0 {
+        let fade = std.num.clamp(std.num.min(guide.arrived * 5.0, (5.0 - guide.arrived) * 2.0), 0.0, 1.0)
+        plain.panel(mut f, left, top - 78.0, width, 64.0, 20.0, stage.Color.hex(0x1f8a4c).alpha(0.95 * fade))
+        f.words("You have arrived", left + 24.0, top - 78.0 + 16.0, 24.0, WHITE.alpha(fade), .Left)
+        f.words(guide.name, left + width - 24.0, top - 78.0 + 20.0, fitting(guide.name, 17.0, width - 250.0), WHITE.alpha(0.8 * fade), .Right)
+        return
+    }
+    let .Some(r) = guide.route else { return }
+    let .Some(n) = guide.next() else { return }
+    let s = r.steps[n]
+    let y = top - 134.0
+    let metres = s.at - guide.along
+    let soon = metres < 60.0
+    let green = stage.Color.hex(if soon { 0x1668e8 } else { DARK })
+    plain.haze(mut f, left, y + 4.0, width, 116.0, 20.0, 12.0, BLACK.alpha(0.35))
+    plain.panel(mut f, left, y, width, 120.0, 20.0, green.alpha(0.94))
+    s.draw(mut f, left + 48.0, y + 42.0, 25.0, WHITE)
+    f.words(distance_text(metres), left + 92.0, y + 10.0, 30.0, WHITE, .Left)
+    let what = if s.turn == .Arrive { if guide.name.is_empty() { s.words() } else { guide.name.clone() } } else if s.turn == .Roundabout { "Exit ${s.exit}, ${a.streets[s.street].name}" } else { a.streets[s.street].name.clone() }
+    f.words(what, left + 92.0, y + 46.0, fitting(what, 19.0, width - 112.0), WHITE.alpha(0.88), .Left)
+    // When two turns follow each other quickly, the second one is shown as well.
+    if n + 1 < r.steps.len() && r.steps[n + 1].at - s.at < 70.0 {
+        f.words("then", left + width - 58.0, y + 16.0, 15.0, WHITE.alpha(0.6), .Right)
+        r.steps[n + 1].draw(mut f, left + width - 34.0, y + 27.0, 12.0, WHITE.alpha(0.85))
+    }
+    plain.panel(mut f, left + 16.0, y + 80.0, width - 32.0, 1.5, 0.7, WHITE.alpha(0.18))
+    if guide.changed < 2.5 {
+        f.words("New route found", left + 24.0, y + 89.0, 17.0, stage.Color.hex(0xffd25e), .Left)
+    } else {
+        f.words(time_text(guide.seconds_left()), left + 24.0, y + 89.0, 17.0, stage.Color.hex(0x86e0a4), .Left)
+    }
+    f.words(distance_text(guide.metres_left()), left + width - 24.0, y + 89.0, 17.0, WHITE.alpha(0.75), .Right)
+}
+
+const DARK: u32 = 0x17191e
+/// The colour of the player's own pins.
+const PIN: u32 = 0x9b5de5

@@ -1,0 +1,135 @@
+namespace maps
+
+/// Off the route for this many seconds before a new one is worked out, and how far away that is.
+const PATIENCE: f32 = 0.7
+const ASTRAY: f32 = 20.0
+/// Close enough to have arrived, by car and on foot.
+const THERE: f32 = 16.0
+const THERE_ON_FOOT: f32 = 5.0
+const TICK: f32 = 1.0 / 60.0
+
+/// Leads the way: keeps to the route, says what comes next, and finds a new way when the driver goes another one.
+pub struct Guide {
+    pub route: Option<Route>
+    pub goal: Option<math.Vec2>
+    pub name: str
+    pub travel: Travel
+    /// Metres of the route that are behind.
+    pub along: f32
+    /// Seconds since the last arrival and since the route was last changed on the way.
+    pub arrived: f32
+    pub changed: f32
+    astray: f32
+}
+
+pub fn Guide.new() -> Guide {
+    Guide { route: .None, goal: .None, name: "", travel: .Car, along: 0.0, arrived: 1e6, changed: 1e6, astray: 0.0 }
+}
+
+/// Starts to lead somewhere. `ahead` is the way the traveller goes, if they go anywhere.
+pub fn Guide.go(mut g: Guide, a: Atlas, from: math.Vec2, ahead: Option<math.Vec2>, goal: math.Vec2, name: str) {
+    g.goal = .Some(goal)
+    g.name = name.clone()
+    g.arrived = 1e6
+    g.changed = 1e6
+    g.find(a, from, ahead)
+}
+
+pub fn Guide.stop(mut g: Guide) {
+    g.goal = .None
+    g.route = .None
+    g.name = ""
+}
+
+pub fn Guide.find(mut g: Guide, a: Atlas, from: math.Vec2, ahead: Option<math.Vec2>) {
+    g.along = 0.0
+    g.astray = 0.0
+    let .Some(goal) = g.goal else { return }
+    g.route = a.route(from, ahead, goal, g.travel)
+}
+
+/// Once per tick, with the place, heading and speed of whoever is led.
+pub fn Guide.tick(mut g: Guide, a: Atlas, from: math.Vec2, ahead: math.Vec2, speed: f32, travel: Travel) {
+    g.arrived += TICK
+    g.changed += TICK
+    let .Some(goal) = g.goal else { return }
+    let way: Option<math.Vec2> = if speed > 1.0 { .Some(ahead) } else { .None }
+    if travel != g.travel {
+        g.travel = travel
+        g.find(a, from, way)
+    }
+    let away: f32 = 1e9
+    let left: f32 = 1e9
+    if g.route is .Some(r) {
+        // Only a stretch around the last place counts, since a route may pass the same street twice.
+        let i = r.piece(std.num.max(g.along - 15.0, 0.0))
+        let next = g.along
+        while i + 1 < r.points.len() && r.marks[i] < g.along + 60.0 {
+            let u = share_on(from, r.points[i], r.points[i + 1])
+            let off = far(from, between(r.points[i], r.points[i + 1], u))
+            if off < away - 0.01 {
+                away = off
+                next = r.marks[i] + (r.marks[i + 1] - r.marks[i]) * u
+            }
+            i += 1
+        }
+        if away < ASTRAY { g.along = next }
+        left = r.long() - g.along
+    }
+    let close = if travel == .Car { THERE } else { THERE_ON_FOOT }
+    if far(from, goal) < close || (left < 3.0 && away < ASTRAY && speed < 3.0) {
+        g.arrived = 0.0
+        g.goal = .None
+        g.route = .None
+        return
+    }
+    // On foot people cut corners, so they may stray further.
+    if away > (if travel == .Car { ASTRAY } else { ASTRAY * 1.5 }) { g.astray += TICK } else { g.astray = 0.0 }
+    if g.astray > PATIENCE {
+        g.find(a, from, way)
+        g.changed = 0.0
+    }
+}
+
+/// The number of the next step, if there is one.
+pub fn Guide.next(g: Guide) -> Option<u64> {
+    let .Some(r) = g.route else { return .None }
+    for i in 0..r.steps.len() { if r.steps[i].at > g.along - 2.0 { return .Some(i) } }
+    .None
+}
+
+pub fn Guide.metres_left(g: Guide) -> f32 { if g.route is .Some(r) { std.num.max(r.long() - g.along, 0.0) } else { 0.0 } }
+
+pub fn Guide.seconds_left(g: Guide) -> f32 { if g.route is .Some(r) { std.num.max(r.seconds() - r.time(g.along), 0.0) } else { 0.0 } }
+
+/// A distance as a sign would give it.
+pub fn distance_text(metres: f32) -> str {
+    let m = std.num.max(metres, 0.0)
+    if m >= 995.0 {
+        let tenths = (m / 100.0 + 0.5).to_u64()
+        return "${tenths / 10}.${tenths % 10} km"
+    }
+    if m >= 300.0 { return "${(m / 50.0 + 0.5).to_u64() * 50} m" }
+    "${(m / 10.0 + 0.5).to_u64() * 10} m"
+}
+
+pub fn time_text(seconds: f32) -> str {
+    if seconds < 50.0 { return "< 1 min" }
+    "${(seconds / 60.0 + 0.5).to_u64()} min"
+}
+
+/// What a step asks for, without the name of the street.
+pub fn Step.words(s: Step) -> str {
+    match s.turn {
+        .Straight => "Straight on"
+        .SlightLeft => "Keep left"
+        .SlightRight => "Keep right"
+        .Left => "Turn left"
+        .Right => "Turn right"
+        .SharpLeft => "Sharp left"
+        .SharpRight => "Sharp right"
+        .Around => "Turn around"
+        .Roundabout => "Roundabout, exit ${s.exit}"
+        .Arrive => if s.angle > 0.4 { "Arrive, on the right" } else if s.angle < -0.4 { "Arrive, on the left" } else { "Arrive" }
+    }
+}

@@ -1,0 +1,600 @@
+namespace navigate
+
+// A town made from a few hand-placed avenues along a river. Blocks between them are cut in two, again and again, until they
+// have the size of a real block. Every cut is a new street, so all streets meet properly.
+
+/// A wall that nobody passes, from one place to another.
+@derive(Copy)
+pub struct Wall {
+    pub a: math.Vec2
+    pub b: math.Vec2
+    pub thick: f32
+    /// A house, and not only a parapet or a fence.
+    pub house: bool = false
+}
+
+pub struct Town {
+    pub map: maps.Atlas
+    pub walls: Vec<Wall>
+    /// The road over dry ground, and the bridges, each a ring without dents.
+    pub asphalt: Vec<Vec<math.Vec2>>
+    /// Edges of the water, with the water on the right.
+    pub banks: Vec<(math.Vec2, math.Vec2)>
+    pub fields: Vec<Vec<math.Vec2>>
+    pub start: math.Vec2
+    pub start_yaw: f32
+    pub rounds: Vec<Round>
+}
+
+/// A roundabout: its middle, and the middle of its road.
+@derive(Copy)
+pub struct Round {
+    pub node: u64
+    pub at: math.Vec2
+    pub radius: f32
+}
+
+const COLUMNS: u64 = 6
+/// Where the avenues begin in the north, cross the river, and end in the south.
+const NORTH: [(f32, f32); 7] = [(-560.0, -400.0), (-372.0, -440.0), (-200.0, -455.0), (10.0, -450.0), (250.0, -440.0), (452.0, -420.0), (585.0, -380.0)]
+const RIVER: [(f32, f32); 7] = [(-600.0, 70.0), (-395.0, 10.0), (-185.0, -45.0), (30.0, -70.0), (235.0, -25.0), (430.0, 40.0), (610.0, 75.0)]
+const SOUTH: [(f32, f32); 7] = [(-575.0, 420.0), (-410.0, 450.0), (-170.0, 470.0), (45.0, 465.0), (215.0, 455.0), (400.0, 440.0), (570.0, 400.0)]
+/// How far north and south the two boulevards run, as a share of the way from the river.
+const UPPER: [f32; 7] = [0.52, 0.50, 0.46, 0.47, 0.52, 0.55, 0.50]
+const LOWER: [f32; 7] = [0.50, 0.46, 0.48, 0.52, 0.50, 0.47, 0.50]
+const BRIDGED: [bool; 7] = [true, true, false, true, false, true, true]
+/// From the middle of the river to the quay roads, and from those to the water.
+const QUAY: f32 = 36.0
+const BANK: f32 = 10.0
+/// Crossings are at least this far apart.
+const APART: f32 = 34.0
+const DEEP: f32 = 12.5
+const FAR_OFF: f32 = 900.0
+
+/// The plan while it grows. A face is the ring of nodes around a block, clockwise on the map.
+priv struct Plan {
+    map: maps.Atlas
+    faces: Vec<Vec<u64>>
+    chance: Chance
+    named: u64
+}
+
+priv fn p2(p: (f32, f32)) -> math.Vec2 { maps.at(p.0, p.1) }
+
+pub fn Plan.node(mut p: Plan, at: math.Vec2) -> u64 {
+    p.map.nodes.push(maps.Node { at })
+    p.map.nodes.len() - 1
+}
+
+pub fn Plan.street(mut p: Plan, name: str, class: maps.Class) -> u64 {
+    let width: f32 = match class { .Avenue => 15.0, .Street => 10.5, .Lane => 7.0 }
+    p.map.streets.push(maps.Street { name: name.clone(), class, width, chain: [] })
+    p.map.streets.len() - 1
+}
+
+pub fn Plan.link(mut p: Plan, street: u64, from: u64, to: u64, bridge: bool) { p.map.links.push(maps.Link { from, to, street, bridge }) }
+
+pub fn Plan.at(p: Plan, n: u64) -> math.Vec2 { p.map.nodes[n].at }
+
+pub fn Plan.ring(p: Plan, face: u64) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for n in p.faces[face] { out.push(p.map.nodes[n].at) }
+    out
+}
+
+pub fn Plan.between(p: Plan, a: u64, b: u64) -> Option<u64> {
+    for i in 0..p.map.links.len() {
+        let l = p.map.links[i]
+        if (l.from == a && l.to == b) || (l.from == b && l.to == a) { return .Some(i) }
+    }
+    .None
+}
+
+/// A node on the road between two neighbours. One that is already near is used again.
+pub fn Plan.split(mut p: Plan, a: u64, b: u64, spot: math.Vec2) -> u64 {
+    if maps.far(p.at(a), spot) < APART || maps.far(p.at(b), spot) < APART { return if maps.far(p.at(a), spot) < maps.far(p.at(b), spot) { a } else { b } }
+    let .Some(i) = p.between(a, b) else { return a }
+    let n = p.node(spot)
+    let old = p.map.links[i]
+    p.map.links[i].to = n
+    p.map.links.push(maps.Link { from: n, ..old })
+    for f in 0..p.faces.len() {
+        let count = p.faces[f].len()
+        for k in 0..count {
+            let (x, y) = (p.faces[f][k], p.faces[f][(k + 1) % count])
+            if (x == a && y == b) || (x == b && y == a) {
+                let next: Vec<u64> = []
+                for m in 0..count {
+                    next.push(p.faces[f][m])
+                    if m == k { next.push(n) }
+                }
+                p.faces[f] = move next
+                break
+            }
+        }
+    }
+    n
+}
+
+/// Cuts a block in two with a road between two of its nodes. Says whether that was possible.
+pub fn Plan.divide(mut p: Plan, face: u64, a: u64, b: u64, street: u64) -> bool {
+    let ring = p.faces[face].clone()
+    let n = ring.len()
+    let from = n
+    let to = n
+    for i in 0..n {
+        if ring[i] == a { from = i }
+        if ring[i] == b { to = i }
+    }
+    if a == b || from == n || to == n { return false }
+    let first: Vec<u64> = []
+    let i = from
+    while i != to {
+        first.push(ring[i])
+        i = (i + 1) % n
+    }
+    first.push(b)
+    let second: Vec<u64> = []
+    i = to
+    while i != from {
+        second.push(ring[i])
+        i = (i + 1) % n
+    }
+    second.push(a)
+    if first.len() < 3 || second.len() < 3 { return false }
+    for half in [first.clone(), second.clone()] {
+        let points: Vec<math.Vec2> = []
+        for m in half { points.push(p.at(m)) }
+        // Too thin to build on.
+        if maps.area(points) < 1500.0 { return false }
+    }
+    p.faces[face] = move first
+    p.faces.push(move second)
+    p.link(street, a, b, false)
+    true
+}
+
+/// The next name nobody has yet.
+pub fn Plan.name(mut p: Plan) -> str {
+    p.named += 1
+    let n = p.named * 29
+    if p.named <= ROADS.len() { return ROADS[n % ROADS.len()].clone() }
+    // The same names again, for smaller ways.
+    ROADS[n % ROADS.len()].replace("Rue", "Passage")
+}
+
+/// A road straight across a block from the middle of its longest side.
+pub fn Plan.halve(mut p: Plan, face: u64) -> bool {
+    let ring = p.ring(face)
+    let n = ring.len()
+    // Sides may hold several nodes that lie in one line.
+    let corners: Vec<u64> = []
+    for i in 0..n {
+        if maps.turn_between(maps.less(ring[i], ring[(i + n - 1) % n]), maps.less(ring[(i + 1) % n], ring[i])).abs() > 0.15 { corners.push(i) }
+    }
+    if corners.len() < 3 { return false }
+    let (from, to) = (ring[0], ring[0])
+    for c in 0..corners.len() {
+        let (a, b) = (ring[corners[c]], ring[corners[(c + 1) % corners.len()]])
+        if maps.far(a, b) > maps.far(from, to) {
+            from = a
+            to = b
+        }
+    }
+    let long = maps.far(from, to)
+    let area = maps.area(ring)
+    let start = maps.between(from, to, p.chance.from(0.40, 0.60))
+    let bend = p.chance.from(-0.13, 0.13)
+    let inwards = maps.right_of(maps.unit(maps.less(to, from)))
+    let (s, c) = std.f32.sin_cos(bend)
+    let way = maps.at(inwards.x * c - inwards.y * s, inwards.x * s + inwards.y * c)
+    // Where it leaves again.
+    let leaves: Option<(u64, math.Vec2)> = .None
+    let begins: Option<u64> = .None
+    let furthest: f32 = 5.0
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n])
+        let side = maps.less(b, a)
+        if maps.far(start, maps.between(a, b, maps.share_on(start, a, b))) < 0.5 { begins = .Some(i) }
+        let across = maps.aside(way, side)
+        if across.abs() < 0.0001 { continue }
+        let t = maps.aside(maps.less(a, start), side) / across
+        let u = maps.aside(maps.less(a, start), way) / across
+        if t > furthest && u >= 0.0 && u <= 1.0 {
+            furthest = t
+            leaves = .Some((i, maps.between(a, b, u)))
+        }
+    }
+    let .Some(i) = begins else { return false }
+    let .Some((j, end)) = leaves else { return false }
+    let nodes = p.faces[face].clone()
+    let a = p.split(nodes[i], nodes[(i + 1) % n], start)
+    let b = p.split(nodes[j], nodes[(j + 1) % n], end)
+    // Two nodes of the same side would only double the road that is there.
+    if maps.along(maps.unit(maps.less(p.at(b), p.at(a))), inwards) < 0.5 { return false }
+    let class = if area > 30000.0 || long > 260.0 { maps.Class.Street } else { maps.Class.Lane }
+    let street = p.street("", class)
+    if !p.divide(face, a, b, street) {
+        p.map.streets.truncate(street)
+        return false
+    }
+    p.map.streets[street].name = p.name()
+    true
+}
+
+pub fn Town.new(seed: u32) -> Town {
+    let p = Plan { map: maps.Atlas.new(), faces: [], chance: Chance { state: seed * 9176 + 77 }, named: 0 }
+    let t = Town { map: maps.Atlas.new(), walls: [], asphalt: [], banks: [], fields: [], start: maps.at(0.0, 0.0), start_yaw: 0.0, rounds: [] }
+    let ring = p.street("Boulevard de Ceinture", .Avenue)
+    let coast = p.street("Promenade des Sardines", .Avenue)
+    let upper = p.street("Boulevard des Capucins", .Avenue)
+    let lower = p.street("Boulevard Barbizon", .Avenue)
+    let north_quay = p.street("Quai des Brumes", .Street)
+    let south_quay = p.street("Quai aux Fleurs", .Street)
+    let names = ["", "Avenue du Phare", "Rue Cardinale", "Avenue de la République", "Rue de Bellefeuille", "Avenue Marguerite", ""]
+    let rows: Vec<[u64; 6]> = []
+    for i in 0..=COLUMNS {
+        let (top, bend, bottom) = (p2(NORTH[i]), p2(RIVER[i]), p2(SOUTH[i]))
+        let north = maps.plus(bend, maps.times(maps.unit(maps.less(top, bend)), QUAY))
+        let south = maps.plus(bend, maps.times(maps.unit(maps.less(bottom, bend)), QUAY))
+        let own = [
+            p.node(top), p.node(maps.between(north, top, UPPER[i])), p.node(north),
+            p.node(south), p.node(maps.between(south, bottom, LOWER[i])), p.node(bottom),
+        ]
+        let street = if i == 0 { coast } else if i == COLUMNS { ring } else { p.street(names[i], if i % 2 == 1 { .Avenue } else { .Street }) }
+        for k in 0..5u64 { if k != 2 || BRIDGED[i] { p.link(street, own[k], own[k + 1], k == 2) } }
+        rows.push(own)
+        if i == 0 { continue }
+        let west = rows[i - 1]
+        for (k, along) in [(0u64, ring), (1, upper), (2, north_quay), (3, south_quay), (4, lower), (5, ring)] { p.link(along, west[k], own[k], false) }
+        for k in [0u64, 1, 3, 4] { p.faces.push([west[k], own[k], own[k + 1], west[k + 1]]) }
+    }
+    t.shores(p, rows)
+    // Six roads meet at the great roundabout.
+    let star = rows[3][1]
+    for (from, to, share, name) in [(rows[2][0], rows[3][0], 0.32f32, "Avenue des Marronniers"), (rows[4][2], rows[3][2], 0.30, "Avenue du Zinc")] {
+        let spot = maps.between(p.at(from), p.at(to), share)
+        let end = p.split(from, to, spot)
+        let street = p.street(name, .Avenue)
+        for f in 0..p.faces.len() { if p.faces[f].contains(end) && p.faces[f].contains(star) && p.divide(f, end, star, street) { break } }
+    }
+    let rounds = [Round { node: star, at: p.at(star), radius: 25.0 }, Round { node: rows[4][4], at: p.at(rows[4][4]), radius: 17.0 }, Round { node: rows[1][1], at: p.at(rows[1][1]), radius: 17.0 }]
+    let garden = maps.at(-290.0, 95.0)
+    let green = maps.at(330.0, -300.0)
+    let f: u64 = 0
+    while f < p.faces.len() {
+        let points = p.ring(f)
+        let area = maps.area(points)
+        let limit = if maps.inside(points, garden) { 60000.0 } else if maps.inside(points, green) { 15000.0 } else { p.chance.from(7000.0, 11500.0) }
+        // Look at the first half again. The other one waits at the end of the list.
+        if area > limit && p.halve(f) { continue }
+        f += 1
+    }
+    for f in 0..p.faces.len() { t.build_block(mut p, f, rounds, garden, green) }
+    for r in rounds { p.open_round(r) }
+    p.map.finish()
+    p.one_ways([north_quay, south_quay])
+    t.map.streets = p.map.streets.clone()
+    t.map.nodes = p.map.nodes.clone()
+    t.map.links = p.map.links.clone()
+    t.map.finish()
+    for r in rounds { t.rounds.push(r) }
+    for r in rounds {
+        let island: Vec<math.Vec2> = []
+        for i in 0..24u64 {
+            let (s, c) = std.f32.sin_cos(i.to_f32() / 24.0 * std.f32.TAU)
+            island.push(maps.plus(r.at, maps.at(c * (r.radius - 5.5), s * (r.radius - 5.5))))
+        }
+        t.map.ground.push(maps.Patch.new(.Square, move island))
+    }
+    t.plant(mut p.chance)
+    t.furnish(mut p.chance)
+    t.start = maps.at(0.0, 0.0)
+    // On the right side of an avenue in the south.
+    let (a, b) = (t.map.nodes[rows[3][5]].at, t.map.nodes[rows[3][4]].at)
+    let way = maps.unit(maps.less(b, a))
+    t.start = maps.plus(maps.plus(a, maps.times(way, 42.0)), maps.times(maps.right_of(way), 3.4))
+    t.start_yaw = std.f32.atan2(way.x, way.y)
+    t.map.districts = [
+        maps.District { name: "Port-Sardine", at: maps.at(-470.0, 240.0) }, maps.District { name: "Les Falaises", at: maps.at(-470.0, -210.0) },
+        maps.District { name: "Bellefeuille", at: maps.at(-160.0, -300.0) }, maps.District { name: "Le Zinc", at: maps.at(130.0, -190.0) },
+        maps.District { name: "Haute-Écluse", at: maps.at(440.0, -200.0) }, maps.District { name: "Rive aux Fleurs", at: maps.at(-60.0, 170.0) },
+        maps.District { name: "Barbizon", at: maps.at(110.0, 350.0) }, maps.District { name: "Marguerite", at: maps.at(430.0, 260.0) },
+    ]
+    t
+}
+
+/// Water, beach, fields, and the dry ground between them.
+pub fn Town.shores(mut t: Town, p: Plan, rows: Vec<[u64; 6]>) {
+    let last = rows.len() - 1
+    let hull: Vec<math.Vec2> = []
+    for r in rows { for n in [r[0], r[5]] { hull.push(p.at(n)) } }
+    // Edges of the water on each avenue, north first.
+    let wet: Vec<(math.Vec2, math.Vec2)> = []
+    for i in 0..rows.len() {
+        let (a, b) = (p.at(rows[i][2]), p.at(rows[i][3]))
+        let way = maps.unit(maps.less(b, a))
+        wet.push((maps.plus(a, maps.times(way, BANK)), maps.less(b, maps.times(way, BANK))))
+    }
+    let g: Vec<maps.Patch> = []
+    // The coast in two pieces, since it bends at the river mouth. Everything reaches far out of the picture.
+    let (top, bottom) = (p.at(rows[0][0]), p.at(rows[0][5]))
+    let bend = maps.between(wet[0].0, wet[0].1, 0.5)
+    let (north, south) = (maps.plus(top, maps.at(30.0, -FAR_OFF)), maps.plus(bottom, maps.at(20.0, FAR_OFF)))
+    let line = [north, top, bend, bottom, south]
+    for i in 0..4u64 {
+        let (a, b) = (line[i], line[i + 1])
+        g.push(maps.Patch.new(.Sand, [maps.plus(a, maps.at(-62.0, 0.0)), maps.plus(a, maps.at(-12.0, 0.0)), maps.plus(b, maps.at(-12.0, 0.0)), maps.plus(b, maps.at(-62.0, 0.0))]))
+        g.push(maps.Patch.new(.Water, [maps.plus(a, maps.at(-FAR_OFF, 0.0)), maps.plus(a, maps.at(-55.0, 0.0)), maps.plus(b, maps.at(-55.0, 0.0)), maps.plus(b, maps.at(-FAR_OFF, 0.0))]))
+        t.walls.push(Wall { a: maps.plus(a, maps.at(-15.0, 0.0)), b: maps.plus(b, maps.at(-15.0, 0.0)), thick: 1.0 })
+    }
+    g.push(maps.Patch.new(.Land, widened(maps.wrapped(hull), 13.0)))
+    let west = maps.at(-70.0, 0.0)
+    let east = maps.at(FAR_OFF, 60.0)
+    g.push(maps.Patch.new(.Water, [maps.plus(wet[0].0, west), wet[0].0, wet[0].1, maps.plus(wet[0].1, west)]))
+    t.banks.push((maps.plus(wet[0].0, west), wet[0].0))
+    t.banks.push((wet[0].1, maps.plus(wet[0].1, west)))
+    for i in 0..last {
+        g.push(maps.Patch.new(.Water, [wet[i].0, wet[i + 1].0, wet[i + 1].1, wet[i].1]))
+        t.banks.push((wet[i].0, wet[i + 1].0))
+        t.banks.push((wet[i + 1].1, wet[i].1))
+        t.asphalt.push([p.at(rows[i][0]), p.at(rows[i + 1][0]), wet[i + 1].0, wet[i].0])
+        t.asphalt.push([wet[i].1, wet[i + 1].1, p.at(rows[i + 1][5]), p.at(rows[i][5])])
+        for (k, up) in [(0u64, -1.0f32), (5, 1.0)] {
+            let (a, b) = (p.at(rows[i][k]), p.at(rows[i + 1][k]))
+            let (c, d) = (maps.plus(a, maps.at(0.0, 13.0 * up)), maps.plus(b, maps.at(0.0, 13.0 * up)))
+            let (e, h) = (maps.plus(a, maps.at(0.0, FAR_OFF * up)), maps.plus(b, maps.at(0.0, FAR_OFF * up)))
+            t.asphalt.push(clockwise([a, b, d, c]))
+            t.fields.push(clockwise([c, d, h, e]))
+            t.walls.push(Wall { a: c, b: d, thick: 1.0 })
+        }
+    }
+    g.push(maps.Patch.new(.Water, [wet[last].0, maps.plus(wet[last].0, east), maps.plus(wet[last].1, east), wet[last].1]))
+    t.banks.push((wet[last].0, maps.plus(wet[last].0, east)))
+    t.banks.push((maps.plus(wet[last].1, east), wet[last].1))
+    // East of the last avenue, on both sides of the river, and the strip along the coast.
+    for (near, end, up) in [(wet[last].0, p.at(rows[last][0]), -1.0f32), (wet[last].1, p.at(rows[last][5]), 1.0)] {
+        let out = maps.at(13.0, 0.0)
+        t.asphalt.push(clockwise([near, end, maps.plus(end, out), maps.plus(near, out)]))
+        let corner = maps.plus(end, maps.at(0.0, 13.0 * up))
+        t.asphalt.push(clockwise([end, corner, maps.plus(corner, out), maps.plus(end, out)]))
+        t.fields.push(clockwise([maps.plus(near, out), maps.plus(corner, out), maps.plus(corner, east), maps.plus(near, east)]))
+        t.fields.push(clockwise([corner, maps.plus(corner, east), maps.plus(corner, maps.at(FAR_OFF, FAR_OFF * up)), maps.plus(corner, maps.at(0.0, FAR_OFF * up))]))
+        t.walls.push(Wall { a: maps.plus(near, out), b: maps.plus(corner, out), thick: 1.0 })
+    }
+    for (near, end) in [(wet[0].0, top), (wet[0].1, bottom)] { t.asphalt.push(clockwise([near, end, maps.plus(end, maps.at(-13.0, 0.0)), maps.plus(near, maps.at(-13.0, 0.0))])) }
+    // Parapets, open where a bridge begins.
+    for (a, b) in t.banks.clone() {
+        let way = maps.unit(maps.less(b, a))
+        let (from, to) = (a, b)
+        for i in 0..rows.len() {
+            if !BRIDGED[i] { continue }
+            for w in [wet[i].0, wet[i].1] {
+                if maps.far(w, a) < 0.1 { from = maps.plus(a, maps.times(way, 10.0)) }
+                if maps.far(w, b) < 0.1 { to = maps.less(b, maps.times(way, 10.0)) }
+            }
+        }
+        t.walls.push(Wall { a: from, b: to, thick: 0.5 })
+    }
+    for i in 0..rows.len() {
+        if !BRIDGED[i] { continue }
+        let (a, b) = wet[i]
+        let side = maps.times(maps.right_of(maps.unit(maps.less(b, a))), 10.0)
+        t.asphalt.push(clockwise([maps.plus(a, side), maps.plus(b, side), maps.less(b, side), maps.less(a, side)]))
+        t.walls.push(Wall { a: maps.plus(a, side), b: maps.plus(b, side), thick: 0.4 })
+        t.walls.push(Wall { a: maps.less(b, side), b: maps.less(a, side), thick: 0.4 })
+    }
+    t.map.ground = move g
+}
+
+priv fn clockwise(ring: Vec<math.Vec2>) -> Vec<math.Vec2> {
+    if maps.area(ring) >= 0.0 { return ring.clone() }
+    let out: Vec<math.Vec2> = []
+    for i in 0..ring.len() { out.push(ring[ring.len() - 1 - i]) }
+    out
+}
+
+/// A ring moved outwards on every side.
+priv fn widened(ring: Vec<math.Vec2>, by: f32) -> Vec<math.Vec2> {
+    let c = maps.middle(ring)
+    let out: Vec<math.Vec2> = []
+    for q in ring { out.push(maps.plus(q, maps.times(maps.unit(maps.less(q, c)), by * 1.3))) }
+    out
+}
+
+/// Pavement, houses around a yard, or a park.
+pub fn Town.build_block(mut t: Town, mut p: Plan, face: u64, rounds: [Round], garden: math.Vec2, green: math.Vec2) {
+    let ring = p.ring(face)
+    let nodes = p.faces[face].clone()
+    let (kerb, wall): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..nodes.len() {
+        let half: f32 = 0.0
+        let walk: f32 = 3.0
+        if p.between(nodes[i], nodes[(i + 1) % nodes.len()]) is .Some(l) {
+            let s = p.map.links[l].street
+            half = p.map.streets[s].width * 0.5
+            walk = match p.map.streets[s].class { .Avenue => 6.0, .Street => 4.2, .Lane => 3.0 }
+        }
+        kerb.push(half)
+        wall.push(half + walk)
+    }
+    let paved = maps.inset(ring, kerb)
+    let plot = maps.inset(ring, wall)
+    for r in rounds {
+        if !nodes.contains(r.node) { continue }
+        let out = maps.unit(maps.less(maps.middle(ring), r.at))
+        paved = maps.cut(paved, maps.plus(r.at, maps.times(out, r.radius + 6.0)), out)
+        plot = maps.cut(plot, maps.plus(r.at, maps.times(out, r.radius + 13.0)), out)
+    }
+    paved = maps.tidy(paved, 0.5)
+    plot = maps.tidy(plot, 1.0)
+    if paved.len() < 3 { return }
+    t.map.ground.push(maps.Patch.new(.Pavement, paved.clone()))
+    if plot.len() < 3 { return }
+    if maps.inside(ring, garden) || maps.inside(ring, green) {
+        t.map.ground.push(maps.Patch.new(.Park, plot.clone()))
+        let m = maps.middle(plot)
+        if maps.inside(ring, garden) {
+            // A round pond.
+            let pond: Vec<math.Vec2> = []
+            for i in 0..16u64 {
+                let (s, c) = std.f32.sin_cos(i.to_f32() / 16.0 * std.f32.TAU)
+                pond.push(maps.plus(m, maps.at(c * 30.0, s * 19.0)))
+            }
+            t.map.ground.push(maps.Patch.new(.Water, move pond))
+        }
+        return
+    }
+    let tall = 3.4 + 3.1 * (3 + p.chance.below(3)).to_f32()
+    let houses: Vec<maps.Building> = []
+    let n = plot.len()
+    for i in 0..n {
+        let (a, b) = (plot[i], plot[(i + 1) % n])
+        let way = maps.unit(maps.less(b, a))
+        let inwards = maps.right_of(way)
+        let before = maps.unit(maps.less(plot[(i + n - 1) % n], a))
+        let after = maps.unit(maps.less(plot[(i + 2) % n], b))
+        // Between this side and the lines that halve its two corners.
+        let row = maps.cut(plot, maps.plus(a, maps.times(inwards, DEEP)), maps.times(inwards, -1.0))
+        let (la, lb) = (maps.unit(maps.plus(way, before)), maps.unit(maps.plus(maps.times(way, -1.0), after)))
+        row = maps.cut(row, a, maps.times(maps.right_of(la), -1.0))
+        row = maps.cut(row, b, maps.right_of(lb))
+        let long = maps.far(a, b)
+        let count = std.num.max((long / p.chance.from(15.0, 21.0) + 0.5).to_u64(), 1)
+        for k in 0..count {
+            let (from, to) = (long * k.to_f32() / count.to_f32(), long * (k + 1).to_f32() / count.to_f32())
+            let own = if k == 0 { row.clone() } else { maps.cut(row, maps.plus(a, maps.times(way, from)), way) }
+            if k + 1 < count { own = maps.cut(own, maps.plus(a, maps.times(way, to)), maps.times(way, -1.0)) }
+            own = maps.tidy(own, 0.3)
+            if own.len() < 3 || maps.area(own) < 25.0 { continue }
+            let m = maps.middle(own)
+            houses.push(maps.Building { middle: m, reach: maps.reach(own, m), ring: move own, tall: tall + 3.1 * (p.chance.below(3).to_f32() - 1.0), seed: p.chance.next() >> 4 })
+        }
+        t.walls.push(Wall { a, b, thick: 2.0, house: true })
+    }
+    let deep: Vec<f32> = []
+    for _ in 0..n { deep.push(DEEP) }
+    let m = maps.middle(plot)
+    t.map.plots.push(maps.Plot { middle: m, reach: maps.reach(plot, m), yard: maps.inset(plot, deep), ring: move plot, tall, houses: move houses })
+}
+
+/// Turns a crossing into a ring of one-way road. Seen from above it goes against the clock.
+pub fn Plan.open_round(mut p: Plan, r: Round) {
+    let arms: Vec<(f32, u64)> = []
+    for i in 0..p.map.links.len() {
+        let l = p.map.links[i]
+        if l.from != r.node && l.to != r.node { continue }
+        let away = maps.less(p.at(if l.from == r.node { l.to } else { l.from }), r.at)
+        arms.push((std.f32.atan2(away.y, away.x), i))
+    }
+    arms.sort_by { (a: (f32, u64), b: (f32, u64)) -> std.Ordering => if a.0 > b.0 { .Less } else { .Greater } }
+    let street = p.street(if r.radius > 20.0 { "Place des Quatre-Vents" } else if r.at.x > 0.0 { "Place Barbizon" } else { "Place du Phare" }, .Street)
+    let ring: Vec<u64> = []
+    for k in 0..arms.len() {
+        let (angle, link) = arms[k]
+        let spot = maps.plus(r.at, maps.times(maps.at(std.f32.cos(angle), std.f32.sin(angle)), r.radius))
+        // The old crossing becomes the first of them, so that no node is left alone.
+        let n = r.node
+        if k == 0 { p.map.nodes[r.node].at = spot } else { n = p.node(spot) }
+        if p.map.links[link].from == r.node { p.map.links[link].from = n } else { p.map.links[link].to = n }
+        ring.push(n)
+        let next = if k + 1 < arms.len() { arms[k + 1].0 } else { arms[0].0 - std.f32.TAU }
+        let gaps = ((angle - next) / 0.45).to_u64() + 1
+        for g in 1..gaps {
+            let a = angle + (next - angle) * g.to_f32() / gaps.to_f32()
+            ring.push(p.node(maps.plus(r.at, maps.times(maps.at(std.f32.cos(a), std.f32.sin(a)), r.radius))))
+        }
+    }
+    for k in 0..ring.len() { p.map.links.push(maps.Link { from: ring[k], to: ring[(k + 1) % ring.len()], street, one_way: true, ring: true }) }
+}
+
+/// Makes many lanes and both quays one-way, but never so that a place can no longer be reached or left.
+pub fn Plan.one_ways(mut p: Plan, also: Vec<u64>) {
+    for s in 0..p.map.streets.len() {
+        let picked = also.contains(s) || (p.map.streets[s].class == .Lane && p.chance.below(100) < 55)
+        if !picked || p.map.streets[s].chain.len() < 2 { continue }
+        let mine: Vec<u64> = []
+        for i in 0..p.map.links.len() { if p.map.links[i].street == s && !p.map.links[i].ring { mine.push(i) } }
+        let old: Vec<maps.Link> = []
+        for i in mine { old.push(p.map.links[i]) }
+        let chain = p.map.streets[s].chain.clone()
+        let back = if also.contains(s) { s == also[0] } else { p.chance.below(2) == 0 }
+        for i in mine {
+            let l = p.map.links[i]
+            for k in 0..chain.len() - 1 {
+                let (a, b) = if back { (chain[k + 1], chain[k]) } else { (chain[k], chain[k + 1]) }
+                if (l.from == a && l.to == b) || (l.from == b && l.to == a) { p.map.links[i] = maps.Link { from: a, to: b, one_way: true, ..l } }
+            }
+        }
+        if !p.map.whole() { for k in 0..mine.len() { p.map.links[mine[k]] = old[k] } }
+    }
+}
+
+/// Trees along the avenues, in the parks and in some yards.
+pub fn Town.plant(mut t: Town, mut chance: Chance) {
+    let trees: Vec<maps.Tree> = []
+    for l in t.map.links {
+        let s = l.street
+        if t.map.streets[s].class != .Avenue || l.bridge || l.long < 40.0 { continue }
+        let (a, b) = (t.map.nodes[l.from].at, t.map.nodes[l.to].at)
+        let way = maps.unit(maps.less(b, a))
+        let side = maps.times(maps.right_of(way), t.map.streets[s].width * 0.5 + 1.5)
+        let m: f32 = 16.0
+        while m < l.long - 14.0 {
+            for k in [-1.0f32, 1.0] {
+                let spot = maps.plus(maps.plus(a, maps.times(way, m)), maps.times(side, k))
+                if t.on_pavement(spot) { trees.push(maps.Tree { at: spot, wide: chance.from(4.6, 6.0) }) }
+            }
+            m += 11.5
+        }
+    }
+    for g in 0..t.map.ground.len() {
+        if t.map.ground[g].kind != .Park { continue }
+        let (m, r) = (t.map.ground[g].middle, t.map.ground[g].reach)
+        for _ in 0..(r * 2.2).to_u64() {
+            let spot = maps.plus(m, maps.at(chance.from(-r, r), chance.from(-r, r)))
+            let pond = std.f32.hypot((spot.x - m.x) / 36.0, (spot.y - m.y) / 25.0) < 1.0
+            if !pond && maps.inside(t.map.ground[g].ring, spot) { trees.push(maps.Tree { at: spot, wide: chance.from(5.0, 9.5) }) }
+        }
+    }
+    for q in 0..t.map.plots.len() {
+        let yard = t.map.plots[q].yard.clone()
+        if yard.len() < 3 { continue }
+        let m = maps.middle(yard)
+        for _ in 0..(maps.area(yard) / 420.0).to_u64() {
+            let spot = maps.between(m, yard[chance.below(yard.len())], chance.from(0.0, 0.65))
+            trees.push(maps.Tree { at: spot, wide: chance.from(4.0, 7.0) })
+        }
+    }
+    t.map.trees = move trees
+}
+
+pub fn Town.on_pavement(t: Town, p: math.Vec2) -> bool {
+    for g in t.map.ground { if g.kind == .Pavement && maps.far(g.middle, p) < g.reach && maps.inside(g.ring, p) { return true } }
+    false
+}
+
+/// Puts the places along the streets, well apart.
+pub fn Town.furnish(mut t: Town, mut chance: Chance) {
+    let places: Vec<maps.Place> = []
+    for g in t.map.ground { if g.kind == .Park { places.push(maps.Place { name: if g.reach > 120.0 { "Jardin des Tilleuls" } else { "Square du Canard" }, kind: .Park, at: maps.plus(g.middle, maps.at(0.0, 28.0)) }) } }
+    places.push(maps.Place { name: "Grande Plage", kind: .Sight, at: maps.at(-618.0, 262.0) })
+    for (name, kind) in ordinary_places() {
+        for tries in 0..60u64 {
+            let q = chance.below(t.map.plots.len())
+            let ring = t.map.plots[q].ring.clone()
+            let i = chance.below(ring.len())
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+            let out = maps.times(maps.right_of(maps.unit(maps.less(b, a))), -1.4)
+            let spot = maps.plus(maps.between(a, b, chance.from(0.3, 0.7)), out)
+            let room = 95.0 - tries.to_f32()
+            let free = maps.far(a, b) > 24.0
+            for o in places { if maps.far(o.at, spot) < room { free = false } }
+            if free {
+                places.push(maps.Place { name: name.clone(), kind, at: spot })
+                break
+            }
+        }
+    }
+    t.map.places = move places
+}

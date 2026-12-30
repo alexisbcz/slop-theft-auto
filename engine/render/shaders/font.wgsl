@@ -5,7 +5,7 @@ fn quad(i: u32) -> vec2f { return vec2f(f32((0x32u >> i) & 1u), f32((0x2cu >> i)
 
 fn letter(code: u32, corner: vec2f) -> vec2f {
   let cell = code - 32u;
-  return (vec2f(f32(cell % 16u), f32(cell / 16u)) + corner) / vec2f(16.0, 6.0);
+  return (vec2f(f32(cell % 16u), f32(cell / 16u)) + corner) / vec2f(16.0, 16.0);
 }
 
 // The font stores distance to the letter's edge: 0.5 is the edge itself.

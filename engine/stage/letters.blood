@@ -1,0 +1,80 @@
+namespace stage
+
+// Text in Geist, whose letters have their own widths. `Frame.text` is for figures and debug lines; this is for reading.
+
+/// Thousandths of the text size to the next letter: U+0020 to U+007F, then U+00C0 to U+00FF. `bake_font.swift` prints it.
+const STEPS: [u32; 160] = [
+    243, 232, 365, 515, 647, 815, 650, 191, 306, 306, 432, 562, 218, 424, 218, 494, 679, 406, 630, 626,
+    650, 641, 636, 588, 625, 638, 302, 302, 536, 544, 536, 575, 929, 694, 688, 718, 707, 609, 595, 717,
+    716, 280, 607, 670, 583, 890, 745, 756, 657, 749, 680, 658, 591, 694, 693, 937, 660, 652, 560, 375,
+    491, 375, 438, 564, 263, 584, 611, 568, 611, 581, 415, 610, 591, 256, 284, 609, 298, 885, 591, 593,
+    611, 611, 397, 545, 412, 586, 560, 829, 607, 554, 564, 411, 274, 411, 523, 0, 694, 694, 694, 694,
+    694, 694, 998, 718, 609, 609, 609, 609, 280, 280, 280, 280, 707, 745, 756, 756, 756, 756, 756, 515,
+    756, 694, 694, 694, 694, 652, 627, 613, 584, 584, 584, 584, 584, 584, 940, 568, 581, 581, 581, 581,
+    256, 256, 256, 256, 593, 591, 593, 593, 593, 593, 593, 548, 593, 586, 586, 586, 586, 554, 607, 554,
+]
+/// First place of this font among the codes of a [[Glyph]].
+const SECOND: u32 = 128
+/// Letters start this far into their cell, as a share of the text size.
+const INSET: f32 = 0.06
+
+/// Which letter of the table a character is. Anything the font lacks becomes `?`.
+priv fn place_of(char: u32) -> u64 {
+    if char >= 32 && char < 127 { return (char - 32).to_u64() }
+    if char >= 0xC0 && char <= 0xFF { return (char - 0xC0 + 96).to_u64() }
+    // Curly apostrophe.
+    if char == 0x2019 { 7 } else { 31 }
+}
+
+pub fn words_width(text: str, size: f32) -> f32 {
+    let sum: u32 = 0
+    for c in text.chars() {
+        let char: u32 = c
+        sum += STEPS[place_of(char)]
+    }
+    sum.to_f32() * 0.001 * size
+}
+
+/// One line of proportional text. `y` is the top of the line, as in [[Frame.text]].
+pub fn Frame.words(mut f: Frame, text: str, x: f32, y: f32, size: f32, color: Color, align: Align) {
+    Ink {}.words(mut f, text, x, y, size, color, align)
+}
+
+pub fn Ink.words(i: Ink, mut f: Frame, text: str, x: f32, y: f32, size: f32, color: Color, align: Align) {
+    let left = match align {
+        .Left => x
+        .Center => x - words_width(text, size) * 0.5
+        .Right => x - words_width(text, size)
+    }
+    for c in text.chars() {
+        let char: u32 = c
+        let place = place_of(char)
+        if place != 0 {
+            f.glyphs.push(Glyph { x: left - INSET * size, y, width: size, height: size * 4.0 / 3.0, code: i.code(SECOND + place.to_u32()), color, more_x: i.halo })
+        }
+        left += STEPS[place].to_f32() * 0.001 * size
+    }
+}
+
+/// Text around a point, turned clockwise by `angle` in radians. `spread` adds space between letters, as a share of the size.
+pub fn Ink.turned_words(i: Ink, mut f: Frame, text: str, x: f32, y: f32, size: f32, angle: f32, spread: f32, color: Color) {
+    let (s, c) = std.f32.sin_cos(angle)
+    let gaps: f32 = -1.0
+    for _ in text.chars() { gaps += 1.0 }
+    let pen = -(words_width(text, size) + gaps * spread * size) * 0.5
+    let tall = size * 4.0 / 3.0
+    for ch in text.chars() {
+        let char: u32 = ch
+        let place = place_of(char)
+        if place != 0 {
+            // The middle of the cell, with the middle of the capitals on the line.
+            let along = pen + (0.5 - INSET) * size
+            let down = tall * 0.5 - size * 0.645
+            f.glyphs.push(Glyph {
+                x: x + c * along - s * down - size * 0.5, y: y + s * along + c * down - tall * 0.5,
+                width: size, height: tall, code: i.code(SECOND + place.to_u32()), color, radius: angle, more_x: i.halo,
+            })
+        }
+        pen += (STEPS[place].to_f32() * 0.001 + spread) * size
+    }
+}

@@ -1,0 +1,343 @@
+namespace maps
+
+/// What else goes on the map.
+@derive(Copy)
+pub struct Detail {
+    /// Names of streets and parts of town.
+    pub names: bool = true
+    pub places: bool = true
+    /// Names beside the signs of places.
+    pub place_names: bool = false
+    /// Only this kind of place.
+    pub only: Option<Kind> = .None
+    /// Size of street names.
+    pub letters: f32 = 17.0
+    pub sign: f32 = 13.0
+}
+
+/// What is taken on the picture, so that names do not lie on each other.
+priv struct Board { taken: Vec<(f32, f32, f32)> }
+
+pub fn Board.free(b: Board, x: f32, y: f32, r: f32) -> bool {
+    for (ox, oy, or) in b.taken { if std.f32.hypot(ox - x, oy - y) < or + r { return false } }
+    true
+}
+
+/// Draws the map as `lens` sees it, into the panel of `ink`: ground, roads, the route, houses, trees and names.
+pub fn Atlas.paint(a: Atlas, mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look, guide: Guide, detail: Detail) {
+    a.paint_ground(mut f, ink, lens, k)
+    a.paint_roads(mut f, ink, lens, k)
+    let tall = lens.scale > 0.75
+    for p in a.plots {
+        if tall && lens.shows(p.middle, p.reach + 10.0) { fill(mut f, ink, lens, swept(p.ring, times(at(0.5, 0.38), p.tall * lens.relief)), k.shadow) }
+    }
+    paint_route(mut f, ink, lens, k, guide)
+    a.paint_houses(mut f, ink, lens, k)
+    if lens.scale > 1.0 {
+        for i in 0..a.trees.len() {
+            let t = a.trees[i]
+            if !lens.shows(t.at, t.wide) { continue }
+            let low = lens.see(t.at, 0.0)
+            let top = lens.see(t.at, t.wide * 1.2)
+            let r = t.wide * 0.5 * lens.scale * low.size
+            ink.haze(mut f, low.x - r + r * 0.5, low.y - r + r * 0.4, r * 2.0, r * 2.0, r, r * 0.3, k.shadow)
+            let c = if i % 3 == 0 { k.other_tree } else { k.tree }
+            ink.disc(mut f, top.x, top.y, r, c)
+            if r > 3.0 { ink.disc(mut f, top.x - r * 0.22, top.y - r * 0.25, r * 0.6, mix(c, WHITE, 0.10)) }
+        }
+    }
+    let board = Board { taken: [] }
+    if detail.places { a.paint_places(mut f, ink, lens, k, detail, mut board) }
+    if detail.names { a.paint_names(mut f, ink.with_halo(k.halo), lens, k, detail, mut board) }
+}
+
+/// A ring without dents, in one colour.
+priv fn fill(mut f: stage.Frame, ink: stage.Ink, lens: Lens, ring: Vec<math.Vec2>, c: stage.Color) {
+    let (on, ahead) = lens.behind()
+    let whole = if lens.lean > 0.01 { cut(ring, on, ahead) } else { ring.clone() }
+    if whole.len() < 3 { return }
+    let first = lens.see(whole[0], 0.0)
+    let last = lens.see(whole[1], 0.0)
+    for i in 2..whole.len() {
+        let next = lens.see(whole[i], 0.0)
+        ink.triangle(mut f, first.x, first.y, last.x, last.y, next.x, next.y, c)
+        last = next
+    }
+}
+
+/// A thin line around a ring, which also smooths its edge.
+priv fn outline(mut f: stage.Frame, ink: stage.Ink, lens: Lens, ring: Vec<math.Vec2>, width: f32, c: stage.Color) {
+    for i in 0..ring.len() { stroke(mut f, ink, lens, ring[i], ring[(i + 1) % ring.len()], width / lens.scale, width, c) }
+}
+
+/// A line `wide` metres wide, and at least `least` screen units.
+priv fn stroke(mut f: stage.Frame, ink: stage.Ink, lens: Lens, from: math.Vec2, to: math.Vec2, wide: f32, least: f32, c: stage.Color) {
+    let (a, b) = (from, to)
+    if lens.lean > 0.01 {
+        let (on, ahead) = lens.behind()
+        let (da, db) = (along(less(a, on), ahead), along(less(b, on), ahead))
+        if da <= 0.0 && db <= 0.0 { return }
+        if da < 0.0 { a = between(from, to, da / (da - db)) }
+        if db < 0.0 { b = between(from, to, da / (da - db)) }
+    }
+    let (p, q) = (lens.see(a, 0.0), lens.see(b, 0.0))
+    let r = std.num.max(wide * lens.scale * (p.size + q.size) * 0.5, least)
+    if std.num.max(p.x, q.x) + r < lens.left || std.num.min(p.x, q.x) - r > lens.left + lens.width { return }
+    if std.num.max(p.y, q.y) + r < lens.top || std.num.min(p.y, q.y) - r > lens.top + lens.height { return }
+    ink.line(mut f, p.x, p.y, q.x, q.y, r, c)
+}
+
+pub fn Atlas.paint_ground(a: Atlas, mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look) {
+    for g in a.ground {
+        if !lens.shows(g.middle, g.reach) { continue }
+        let c = match g.kind {
+            .Land => k.land
+            .Field => k.field
+            .Sand => k.sand
+            .Water => k.water
+            .Pavement => k.pavement
+            .Park => k.park
+            .Square => k.square
+        }
+        fill(mut f, ink, lens, g.ring, c)
+        // Fields reach out of the picture on most sides, everything else has an edge to smooth.
+        if g.kind != .Field { outline(mut f, ink, lens, g.ring, 1.0, c) }
+    }
+}
+
+pub fn Class.row(c: Class) -> u64 { match c { .Avenue => 0, .Street => 1, .Lane => 2 } }
+
+const CLASSES: [Class; 3] = [.Lane, .Street, .Avenue]
+
+pub fn Atlas.paint_roads(a: Atlas, mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look) {
+    // On a small map roads are drawn wider than they are, or they would be lost.
+    let grow = std.num.clamp(1.5 - lens.scale * 0.28, 1.0, 1.45)
+    let seen: Vec<bool> = []
+    for l in a.links {
+        let (p, q) = (a.nodes[l.from].at, a.nodes[l.to].at)
+        seen.push(lens.shows(between(p, q, 0.5), l.long * 0.5 + 12.0))
+    }
+    for i in 0..a.links.len() {
+        let l = a.links[i]
+        if !l.bridge || !seen[i] { continue }
+        let (p, q) = (a.nodes[l.from].at, a.nodes[l.to].at)
+        stroke(mut f, ink, lens, p, q, a.streets[l.street].width * grow + 7.0, 5.0, k.pavement)
+        stroke(mut f, ink, lens, plus(p, at(1.5, 2.0)), plus(q, at(1.5, 2.0)), a.streets[l.street].width * grow + 6.0, 4.0, k.shadow)
+        stroke(mut f, ink, lens, p, q, a.streets[l.street].width * grow + 6.0, 4.5, k.pavement)
+    }
+    let rim = std.num.max(1.6 / lens.scale, 0.5)
+    for paint in [false, true] {
+        for class in CLASSES {
+            let row = class.row()
+            for i in 0..a.links.len() {
+                let l = a.links[i]
+                if !seen[i] || a.streets[l.street].class != class { continue }
+                let (p, q) = (a.nodes[l.from].at, a.nodes[l.to].at)
+                let wide = a.streets[l.street].width * grow
+                let least: f32 = if class == .Avenue { 3.0 } else if class == .Street { 2.0 } else { 1.4 }
+                if paint { stroke(mut f, ink, lens, p, q, wide, least, k.road[row]) } else { stroke(mut f, ink, lens, p, q, wide + rim * 2.0, least + 1.6, k.kerb[row]) }
+            }
+        }
+    }
+    if lens.scale < 1.7 { return }
+    for i in 0..a.links.len() {
+        let l = a.links[i]
+        if !seen[i] || l.ring { continue }
+        let (p, q) = (a.nodes[l.from].at, a.nodes[l.to].at)
+        let way = unit(less(q, p))
+        if k.paint is .Some(c) {
+            if !l.one_way {
+                let s: f32 = 14.0
+                while s + 14.0 < l.long {
+                    stroke(mut f, ink, lens, plus(p, times(way, s)), plus(p, times(way, s + 3.0)), 0.18, 1.0, c.alpha(0.8))
+                    s += 8.0
+                }
+            }
+        }
+        if l.one_way && l.long > 34.0 {
+            // A thin arrow along the way that is allowed.
+            let c = k.words.alpha(0.45)
+            // Near both ends, since the name is in the middle.
+            for u in [15.0 / l.long, 1.0 - 15.0 / l.long] {
+                let m = between(p, q, u)
+                let tip = plus(m, times(way, 3.0))
+                stroke(mut f, ink, lens, less(m, times(way, 3.0)), tip, 0.35, 1.4, c)
+                for side in [-1.0f32, 1.0] { stroke(mut f, ink, lens, tip, plus(less(tip, times(way, 1.6)), times(right_of(way), side * 1.3)), 0.35, 1.4, c) }
+            }
+        }
+    }
+}
+
+priv fn paint_route(mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look, guide: Guide) {
+    let .Some(r) = guide.route else { return }
+    let wide = std.num.clamp(9.0 / lens.scale, 4.6, 14.0)
+    let first = r.piece(guide.along)
+    let from = r.place(guide.along)
+    for (more, c) in [(4.0f32, k.route_rim), (0.0f32, k.route)] {
+        let start = from
+        for i in first + 1..r.points.len() {
+            stroke(mut f, ink, lens, start, r.points[i], wide + more / lens.scale, 4.0, c)
+            start = r.points[i]
+        }
+        // From the road to the goal itself, dotted.
+        let long = far(start, r.goal)
+        let step = 13.0 / lens.scale
+        let s = step
+        while s < long {
+            let p = lens.see(between(start, r.goal, s / long), 0.0)
+            ink.disc(mut f, p.x, p.y, 3.0 + more * 0.4, c)
+            s += step
+        }
+    }
+}
+
+/// A house on its way to the screen: its place in the list of plots, and how far it is from the eye.
+@derive(Copy)
+priv struct Standing {
+    plot: u64
+    house: u64
+    away: f32
+}
+
+pub fn Atlas.paint_houses(a: Atlas, mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look) {
+    let foot = lens.foot()
+    let near: Vec<Standing> = []
+    for i in 0..a.plots.len() {
+        if !lens.shows(a.plots[i].middle, a.plots[i].reach + 12.0) { continue }
+        fill(mut f, ink, lens, a.plots[i].ring, k.roof)
+        if a.plots[i].yard.len() > 2 { fill(mut f, ink, lens, a.plots[i].yard, k.yard) }
+        if lens.scale < 1.3 {
+            // Too small to tell houses apart.
+            outline(mut f, ink, lens, a.plots[i].ring, 1.0, k.eaves)
+            if a.plots[i].yard.len() > 2 { outline(mut f, ink, lens, a.plots[i].yard, 1.0, k.eaves) }
+            continue
+        }
+        for j in 0..a.plots[i].houses.len() {
+            let m = a.plots[i].houses[j].middle
+            if lens.shows(m, a.plots[i].houses[j].reach + 8.0) { near.push(Standing { plot: i, house: j, away: far(m, foot) }) }
+        }
+    }
+    // Those that lean over others come last.
+    near.sort_by { (p: Standing, q: Standing) -> std.Ordering => if p.away > q.away { .Less } else if p.away < q.away { .Greater } else if p.plot != q.plot { if p.plot < q.plot { .Less } else { .Greater } } else if p.house < q.house { .Less } else { .Greater } }
+    for s in near { paint_house(mut f, ink, lens, k, a.plots[s.plot].houses[s.house]) }
+}
+
+priv fn paint_house(mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look, h: Building) {
+    let n = h.ring.len()
+    let roof = mix(k.roof, k.other_roof, (h.seed % 7).to_f32() / 6.0)
+    let low: Vec<Seen> = []
+    let top: Vec<Seen> = []
+    for p in h.ring {
+        low.push(lens.see(p, 0.0))
+        top.push(lens.see(p, h.tall))
+    }
+    for i in 0..n {
+        let j = (i + 1) % n
+        // Only walls that face the eye. The ring turns clockwise on the screen.
+        let facing = (top[j].x - top[i].x) * (low[i].y - top[i].y) - (top[j].y - top[i].y) * (low[i].x - top[i].x)
+        if facing <= 0.0 { continue }
+        let out = right_of(unit(less(h.ring[j], h.ring[i])))
+        // Light comes from the north west, so walls that look there are bright.
+        let bright = k.wall * (1.0 + 0.16 * (out.x + out.y))
+        let c = darker(roof, bright)
+        ink.triangle(mut f, low[i].x, low[i].y, low[j].x, low[j].y, top[j].x, top[j].y, c)
+        ink.triangle(mut f, low[i].x, low[i].y, top[j].x, top[j].y, top[i].x, top[i].y, c)
+    }
+    for i in 2..n { ink.triangle(mut f, top[0].x, top[0].y, top[i - 1].x, top[i - 1].y, top[i].x, top[i].y, roof) }
+    for i in 0..n {
+        let j = (i + 1) % n
+        ink.line(mut f, top[i].x, top[i].y, top[j].x, top[j].y, 1.0, k.eaves)
+    }
+}
+
+pub fn Atlas.paint_places(a: Atlas, mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look, detail: Detail, mut board: Board) {
+    for p in a.places {
+        if detail.only is .Some(kind) { if p.kind != kind { continue } }
+        if !lens.shows(p.at, 0.0) { continue }
+        let s = lens.see(p.at, 0.0)
+        p.kind.badge(ink, mut f, s.x, s.y, detail.sign)
+        board.taken.push((s.x, s.y, detail.sign + 2.0))
+    }
+    if !detail.place_names { return }
+    for p in a.places {
+        if detail.only is .Some(kind) { if p.kind != kind { continue } }
+        if !lens.shows(p.at, 0.0) { continue }
+        let s = lens.see(p.at, 0.0)
+        let size = detail.letters
+        let wide = stage.words_width(p.name, size)
+        let (x, y) = (s.x, s.y + detail.sign + size * 0.75)
+        if !board.take(x, y, wide, size, 0.0) { continue }
+        ink.with_halo(k.halo).turned_words(mut f, p.name, x, y, size, 0.0, 0.0, mix(k.words, p.kind.color(), 0.35))
+    }
+}
+
+/// Keeps the room for a line of text, unless something is there already.
+pub fn Board.take(mut b: Board, x: f32, y: f32, wide: f32, size: f32, angle: f32) -> bool {
+    let (s, c) = std.f32.sin_cos(angle)
+    let count = (wide / size).to_u64() + 1
+    let spots: Vec<(f32, f32, f32)> = []
+    for i in 0..=count {
+        let u = (i.to_f32() / count.to_f32() - 0.5) * wide
+        if !b.free(x + c * u, y + s * u, size * 0.62) { return false }
+        spots.push((x + c * u, y + s * u, size * 0.62))
+    }
+    for q in spots { b.taken.push(q) }
+    true
+}
+
+pub fn Atlas.paint_names(a: Atlas, mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look, detail: Detail, mut board: Board) {
+    // From far away parts of town matter, from close by streets do.
+    let wide_view = lens.scale < 1.6
+    if wide_view {
+        for d in a.districts {
+            if !lens.shows(d.at, 0.0) { continue }
+            let s = lens.see(d.at, 0.0)
+            let size = detail.letters * 1.35
+            if !board.take(s.x, s.y, stage.words_width(d.name, size) * 1.25, size, 0.0) { continue }
+            ink.turned_words(mut f, d.name, s.x, s.y, size, 0.0, 0.16, k.words.alpha(0.85))
+        }
+    }
+    for class in [Class.Avenue, Class.Street, Class.Lane] {
+        if (class == .Lane && lens.scale < 1.25) || (class == .Street && lens.scale < 0.8) { continue }
+        let size = detail.letters * (if class == .Avenue { 1.0 } else if class == .Street { 0.92 } else { 0.84 })
+        for i in 0..a.streets.len() {
+            if a.streets[i].class != class || a.streets[i].name.is_empty() { continue }
+            a.name_street(mut f, ink, lens, k, i, size, mut board)
+        }
+    }
+}
+
+/// Writes the name of a street along it, again and again on a long one. The places are fixed on the map, so names stay put.
+pub fn Atlas.name_street(a: Atlas, mut f: stage.Frame, ink: stage.Ink, lens: Lens, k: Look, street: u64, size: f32, mut board: Board) {
+    let name = a.streets[street].name.clone()
+    let wide = stage.words_width(name, size) + size
+    let chain = a.streets[street].chain.clone()
+    if chain.len() < 2 { return }
+    // Straight stretches, in metres.
+    let from: u64 = 0
+    while from + 1 < chain.len() {
+        let to = from + 1
+        let way = unit(less(a.nodes[chain[to]].at, a.nodes[chain[from]].at))
+        while to + 1 < chain.len() && turn_between(way, less(a.nodes[chain[to + 1]].at, a.nodes[chain[to]].at)).abs() < 0.06 { to += 1 }
+        let (p, q) = (a.nodes[chain[from]].at, a.nodes[chain[to]].at)
+        let long = far(p, q)
+        from = to
+        if long * lens.scale < wide || !lens.shows(between(p, q, 0.5), long * 0.5) { continue }
+        // Twice as many each time the map gets twice as large.
+        let every: f32 = 480.0
+        while every * lens.scale > std.num.max(wide * 3.5, 900.0) { every = every * 0.5 }
+        let count = std.num.max((long / every + 0.5).to_u64(), 1)
+        for n in 0..count {
+            let m = between(p, q, (n.to_f32() + 0.5) / count.to_f32())
+            let s = lens.see(m, 0.0)
+            if s.x < lens.left + 10.0 || s.x > lens.left + lens.width - 10.0 || s.y < lens.top + 10.0 || s.y > lens.top + lens.height - 10.0 { continue }
+            let ahead = lens.see(plus(m, times(way, 4.0 / lens.scale)), 0.0)
+            let angle = std.f32.atan2(ahead.y - s.y, ahead.x - s.x)
+            // Never upside down.
+            if angle > std.f32.PI * 0.5 { angle -= std.f32.PI }
+            if angle < -std.f32.PI * 0.5 { angle += std.f32.PI }
+            if !board.take(s.x, s.y, wide - size, size, angle) { continue }
+            ink.turned_words(mut f, name, s.x, s.y, size, angle, 0.02, k.words)
+        }
+    }
+}

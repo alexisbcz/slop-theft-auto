@@ -1,0 +1,31 @@
+namespace navigate
+
+const ROADS: [str; 72] = [
+    "Rue du Sel Gris", "Rue de l'Encrier", "Rue de la Clef Perdue", "Rue des Quatre Horlogers", "Rue des Ferblantiers",
+    "Rue du Vieux Levain", "Rue Sainte-Ombeline", "Rue de Tourvelle", "Rue de la Lanterne Sourde", "Rue du Chat Botté",
+    "Rue des Tilleuls", "Rue du Moulin Vert", "Rue de la Lune", "Rue Vaupré", "Rue des Trois Écus", "Rue du Pont Cassé",
+    "Rue de la Grenouille", "Rue des Marmitons", "Rue du Puits Salé", "Rue de l'Échelle", "Rue des Cerisiers",
+    "Rue du Parapluie", "Rue de la Belle Miche", "Rue des Souffleurs", "Rue du Coq Muet", "Rue de l'Ardoise",
+    "Rue des Allumettes", "Rue du Fromager", "Rue de la Girouette", "Rue des Bateliers", "Rue du Grand Cerf",
+    "Rue de la Plume", "Rue des Orfèvres", "Rue du Citronnier", "Rue de l'Enclume", "Rue des Poissonniers",
+    "Rue du Tambour", "Rue de la Cloche Fêlée", "Rue des Remparts", "Rue du Petit Banc", "Rue de l'Hirondelle",
+    "Rue des Lavandières", "Rue du Géant", "Rue de la Noisette", "Rue des Jongleurs", "Rue du Four", "Rue de l'Ancre",
+    "Rue des Glycines", "Rue du Télégraphe", "Rue de la Mésange", "Rue des Tonneliers", "Rue du Chapeau",
+    "Rue de l'Étoile Filante", "Rue des Violettes", "Rue du Merle", "Rue de la Couronne", "Rue des Brodeuses",
+    "Rue du Cadran", "Rue de l'Observatoire", "Rue des Peupliers", "Rue du Singe Vert", "Rue de la Roulette",
+    "Rue des Charbonniers", "Rue du Vieux Port", "Rue de l'Amandier", "Rue des Sabliers", "Rue du Canard",
+    "Rue de la Marelle", "Rue des Forgerons", "Rue du Jeu de Paume", "Rue de l'Écluse", "Rue des Nuages",
+]
+
+/// Places that may be anywhere in town.
+priv fn ordinary_places() -> Vec<(str, maps.Kind)> {
+    [
+        ("Your flat", .Home), ("Chez Lucette", .Food), ("Le Grand Zinc", .Food), ("Burger du Coin", .Food),
+        ("La Belle Miche", .Food), ("Le Homard d'Or", .Food), ("Pizza Bambino", .Food), ("Tabac de la Lune", .Shop),
+        ("Halles Couvertes", .Shop), ("Librairie Encre", .Shop), ("Vélos Marcel", .Shop), ("Garage Pistache", .Garage),
+        ("Garage du Rempart", .Garage), ("Carrosserie Loulou", .Garage), ("Station Bleue", .Fuel), ("Station du Port", .Fuel),
+        ("Station Est", .Fuel), ("Clinique Sainte-Ombeline", .Health), ("Pharmacie du Coq", .Health), ("Commissariat Nord", .Police),
+        ("Commissariat du Port", .Police), ("Théâtre du Merle", .Culture), ("Musée des Horloges", .Culture), ("Cinéma Rialto", .Culture),
+        ("Gare de l'Écluse", .Station), ("Gare Haute", .Station), ("Tour du Télégraphe", .Sight),
+    ]
+}

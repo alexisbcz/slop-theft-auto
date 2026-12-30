@@ -1,0 +1,387 @@
+namespace navigate
+
+const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+const DARK: u32 = 0x17191e
+/// So many walls near the player are solid. Those further away need not be.
+const SOLID: u64 = 28
+const CAR: u32 = 1000
+const PAINT: u32 = 0xa3262a
+/// Holding the map key longer than this shows more on the small map instead of opening the large one.
+const HOLD: u32 = 16
+/// Seconds of dark while someone gets in or out.
+const DOOR: f32 = 0.5
+
+/// Always the same town, since its houses are sent to the graphics card once, before anyone knows the seed.
+const TOWN: u32 = 1
+
+pub struct Demo {
+    pub ticks: u64
+    motion: people.Motion
+    town: Town
+    world: World
+    place: people.Place
+    car: vehicles.Car
+    /// Which wall each of the solid boxes stands for, plus one.
+    solid: Vec<u64>
+    pub screen: maps.Screen
+    mini: maps.Mini
+    guide: maps.Guide
+    inside: bool
+    /// Seconds until the picture is bright again after a door.
+    door: f32
+    /// The car drives itself along the route.
+    auto: bool
+    /// Nobody has touched anything yet, so the demo shows itself.
+    touring: bool
+    toured: u64
+    held: u32
+    turn: f32
+    tilt: f32
+    distance: f32
+    focus: math.Vec3
+    hands_off: f32
+    before: stage.Input
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let town = Town.new(TOWN)
+    let chance = Chance { state: TOWN + 5 }
+    let world = World.new(town, mut chance)
+    let far_off = v(0.0, -500.0, 0.0)
+    let blocks: Vec<people.Block> = []
+    for _ in 0..SOLID { blocks.push(people.Block { low: far_off, high: far_off.add(v(1.0, 1.0, 1.0)) }) }
+    let place = people.Place.new(people.Ground { blocks: move blocks })
+    let car = vehicles.Car.new(mut place.world, vehicles.Spec.hatchback(), v(town.start.x, 0.0, town.start.y), town.start_yaw, CAR)
+    let yaw = town.start_yaw
+    let d = Demo {
+        ticks: 0, motion: people.Motion.load(start.motion), town: move town, world: move world, place: move place, car: move car,
+        solid: Vec.filled<u64>(SOLID, 0), screen: maps.Screen.new(), mini: maps.Mini.new(yaw), guide: maps.Guide.new(), inside: true, door: 0.0,
+        auto: true, touring: true, toured: 0, held: 0, turn: yaw, tilt: -0.16, distance: 7.0, focus: math.Vec3.ZERO, hands_off: 9.0, before: stage.Input {},
+    }
+    d.focus = d.car.at.add(v(0.0, 1.05, 0.0))
+    d.place.add_walker(d.car.at.add(v(1.6, 0.0, 0.0)), yaw)
+    d.place.walkers[0].animate(d.motion, d.place.ground)
+    d.harden()
+    // Long enough to be sitting already when the first picture is drawn.
+    for _ in 0..60 { d.sit() }
+    d.next_stop()
+    d
+}
+
+pub fn Demo.traveller(d: Demo) -> maps.Traveller {
+    if d.inside {
+        let a = d.car.ahead()
+        return maps.Traveller { at: maps.flat(d.car.at), yaw: std.f32.atan2(a.x, a.z), look: d.turn, speed: d.car.velocity.length(), travel: .Car }
+    }
+    let w = d.place.walkers[0].at
+    maps.Traveller { at: maps.flat(w), yaw: d.place.walkers[0].yaw, look: d.turn, speed: d.place.walkers[0].speed(), travel: .Foot }
+}
+
+/// Another place to drive to, far enough to be worth it.
+pub fn Demo.next_stop(mut d: Demo) {
+    let t = d.traveller()
+    let count = d.town.map.places.len()
+    for _ in 0..count {
+        d.toured += 1
+        let i = (d.toured * 11 + 3) % count
+        if maps.far(d.town.map.places[i].at, t.at) < 380.0 { continue }
+        d.guide.go(d.town.map, t.at, .Some(maps.heading(t.yaw)), d.town.map.places[i].at, d.town.map.places[i].name)
+        return
+    }
+}
+
+pub fn Demo.pressed(d: Demo, input: stage.Input, button: u32) -> bool { input.held(button) && !d.before.held(button) }
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    if input.move_x != 0.0 || input.move_y != 0.0 {
+        d.auto = false
+        d.touring = false
+    }
+    if input.buttons != 0 { d.touring = false }
+    d.work_map(input)
+    // The world waits while someone reads the map.
+    if d.screen.open {
+        d.before = input
+        return
+    }
+    if d.pressed(input, stage.BUTTON_WALK) && d.inside { d.auto = !d.auto && d.guide.route.is_some() }
+    if d.pressed(input, stage.BUTTON_ACTION) { d.use_door() }
+    d.door = std.num.max(d.door - people.TICK, 0.0)
+    d.look(input)
+    let controls = if !d.inside {
+        vehicles.Controls { handbrake: 1.0 }
+    } else if d.auto {
+        d.drive_itself()
+    } else {
+        d.car.pedals(input.move_y, input.move_x, input.held(stage.BUTTON_JUMP))
+    }
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let wish = people.Wish {
+        go: v(s, 0.0, c).scale(input.move_y).add(v(-c, 0.0, s).scale(input.move_x)),
+        look: d.turn,
+        jump: d.pressed(input, stage.BUTTON_JUMP),
+        sprint: input.held(stage.BUTTON_SPRINT),
+        walk: input.held(stage.BUTTON_WALK),
+        crouch: input.held(stage.BUTTON_CROUCH),
+    }
+    if d.ticks % 8 == 0 { d.harden() }
+    d.car.before(mut d.place.world, controls)
+    d.place.tick(d.motion, [wish])
+    d.car.after(mut d.place.world)
+    if d.inside { d.sit() }
+    let t = d.traveller()
+    d.guide.tick(d.town.map, t.at, maps.heading(t.yaw), t.speed, t.travel)
+    d.mini.tick(t)
+    if d.guide.goal.is_none() && d.guide.arrived > 6.0 && d.touring { d.next_stop() }
+    d.before = input
+}
+
+/// A tap on the map key opens the large map. While it is held down, the small one shows more.
+pub fn Demo.work_map(mut d: Demo, input: stage.Input) {
+    let t = d.traveller()
+    let down = input.held(stage.BUTTON_MAP)
+    if d.screen.open {
+        d.held = HOLD
+    } else {
+        if !down && d.held > 0 && d.held < HOLD { d.screen.show(d.town.map, t, d.mini.scale, input) }
+        d.held = if down { d.held + 1 } else { 0 }
+    }
+    d.mini.large = !d.screen.open && down && d.held >= HOLD
+    d.screen.tick(d.town.map, mut d.guide, input, t)
+    if d.screen.open { d.held = HOLD }
+    if !d.screen.open && !down { d.held = 0 }
+}
+
+/// In or out, in the moment the picture is dark.
+pub fn Demo.use_door(mut d: Demo) {
+    if d.door > 0.0 { return }
+    if d.inside {
+        if d.car.velocity.length() > 1.5 { return }
+        d.inside = false
+        d.auto = false
+        let out = d.car.pose().point(v(1.5, 0.0, 0.0))
+        d.place.walkers[0].stand_up()
+        d.place.walkers[0].at = v(out.x, 0.0, out.z)
+        d.place.walkers[0].velocity = math.Vec3.ZERO
+        d.door = DOOR
+    } else if d.near_car() {
+        d.inside = true
+        d.door = DOOR
+    }
+}
+
+pub fn Demo.near_car(d: Demo) -> bool { d.place.walkers[0].at.distance(d.car.at) < 3.4 && d.place.walkers[0].fall.is_none() }
+
+/// Gives the solid boxes to the nearest walls. A box that is still needed stays where it is.
+pub fn Demo.harden(mut d: Demo) {
+    let here = d.traveller().at
+    let near: Vec<(f32, u64)> = []
+    for i in 0..d.town.walls.len() {
+        let w = d.town.walls[i]
+        let away = maps.far(here, maps.between(w.a, w.b, maps.share_on(here, w.a, w.b)))
+        if away < 70.0 { near.push((away, i)) }
+    }
+    near.sort_by { (p: (f32, u64), q: (f32, u64)) -> std.Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else if p.1 < q.1 { .Less } else { .Greater } }
+    if near.len() > SOLID { near.truncate(SOLID) }
+    let wanted: Vec<u64> = []
+    for (_, i) in near { wanted.push(i + 1) }
+    for k in 0..SOLID { if !wanted.contains(d.solid[k]) { d.solid[k] = 0 } }
+    for i in wanted {
+        if d.solid.contains(i) { continue }
+        for k in 0..SOLID {
+            if d.solid[k] != 0 { continue }
+            d.solid[k] = i
+            d.stand_wall(k, d.town.walls[i - 1])
+            break
+        }
+    }
+}
+
+pub fn Demo.stand_wall(mut d: Demo, k: u64, w: Wall) {
+    let way = maps.less(w.b, w.a)
+    let yaw = std.f32.atan2(way.x, way.y)
+    // A house begins behind its front, a parapet has the line in its middle.
+    let m = maps.between(w.a, w.b, 0.5)
+    if w.house { m = maps.plus(m, maps.times(maps.right_of(maps.unit(way)), w.thick * 0.5)) }
+    let long = maps.far(w.a, w.b)
+    let tall: f32 = if w.house { 14.0 } else { 1.0 }
+    d.place.world.things[k] = physics.Thing.box(v(m.x, tall * 0.5, m.y), v(w.thick, tall, long), 0.0).turned(math.Quat.from_rotation_y(yaw))
+    // Nobody climbs over a parapet into the river: for people on foot every wall is high.
+    d.place.ground.blocks[k] = people.Block { low: v(m.x - w.thick * 0.5, 0.0, m.y - long * 0.5), high: v(m.x + w.thick * 0.5, 14.0, m.y + long * 0.5), turn: yaw }
+}
+
+/// The driver's body goes where the car took it.
+pub fn Demo.sit(mut d: Demo) {
+    let c = d.car
+    let seat = c.spec.seats[0]
+    let pose = c.pose()
+    let hands = [people.Grasp {}; 2]
+    let axis = c.spec.column_way.normalize_or_zero()
+    let rise = v(1.0, 0.0, 0.0).cross(axis)
+    let angle = c.steering * c.spec.steer_ratio
+    let round = angle / (1.0 + angle.abs() / 1.5)
+    for i in 0..2u64 {
+        let place = (if i == 0 { 0.42 } else { std.f32.PI - 0.42 }) - round
+        let away = v(1.0, 0.0, 0.0).scale(std.f32.cos(place)).add(rise.scale(std.f32.sin(place)))
+        hands[i] = people.Grasp.touching(pose.point(c.spec.column.add(away.scale(0.186))), c.turn.mul_vec3(away.neg()), c.turn.mul_vec3(axis.neg().add(rise.scale(0.35))), 1.05)
+    }
+    d.place.walkers[0].sit(d.motion, d.place.ground, people.Sit {
+        hips: pose.point(seat), turn: c.turn, back: 0.48, lean: c.turn.mul_vec3(v(0.16, 0.0, 0.0)), nod: 0.43,
+        feet: [pose.point(v(seat.x + 0.10, 0.37, seat.z + 0.69)), pose.point(v(seat.x - 0.10, 0.37, seat.z + 0.72))], toes: [0.42, 0.42], hands,
+        floor: pose.point(v(seat.x, 0.0, seat.z)),
+    })
+}
+
+/// Follows the route on the right side of the road, and slows down for bends.
+pub fn Demo.drive_itself(d: Demo) -> vehicles.Controls {
+    let .Some(r) = d.guide.route else { return d.car.pedals(if d.car.speed() > 0.5 { -0.6 } else { 0.0 }, 0.0, false) }
+    let speed = d.car.speed()
+    let along = d.guide.along
+    let t = d.traveller()
+    let spot = d.lane_point(r, along + 6.0 + std.num.max(speed, 0.0) * 0.55)
+    let angle = maps.turn_between(maps.heading(t.yaw), maps.less(spot, t.at))
+    let wanted: f32 = 12.5
+    let piece = r.piece(along)
+    for i in piece + 1..r.points.len() {
+        let room = r.marks[i] - along - 4.0
+        if room > 60.0 { break }
+        let slow = if i + 1 == r.points.len() { 0.8 } else {
+            let bend = maps.turn_between(maps.less(r.points[i], r.points[i - 1]), maps.less(r.points[i + 1], r.points[i])).abs()
+            // On a roundabout every piece bends a little.
+            if bend < 0.12 { 14.0 } else { std.num.clamp(9.5 - bend * 3.9, 3.4, 9.0) }
+        }
+        wanted = std.num.min(wanted, std.f32.sqrt(slow * slow + 5.0 * std.num.max(room, 0.0)))
+    }
+    if angle.abs() > 0.5 { wanted = std.num.min(wanted, 4.5) }
+    d.car.pedals(std.num.clamp((wanted - speed) * 0.45, -1.0, 0.75), std.num.clamp(angle * 1.7, -1.0, 1.0), false)
+}
+
+/// A place on the route, moved into the right lane.
+pub fn Demo.lane_point(d: Demo, r: maps.Route, metres: f32) -> math.Vec2 {
+    let p = r.place(metres)
+    let way = maps.unit(maps.less(r.place(metres + 2.0), r.place(metres - 2.0)))
+    let offset: f32 = 0.0
+    if d.town.map.nearest_road(p) is .Some(s) {
+        let l = d.town.map.links[s.link]
+        if !l.one_way { offset = d.town.map.streets[l.street].width * 0.24 }
+    }
+    maps.plus(p, maps.times(maps.right_of(way), offset))
+}
+
+pub fn Demo.look(mut d: Demo, input: stage.Input) {
+    let moved = input.mouse_x != 0.0 || input.mouse_y != 0.0 || input.look_x != 0.0 || input.look_y != 0.0
+    d.hands_off = if moved { 0.0 } else { d.hands_off + people.TICK }
+    d.turn = people.wrap(d.turn + input.mouse_x * 0.0032 - input.look_x * 0.045)
+    d.tilt = std.num.clamp(d.tilt - input.mouse_y * 0.0026 + input.look_y * 0.03, -1.2, 0.3)
+    let t = d.traveller()
+    if d.hands_off > 1.2 && t.speed > 1.0 && (d.inside || t.speed > 1.8) {
+        d.turn = people.wrap(d.turn + people.wrap(t.yaw - d.turn) * (if d.inside { 0.055 } else { 0.014 }))
+        d.tilt += ((if d.inside { -0.17 } else { -0.12 }) - d.tilt) * 0.03
+    }
+    let middle = if d.inside { d.car.at.add(v(0.0, 1.05, 0.0)) } else { d.place.walkers[0].at.add(v(0.0, 1.5, 0.0)) }
+    d.focus = v(middle.x, d.focus.y + (middle.y - d.focus.y) * 0.2, middle.z)
+    let wanted: f32 = if d.inside { 6.8 + std.num.min(t.speed * 0.05, 1.4) } else { 3.8 }
+    let among = vehicles.solid(d.place.world, d.focus, wanted + 1.0, CAR)
+    let room = wanted
+    if vehicles.cast(d.place.world, among, d.focus, d.gaze().neg(), wanted + 0.4) is .Some(h) { room = h.far - 0.4 }
+    d.distance = std.num.max(std.num.min(d.distance + 0.06, room), 0.6)
+}
+
+pub fn Demo.gaze(d: Demo) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let (rise, flat) = std.f32.sin_cos(d.tilt)
+    v(s * flat, rise, c * flat)
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let eye = d.focus.sub(d.gaze().scale(d.distance))
+    eye.y = std.num.max(eye.y + std.num.max(3.2 - d.distance, 0.0) * 0.8, 0.3)
+    f.camera = stage.Camera { eye, target: d.focus, fov: 52.0, near: 0.1 }
+    f.mood = stage.Mood {
+        sun: v(-0.34, 0.86, 0.38), sun_strength: 1.15, sky_strength: 0.62, open_sky: true, fog: 0.0006, shadow_area: 40.0, far_shadow_area: 260.0,
+        exposure: 1.15, ..stage.Mood.studio()
+    }
+    d.world.draw(mut f)
+    d.draw_car(mut f)
+    if d.motion.ready() { f.add_person(d.place.walkers[0].gait.body.person(d.motion, stage.Color.hex(0xd9dad8), stage.Color.hex(0x2d2f36))) }
+    d.draw_way(mut f)
+    d.draw_words(mut f)
+}
+
+pub fn Demo.draw_car(d: Demo, mut f: stage.Frame) {
+    let c = d.car
+    let copies: Vec<stage.Placement> = []
+    let pose = car_shape.Pose { steer: [c.wheels[0].steer, c.wheels[1].steer], steering_wheel: c.steering * c.spec.steer_ratio, eye: .Some(f.camera.eye) }
+    for i in 0..4u64 {
+        pose.doors[i] = c.doors[i].angle / car_shape.DOORS[i].open
+        pose.roll[i] = c.wheels[i].angle
+        pose.lift[i] = c.wheels[i].rise
+        if c.panes[i].state == .Gone { pose.gone = pose.gone | (1u32 << (car_shape.WINDOW + i).to_u32()) }
+    }
+    pose.bonnet = c.doors[vehicles.BONNET].angle / car_shape.BONNET.open
+    pose.boot = c.doors[vehicles.BOOT].angle / car_shape.BOOT.open
+    if c.panes[vehicles.WINDSCREEN].state == .Gone { pose.gone = pose.gone | (1u32 << car_shape.WINDSCREEN.to_u32()) }
+    if c.panes[vehicles.WINDOW_BACK].state == .Gone { pose.gone = pose.gone | (1u32 << car_shape.WINDOW_BACK.to_u32()) }
+    d.world.car.place(car_shape.Spot { position: c.at, rotation: c.turn }, pose, stage.Color.hex(PAINT), mut copies)
+    f.place(d.world.model, copies)
+}
+
+/// Arrows on the road before a turn, and a light over the goal.
+pub fn Demo.draw_way(d: Demo, mut f: stage.Frame) {
+    let blue = stage.Color.hex(0x2f86ff)
+    if d.guide.route is .Some(r) {
+        if d.guide.next() is .Some(n) {
+            let turn = r.steps[n].at
+            let s = std.f32.floor((d.guide.along + 9.0) / 5.0) * 5.0
+            while s < std.num.min(turn + 14.0, d.guide.along + 75.0) {
+                // Only around the turn, or the road would be full of them.
+                if s > turn - 42.0 && r.steps[n].turn != .Arrive {
+                    let p = d.lane_point(r, s)
+                    let way = maps.unit(maps.less(d.lane_point(r, s + 1.5), p))
+                    let side = maps.right_of(way)
+                    for k in [-1.0f32, 1.0] {
+                        let back = maps.plus(maps.less(p, maps.times(way, 0.75)), maps.times(side, k * 0.85))
+                        f.add(stage.Shape.line(v(p.x, 0.05, p.y), v(back.x, 0.05, back.y), 0.17, blue))
+                    }
+                }
+                s += 5.0
+            }
+        }
+    }
+    if d.guide.goal is .Some(g) {
+        let high = 5.0 + std.f32.sin(d.ticks.to_f32() * 0.05) * 0.3
+        let turn = math.Quat.from_rotation_y(d.ticks.to_f32() * 0.03).mul(math.Quat.from_rotation_arc(v(0.577, 0.577, 0.577), math.Vec3.Y))
+        f.add(stage.Shape.box(v(g.x, high, g.y), v(0.8, 0.8, 0.8), 0.06, blue).turned(turn).with(stage.UNLIT | stage.NO_SHADOW))
+        f.add(stage.Shape.line(v(g.x, 0.15, g.y), v(g.x, high - 1.1, g.y), 0.06, blue))
+        // Seen over the roofs.
+        f.add(stage.Shape.line(v(g.x, high + 1.1, g.y), v(g.x, 70.0, g.y), 0.05 + maps.far(maps.flat(f.camera.eye), g) * 0.0009, blue))
+    }
+}
+
+pub fn Demo.draw_words(d: Demo, mut f: stage.Frame) {
+    let t = d.traveller()
+    if d.door > 0.0 { f.panel(0.0, 0.0, f.screen_width(), stage.SCREEN_HEIGHT, 0.0, stage.Color.hex(0).alpha(std.num.min(d.door * 3.0, 1.0))) }
+    if d.screen.shown < 0.98 {
+        d.mini.draw(d.town.map, mut f, t, d.guide, d.screen.pins, d.screen.style)
+        let right = f.screen_width() - 60.0
+        if d.inside {
+            f.words("${(t.speed * 3.6 + 0.5).to_u64()}", right - 62.0, 934.0, 78.0, WHITE, .Right)
+            f.words("km/h", right, 984.0, 23.0, WHITE.alpha(0.75), .Right)
+        }
+        let words = if d.touring { "The car drives itself. Steer to take over, or press M for the map" } else if !d.inside { if d.near_car() { "E  get in     M  map" } else { "M  map" } } else if d.auto { "X  drive yourself     M  map" } else if d.guide.route.is_some() { "M  map, hold for a wider view     X  let it drive     E  get out" } else { "M  map, hold for a wider view     E  get out" }
+        let wide = stage.words_width(words, 19.0) + 36.0
+        f.panel(right - wide, 1000.0 - 960.0, wide, 42.0, 21.0, stage.Color.hex(DARK).alpha(0.72))
+        f.words(words, right - wide * 0.5, 48.0, 19.0, WHITE.alpha(0.88), .Center)
+    }
+    d.screen.draw(d.town.map, mut f, d.guide, t)
+    if d.screen.shown > 0.9 {
+        let hint = "CLICK  go there     RIGHT CLICK  pin     WHEEL  zoom     DRAG or WASD  move     R  me     C  look     X  clear     M  close"
+        let wide = stage.words_width(hint, 17.0) + 40.0
+        let middle = f.screen_width() * 0.5
+        f.panel(middle - wide * 0.5, 1022.0, wide, 38.0, 19.0, stage.Color.hex(DARK).alpha(0.85))
+        f.words(hint, middle, 1029.0, 17.0, WHITE.alpha(0.8), .Center)
+    }
+}
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }

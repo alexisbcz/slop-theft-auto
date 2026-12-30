@@ -1,0 +1,98 @@
+namespace maps
+
+/// Four by four crossings, 100 m apart. The northernmost street is an avenue, and the second row is one-way to the east.
+priv fn grid() -> Atlas {
+    let a = Atlas.new()
+    for y in 0..4u64 { for x in 0..4u64 { a.nodes.push(Node { at: at(x.to_f32() * 100.0, y.to_f32() * 100.0) }) } }
+    for y in 0..4u64 {
+        a.streets.push(Street { name: "Row ${y}", class: if y == 0 { .Avenue } else { .Street }, width: 10.0, chain: [] })
+        for x in 0..3u64 { a.links.push(Link { from: y * 4 + x, to: y * 4 + x + 1, street: y, one_way: y == 1 }) }
+    }
+    for x in 0..4u64 {
+        a.streets.push(Street { name: "Column ${x}", class: .Street, width: 10.0, chain: [] })
+        for y in 0..3u64 { a.links.push(Link { from: y * 4 + x, to: y * 4 + x + 4, street: 4 + x }) }
+    }
+    a.finish()
+    a
+}
+
+/// An empty route stands for none, and fails every test below.
+priv fn found(r: Option<Route>) -> Route {
+    let .Some(x) = r else { return Route { points: [at(0.0, 0.0)], marks: [0.0], clock: [0.0], steps: [], goal: at(0.0, 0.0) } }
+    x.clone()
+}
+
+test "a route turns the way it says" {
+    let a = grid()
+    // From the south up the second column, then east along the avenue.
+    let r = found(a.route(at(100.0, 250.0), .Some(at(0.0, -1.0)), at(250.0, 0.0), .Car))
+    assert (r.long() - 400.0).abs() < 1.0
+    assert r.steps.len() == 2
+    assert r.steps[0].turn == .Right
+    assert (r.steps[0].at - 250.0).abs() < 1.0
+    assert r.steps[1].turn == .Arrive
+}
+
+test "a car respects one-way streets and people on foot do not" {
+    let a = grid()
+    let car = found(a.route(at(250.0, 100.0), .None, at(50.0, 100.0), .Car))
+    let foot = found(a.route(at(250.0, 100.0), .None, at(50.0, 100.0), .Foot))
+    assert car.long() > 350.0
+    assert (foot.long() - 200.0).abs() < 1.0
+}
+
+test "a goal behind on the same one-way street is reached by going round" {
+    let a = grid()
+    let r = found(a.route(at(180.0, 100.0), .None, at(120.0, 100.0), .Car))
+    assert r.long() > 300.0
+    assert far(r.place(r.long()), at(120.0, 100.0)) < 0.5
+    // No jump anywhere: every piece follows a street.
+    for i in 1..r.points.len() { assert far(r.points[i - 1], r.points[i]) < 100.5 }
+}
+
+test "a goal just ahead on the same street is reached straight" {
+    let a = grid()
+    let r = found(a.route(at(120.0, 100.0), .None, at(180.0, 100.0), .Car))
+    assert (r.long() - 60.0).abs() < 0.5
+}
+
+test "the guide finds a new way and notices the arrival" {
+    let a = grid()
+    let g = Guide.new()
+    g.go(a, at(0.0, 250.0), .None, at(150.0, 0.0), "Goal")
+    // Turns off too early, into the third row.
+    for i in 0..200u64 { g.tick(a, at(i.to_f32() * 0.4, 200.0), at(1.0, 0.0), 24.0, .Car) }
+    assert g.changed < 3.0
+    assert g.goal.is_some()
+    g.tick(a, at(150.0, 4.0), at(1.0, 0.0), 1.0, .Car)
+    assert g.goal.is_none() && g.arrived < 0.1
+}
+
+test "a point on the screen and its place on the ground belong together" {
+    for lean in [0.0f32, 0.62] {
+        let l = Lens { middle: at(30.0, -20.0), x: 200.0, y: 300.0, scale: 1.7, up: 0.8, lean, left: 0.0, top: 0.0, width: 400.0, height: 500.0 }
+        for (x, y) in [(200.0f32, 300.0f32), (20.0, 40.0), (390.0, 480.0)] {
+            let s = l.see(l.under(x, y), 0.0)
+            assert (s.x - x).abs() < 0.1 && (s.y - y).abs() < 0.1
+        }
+    }
+}
+
+test "north is up and east is right" {
+    let l = Lens { middle: at(0.0, 0.0), x: 100.0, y: 100.0, scale: 1.0, left: 0.0, top: 0.0, width: 200.0, height: 200.0 }
+    assert l.see(at(0.0, -50.0), 0.0).y < 60.0
+    assert l.see(at(50.0, 0.0), 0.0).x > 140.0
+}
+
+test "the shadow of a square is a ring without dents around it" {
+    let ring: Vec<math.Vec2> = [at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)]
+    let s = swept(ring, at(5.0, 4.0))
+    assert s.len() == 6
+    assert (area(s) - 190.0).abs() < 0.1
+}
+
+test "distances read like those on a sign" {
+    assert distance_text(43.0) == "40 m"
+    assert distance_text(330.0) == "350 m"
+    assert distance_text(1240.0) == "1.2 km"
+}

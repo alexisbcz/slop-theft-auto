@@ -1,0 +1,85 @@
+namespace navigate
+
+test "the same inputs always give the same picture" {
+    let a = Demo.new(stage.Start { seed: 1, motion: [] })
+    let b = Demo.new(stage.Start { seed: 1, motion: [] })
+    for i in 0..90u64 {
+        let input = stage.Input { move_y: if i > 40 { 1.0 } else { 0.0 }, move_x: if i % 50 > 40 { 0.5 } else { 0.0 } }
+        a.tick(input)
+        b.tick(input)
+    }
+    assert picture(a) == picture(b)
+}
+
+priv fn picture(d: Demo) -> Vec<u8> {
+    let f = stage.Frame.new(1.777)
+    d.draw(mut f)
+    f.encode(d.ticks, 640, 360).into_vec()
+}
+
+test "every place can be driven to and left again, whatever the town" {
+    for seed in 1..5u32 {
+        let t = Town.new(seed)
+        assert t.map.whole()
+        assert t.map.places.len() > 25
+        for p in t.map.places {
+            let there = t.map.route(t.start, .None, p.at, .Car)
+            let back = t.map.route(p.at, .None, t.start, .Car)
+            let .Some(r) = there else { assert false; return }
+            assert back.is_some()
+            assert r.steps[r.steps.len() - 1].turn == .Arrive
+            assert r.long() >= maps.far(t.start, p.at) - 60.0
+        }
+    }
+}
+
+test "no house stands on a road" {
+    let t = Town.new(1)
+    for q in t.map.plots {
+        for c in q.ring {
+            let .Some(s) = t.map.nearest_road(c) else { assert false; return }
+            assert s.far > t.map.streets[t.map.links[s.link].street].width * 0.5
+        }
+    }
+}
+
+test "the car finds its way without help" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    // A place round a corner or two.
+    let t = d.traveller()
+    d.guide.go(d.town.map, t.at, .None, maps.plus(t.at, maps.at(120.0, -90.0)), "Near")
+    let arrived = false
+    for _ in 0..3600u64 {
+        d.tick(stage.Input {})
+        if d.guide.arrived < 1.0 {
+            arrived = true
+            break
+        }
+    }
+    assert arrived
+}
+
+test "a tap opens the map, a click sets a goal, and Escape shuts it" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    d.guide.stop()
+    d.tick(stage.Input { buttons: stage.BUTTON_MAP })
+    d.tick(stage.Input {})
+    assert d.screen.open
+    for _ in 0..40u64 { d.tick(stage.Input {}) }
+    let still = d.car.at
+    d.tick(stage.Input { mouse_x: -200.0, mouse_y: -150.0 })
+    d.tick(stage.Input { buttons: stage.BUTTON_PRIMARY })
+    d.tick(stage.Input {})
+    assert d.guide.route.is_some()
+    assert d.car.at == still
+    d.tick(stage.Input { buttons: stage.BUTTON_BACK })
+    assert !d.screen.open
+}
+
+test "holding the map key only widens the small map" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    for _ in 0..30u64 { d.tick(stage.Input { buttons: stage.BUTTON_MAP }) }
+    assert d.mini.large && !d.screen.open
+    d.tick(stage.Input {})
+    assert !d.mini.large && !d.screen.open
+}

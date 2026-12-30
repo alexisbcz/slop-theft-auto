@@ -34,6 +34,9 @@ A saved input file is those 64-byte records in a row, one per tick.
 `engine/stage/session.blood` stands between the host and every demo. It opens the menu on Escape, stops the demo while
 the menu is open, and turns keys into actions. A demo only sees the actions, so it gets all of this for free.
 
+A demo with a screen of its own, such as the large map, sets `session.yields` while that is open. Escape then goes to the
+demo as `BUTTON_BACK`. The mouse wheel arrives as `Input.wheel`, in notches since the last tick, positive away from the player.
+
 Hosts send keys by their place on the keyboard, numbered in `engine/stage/keys.json`, and tell the session what is
 printed on them. WASD is therefore ZQSD on a French keyboard, and the menu shows it that way.
 
@@ -104,7 +107,7 @@ Little endian, in this order:
 | Header | 128 | `0x46415453`, version, shape count, glyph count, tick, total size, people count, sign count, placement count, eleven draw counts, lamp count, whether worked-out light is on, the rectangles of two mirrors on the screen, one unused, the developer view (0 for the normal picture) |
 | Globals | 656 | Matrices, eye, light, sky, fog. Same order as `Globals` in `common.wgsl` |
 | Shapes | 64 each | Centre and radius, rotation, half size, colour and flags |
-| Glyphs | 48 each | Position and size, colour, character. Character 0 is a filled panel |
+| Glyphs | 48 each | Position and size, colour, character, two more numbers. The low ten bits say what it is: 0 a filled panel, 1 a line, 2 a triangle, from 32 a letter, from 128 a letter of the second typeface. The bits above, if any, are one more than the number of the panel that everything outside of is hidden. See `engine/stage/ink.blood` |
 | People | 32 each | Two colours |
 | Bones | 48 each, 52 per person | Three rows of a matrix |
 | Signs | 64 each | Characters painted in the world |

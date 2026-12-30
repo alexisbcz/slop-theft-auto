@@ -16,7 +16,7 @@
     "linear_sampler": { "filter": "linear" },
     "repeat_sampler": { "filter": "linear", "address": "repeat", "mip": "linear" }
   },
-  "font": { "name": "font_map", "width": 768, "height": 384, "format": "r8unorm" },
+  "font": { "name": "font_map", "width": 768, "height": 1024, "format": "r8unorm" },
   "materials": { "color": "surface_color", "detail": "surface_detail", "about": "Built by ./stage from tools/assets/materials.json: header, then every mip of every layer." },
   "light": { "info": "light_info", "info_bytes": 6432, "parts": "light_parts", "sight": "light_sight", "about": "Built by ./stage with tools/light for demos that offer stage_light. Without it these are empty." },
   "textures": {
