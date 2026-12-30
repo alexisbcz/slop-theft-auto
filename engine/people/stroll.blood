@@ -1,0 +1,470 @@
+namespace people
+
+// People who walk about on their own. A crowd only makes wishes, one for each of its walkers, so they move, stagger,
+// fall and get up exactly as the player does. Everything comes from the seed and from where everyone is.
+
+/// A flat rectangle that people keep to, seen from above. Two that overlap by more than a metre are joined.
+@derive(Copy)
+pub struct Path {
+    pub low: math.Vec3
+    pub high: math.Vec3
+    /// Nobody stops on a crossing.
+    pub crossing: bool = false
+}
+
+/// Somewhere to stop and look at something.
+@derive(Copy)
+pub struct Spot {
+    pub at: math.Vec3
+    pub yaw: f32
+}
+
+/// What one person is up to.
+@derive(Copy)
+pub struct Mind {
+    /// Number of the walker.
+    pub who: u64
+    /// Where in the row of chance numbers this person is.
+    chance: u64
+    /// Metres per second when nothing is in the way.
+    pace: f32
+    pub goal: math.Vec3
+    /// Which way to stand once there.
+    yaw: Option<f32> = .None
+    /// Ticks left to stand still.
+    pub rest: u32 = 0
+    /// Ticks since setting off, and until giving up.
+    under_way: u32 = 0
+    patience: u32 = 0
+    /// The speed decided on, and seconds without getting anywhere.
+    pub going: math.Vec3 = math.Vec3.ZERO
+    pub blocked: f32 = 0.0
+    /// Where the eyes wander, relative to the body, and for how many ticks.
+    glance: f32 = 0.0
+    glancing: u32 = 0
+    /// Ticks spent looking at the player, and left of being upset with them.
+    seen: u32 = 0
+    pub upset: u32 = 0
+}
+
+pub struct Crowd {
+    pub paths: Vec<Path>
+    pub spots: Vec<Spot>
+    pub minds: Vec<Mind>
+    ticks: u64 = 0
+}
+
+/// Someone to walk around, as others see them.
+@derive(Copy)
+priv struct Other {
+    who: u64
+    at: math.Vec3
+    velocity: math.Vec3
+    /// How near the middle of a passer-by may come.
+    apart: f32
+    /// Does half of the avoiding.
+    yields: bool
+}
+
+/// Ticks between two decisions of one person. They take turns, so no tick is slow.
+const DECIDE_EVERY: u64 = 6
+/// Space between two middles that people keep if they can. They touch at 0.5.
+const APART: f32 = 0.7
+/// Room between a walker's middle and a wall.
+const WALL_ROOM: f32 = RADIUS + 0.1
+/// Seconds ahead that people mind each other and walls.
+const MIND_PEOPLE: f32 = 3.0
+const MIND_WALLS: f32 = 1.6
+/// Seconds after which someone who gets nowhere wants to go elsewhere.
+const GIVE_UP: f32 = 2.0
+
+pub fn Crowd.new(move paths: Vec<Path>, move spots: Vec<Spot>) -> Crowd { Crowd { paths, spots, minds: [] } }
+
+/// A number in 0..1 that depends on nothing but the seed.
+pub fn Mind.roll(mut m: Mind) -> f32 {
+    m.chance = (m.chance * 1664525 + 1013904223) % 4294967296
+    (m.chance / 256).to_f32() / 16777216.0
+}
+
+/// Puts one more person somewhere on the paths.
+pub fn Crowd.join(mut c: Crowd, mut p: Place, seed: u32) {
+    let i = c.minds.len()
+    let m = Mind { who: p.walkers.len(), chance: seed.to_u64(), pace: 0.0, goal: math.Vec3.ZERO }
+    // Each starts from an own place far along the row, stirred so that neighbours have nothing in common.
+    for n in 0..4u64 {
+        let _ = m.roll()
+        m.chance = (m.chance ^ (m.chance >> 15) ^ (i * 40503 + n)) % 4294967296
+    }
+    m.pace = 0.95 + m.roll() * 0.45
+    let at = c.anywhere(mut m, p, 0.0)
+    m.goal = at
+    m.rest = (m.roll() * 120.0).to_u32() + 1
+    let yaw = (m.roll() * 2.0 - 1.0) * std.f32.PI
+    m.yaw = .Some(yaw)
+    p.add_walker(v3(at.x, p.ground.height(at.x, at.z, at.y + STEP), at.z), yaw)
+    c.minds.push(m)
+}
+
+/// Gives everyone in the crowd a first body. Call it once, after the last [[Crowd.join]].
+pub fn Crowd.wake(c: Crowd, mut p: Place, m: Motion) {
+    for i in 0..c.minds.len() {
+        let k = c.minds[i].who
+        p.walkers[k].animate(m, p.ground)
+        // Searching for a movement is the most work, so they do not all do it in the same tick.
+        p.walkers[k].gait.roam.wait = (i % SEARCH_EVERY.to_u64()).to_u32()
+    }
+}
+
+/// Fills in the wish of everyone in the crowd. Call it before [[Place.tick]], with a wish for every walker.
+pub fn Crowd.think(mut c: Crowd, p: Place, mut wishes: Vec<Wish>) {
+    let others = c.look_round(p)
+    for i in 0..c.minds.len() {
+        let m = c.minds[i]
+        wishes[m.who] = c.decide(mut m, p, others, (c.ticks + i) % DECIDE_EVERY == 0)
+        c.minds[i] = m
+    }
+    c.ticks += 1
+}
+
+/// Everybody as an obstacle. Someone on the floor is as long as they are.
+priv fn Crowd.look_round(c: Crowd, p: Place) -> Vec<Other> {
+    let strolls: Vec<bool> = Vec.filled(p.walkers.len(), false)
+    for m in c.minds { strolls[m.who] = m.rest == 0 }
+    let out: Vec<Other> = []
+    for k in 0..p.walkers.len() {
+        if p.walkers[k].fall.is_some() {
+            for i in [HIPS, CHEST, LEG_PARTS[0] + 1] {
+                out.push(Other { who: k, at: p.world.things[p.parts[k] + i].at, velocity: math.Vec3.ZERO, apart: 0.75, yields: false })
+            }
+        } else {
+            let up = p.walkers[k].rising.is_none()
+            out.push(Other {
+                who: k, at: p.walkers[k].at, velocity: p.walkers[k].velocity,
+                apart: if up { APART } else { 0.9 }, yields: strolls[k] && up,
+            })
+        }
+    }
+    for t in p.world.things {
+        if t.lies_about() { out.push(Other { who: p.walkers.len(), at: t.at, velocity: t.velocity, apart: t.reach() + RADIUS, yields: false }) }
+    }
+    out
+}
+
+/// Loose things that are not part of the ground, because they are light, round or tilted, and too high to step over.
+priv fn physics.Thing.lies_about(t: physics.Thing) -> bool {
+    if t.gone || t.mass == 0.0 || t.group != 0 || t.holder != 0 || t.reach() < 0.2 { return false }
+    t.mass < physics.FIRM || t.is_ball() || std.num.max(t.axis(0).y.abs(), std.num.max(t.axis(1).y.abs(), t.axis(2).y.abs())) < 0.985
+}
+
+priv fn Crowd.decide(c: Crowd, mut m: Mind, p: Place, others: [Other], my_turn: bool) -> Wish {
+    let at = p.walkers[m.who].at
+    let yaw = p.walkers[m.who].yaw
+    let stranger = c.stranger(p, at)
+    if p.walkers[m.who].fall.is_some() || p.walkers[m.who].rising.is_some() {
+        // Once up they collect themselves, with an eye on whoever may have done it.
+        m.rest = std.num.max(m.rest, 80)
+        m.yaw = .None
+        m.upset = 150
+        m.going = math.Vec3.ZERO
+        return Wish { look: c.eyes(mut m, at, yaw, stranger) }
+    }
+    if p.walkers[m.who].shaken > 0.5 && m.upset == 0 {
+        m.upset = 150
+        m.rest = std.num.max(m.rest, 45)
+        m.yaw = .None
+    }
+
+    let left = level(m.goal.sub(at))
+    let near = left.length()
+    if m.rest > 0 {
+        m.rest -= 1
+        if m.rest == 0 { c.set_off(mut m, p) }
+    } else {
+        m.under_way += 1
+        m.blocked = if p.walkers[m.who].speed() < 0.25 { m.blocked + TICK } else { std.num.max(m.blocked - TICK * 2.0, 0.0) }
+        // Close is good enough when someone else is already there.
+        if near < 0.25 || (near < 1.4 && m.blocked > 0.7) {
+            m.rest = (100.0 + m.roll() * 320.0).to_u32()
+        } else if m.blocked > GIVE_UP || m.under_way > m.patience {
+            m.rest = 20
+            m.yaw = .None
+        }
+    }
+
+    if my_turn {
+        let want = math.Vec3.ZERO
+        if m.rest == 0 {
+            let to = level(c.toward(at, m.goal).sub(at))
+            want = to.normalize_or_zero().scale(std.num.min(m.pace, near * 1.2 + 0.3))
+        }
+        m.going = c.steer(m, p, others, want)
+    }
+    let pace = m.going.length()
+    let wish = Wish { look: c.eyes(mut m, at, yaw, stranger) }
+    if pace > 0.05 {
+        wish.walk = pace <= WALK_SPEED
+        wish.go = m.going.scale(1.0 / (if wish.walk { WALK_SPEED } else { JOG_SPEED }))
+        // A step aside is taken without turning away.
+        if m.rest > 0 { wish.face = .Some(yaw) }
+    } else if m.rest > 0 {
+        wish.face = m.yaw
+    }
+    wish
+}
+
+/// Where to go next: a spot that nobody else has in mind, or just anywhere.
+priv fn Crowd.set_off(c: Crowd, mut m: Mind, p: Place) {
+    m.yaw = .None
+    let picked = false
+    if c.spots.len() > 0 && m.roll() < 0.45 {
+        let s = c.spots[(m.roll() * c.spots.len().to_f32()).to_u64() % c.spots.len()]
+        if level(s.at.sub(p.walkers[m.who].at)).length() > 2.0 && c.is_free(m.who, p, s.at) {
+            m.goal = s.at
+            m.yaw = .Some(s.yaw)
+            picked = true
+        }
+    }
+    if !picked { m.goal = c.anywhere(mut m, p, 4.0) }
+    m.blocked = 0.0
+    m.under_way = 0
+    m.patience = (level(m.goal.sub(p.walkers[m.who].at)).length() / m.pace * 180.0).to_u32() + 900
+}
+
+/// A place with some room around it. After a few tries any place will do.
+priv fn Crowd.anywhere(c: Crowd, mut m: Mind, p: Place, least: f32) -> math.Vec3 {
+    let whole: f32 = 0.0
+    for a in c.paths { if !a.crossing { whole += a.size() } }
+    let out = math.Vec3.ZERO
+    for _ in 0..16u64 {
+        // Big paths get more of the people.
+        let share = m.roll() * whole
+        let on = c.paths[0]
+        for a in c.paths {
+            if a.crossing { continue }
+            on = a
+            if share < a.size() { break }
+            share -= a.size()
+        }
+        let (x, z) = (m.roll(), m.roll())
+        out = v3(on.low.x + 0.5 + (on.high.x - on.low.x - 1.0) * x, on.low.y, on.low.z + 0.5 + (on.high.z - on.low.z - 1.0) * z)
+        let far = m.who >= p.walkers.len() || level(out.sub(p.walkers[m.who].at)).length() >= least
+        if far && c.is_free(m.who, p, out) { return out }
+    }
+    out
+}
+
+/// Whether a place is clear of walls and of where others stand or want to stand.
+priv fn Crowd.is_free(c: Crowd, who: u64, p: Place, at: math.Vec3) -> bool {
+    for b in p.ground.blocks { if b.blocks_way(at.y) && b.gap(at).length() < 0.55 { return false } }
+    for t in p.world.things { if t.lies_about() && level(t.at.sub(at)).length() < t.reach() + 0.5 { return false } }
+    for m in c.minds { if m.who != who && level(m.goal.sub(at)).length() < 1.3 { return false } }
+    for k in 0..p.walkers.len() { if k != who && level(p.walkers[k].at.sub(at)).length() < 1.1 { return false } }
+    true
+}
+
+/// The next place to walk to on the way to a goal: the goal itself, or the nearest part of the next path.
+pub fn Crowd.toward(c: Crowd, at: math.Vec3, goal: math.Vec3) -> math.Vec3 {
+    // How many paths away from the goal each one is.
+    let none = c.paths.len()
+    let hops: Vec<u64> = []
+    for a in c.paths { hops.push(if a.off(goal) < 0.01 { 0 } else { none }) }
+    for n in 0..none {
+        for i in 0..none {
+            if hops[i] != n { continue }
+            for j in 0..none { if hops[j] == none && c.paths[i].shared(c.paths[j]).is_some() { hops[j] = n + 1 } }
+        }
+    }
+    let here = none
+    for i in 0..none {
+        if c.paths[i].off(at) > 0.01 { continue }
+        if here == none || hops[i] < hops[here] { here = i }
+    }
+    if here == none {
+        // Pushed off the paths: back onto the nearest one.
+        let back = goal
+        let least: f32 = 1000.0
+        for a in c.paths {
+            if a.off(at) < least {
+                least = a.off(at)
+                back = a.nearest(at, 0.4)
+            }
+        }
+        return back
+    }
+    if hops[here] == 0 || hops[here] == none { return goal }
+    for j in 0..none {
+        if hops[j] + 1 != hops[here] { continue }
+        if c.paths[here].shared(c.paths[j]) is .Some(s) { return s.nearest(at, 0.45) }
+    }
+    goal
+}
+
+/// Of all the ways to go on, the one that is closest to what this person wants and bumps into nothing soon.
+priv fn Crowd.steer(c: Crowd, m: Mind, p: Place, others: [Other], want: math.Vec3) -> math.Vec3 {
+    let me = p.walkers[m.who].at
+    let speed = p.walkers[m.who].velocity
+    let close: Vec<Other> = []
+    for o in others {
+        if o.who == m.who { continue }
+        let d = o.at.sub(me)
+        if std.f32.hypot(d.x, d.z) < 5.0 && d.y.abs() < 1.5 { close.push(o) }
+    }
+    let resting = m.rest > 0
+    if resting {
+        // Whoever stands is walked around. Only someone who does not look out makes them step aside.
+        let danger = false
+        for o in close { danger = danger || (!o.yields && o.time_to(me, math.Vec3.ZERO) < 0.8) }
+        if !danger { return math.Vec3.ZERO }
+    }
+    let walls: Vec<Block> = []
+    for b in p.ground.blocks { if b.blocks_way(me.y) && b.gap(me).length() < 2.5 { walls.push(b) } }
+
+    let heading = if resting { p.walkers[m.who].yaw } else { std.f32.atan2(want.x, want.z) }
+    let pace = if resting { 0.9 } else { want.length() }
+    // Nobody walks backwards, unless there is no other way out.
+    let most: i32 = if resting || m.blocked > 0.8 { 11 } else { 7 }
+    let best = math.Vec3.ZERO
+    let least = c.cost(m, me, speed, close, walls, want, best)
+    for n in -most..=most {
+        let (s, k) = std.f32.sin_cos(heading + n.to_f32() * 0.2618)
+        for part in [1.0f32, 0.6] {
+            let v = v3(s * pace * part, 0.0, k * pace * part)
+            // Given the choice, everyone keeps to the right.
+            let cost = c.cost(m, me, speed, close, walls, want, v) + (if n > 0 { 0.06 } else { 0.0 })
+            if cost < least {
+                least = cost
+                best = v
+            }
+        }
+    }
+    best
+}
+
+priv fn Crowd.cost(c: Crowd, m: Mind, me: math.Vec3, speed: math.Vec3, close: [Other], walls: [Block], want: math.Vec3, v: math.Vec3) -> f32 {
+    let sum = v.distance(want) + v.distance(m.going) * 0.25
+    // Waiting is fine for a moment, going round is better.
+    let pace = want.length()
+    if pace > 0.0 { sum += (1.0 - std.num.min(v.length() / pace, 1.0)) * (0.5 * pace + m.blocked * 1.2) }
+    let soon = MIND_PEOPLE
+    for o in close {
+        // Two people who both look out each do half of it.
+        let mine = if o.yields && m.rest == 0 { v.scale(2.0).sub(speed) } else { v }
+        soon = std.num.min(soon, o.time_to(me, mine))
+    }
+    sum += 0.9 * (1.0 / std.num.max(soon, 0.12) - 1.0 / MIND_PEOPLE)
+    let wall = MIND_WALLS
+    for b in walls { wall = std.num.min(wall, b.time_to(me, v)) }
+    sum += 0.8 * (1.0 / std.num.max(wall, 0.12) - 1.0 / MIND_WALLS)
+    let off: f32 = 1000.0
+    let there = me.add(v.scale(0.8))
+    for a in c.paths { off = std.num.min(off, a.off(there)) }
+    if off > 0.0 { sum += 0.4 + std.num.min(off, 1.0) * 2.0 }
+    sum
+}
+
+/// Seconds until someone who goes from `at` with speed `v` comes too near.
+priv fn Other.time_to(o: Other, at: math.Vec3, v: math.Vec3) -> f32 {
+    let d = level(o.at.sub(at))
+    let pace = level(v.sub(o.velocity))
+    let closing = d.dot(pace)
+    if closing <= 0.0 { return 100.0 }
+    let inside = d.dot(d) - o.apart * o.apart
+    if inside <= 0.0 { return 0.0 }
+    let square = pace.dot(pace)
+    let root = closing * closing - square * inside
+    if root <= 0.0 { return 100.0 }
+    (closing - std.f32.sqrt(root)) / square
+}
+
+/// Whether a block is too high to step onto and too low to walk under.
+priv fn Block.blocks_way(b: Block, floor: f32) -> bool { b.high.y > floor + STEP && b.low.y < floor + TALL }
+
+/// The way from the nearest point of a block to a place, over the ground, as the block sees it.
+priv fn Block.gap(b: Block, at: math.Vec3) -> math.Vec3 {
+    let p = b.own(at)
+    v3(p.x - std.num.clamp(p.x, b.low.x, b.high.x), 0.0, p.z - std.num.clamp(p.z, b.low.z, b.high.z))
+}
+
+priv fn Block.time_to(b: Block, at: math.Vec3, v: math.Vec3) -> f32 {
+    let p = b.own(at)
+    let pace = b.own(at.add(v)).sub(p)
+    let near: f32 = -100.0
+    let far: f32 = 100.0
+    for (o, d, low, high) in [
+        (p.x, pace.x, b.low.x - WALL_ROOM, b.high.x + WALL_ROOM),
+        (p.z, pace.z, b.low.z - WALL_ROOM, b.high.z + WALL_ROOM),
+    ] {
+        if d.abs() < 0.0001 {
+            if o <= low || o >= high { return 100.0 }
+        } else {
+            let a = (low - o) / d
+            let e = (high - o) / d
+            near = std.num.max(near, std.num.min(a, e))
+            far = std.num.min(far, std.num.max(a, e))
+        }
+    }
+    if near >= far || far <= 0.0 { return 100.0 }
+    if near > 0.0 { return near }
+    // Already very close: only away from it is fine.
+    if b.gap(at).dot(pace) >= 0.0 { 100.0 } else { 0.0 }
+}
+
+/// The nearest walker who is not one of the crowd.
+priv fn Crowd.stranger(c: Crowd, p: Place, at: math.Vec3) -> Option<math.Vec3> {
+    let out: Option<math.Vec3> = .None
+    let least: f32 = 1000.0
+    for k in 0..p.walkers.len() {
+        let known = false
+        for m in c.minds { known = known || m.who == k }
+        let far = p.walkers[k].at.distance(at)
+        if known || far >= least { continue }
+        least = far
+        out = .Some(p.walkers[k].at)
+    }
+    out
+}
+
+/// Which way to look: at whoever comes close, for a moment, or here and there.
+priv fn Crowd.eyes(_c: Crowd, mut m: Mind, at: math.Vec3, yaw: f32, stranger: Option<math.Vec3>) -> f32 {
+    if m.upset > 0 { m.upset -= 1 }
+    if m.glancing > 0 {
+        m.glancing -= 1
+    } else {
+        m.glancing = (50.0 + m.roll() * 130.0).to_u32()
+        let wide: f32 = if m.rest > 0 { 1.0 } else { 0.55 }
+        m.glance = if m.roll() < 0.45 { 0.0 } else { (m.roll() * 2.0 - 1.0) * wide }
+    }
+    if stranger is .Some(there) {
+        let d = level(there.sub(at))
+        let way = std.f32.atan2(d.x, d.z)
+        let far = d.length()
+        if far > 4.5 { m.seen = 0 }
+        // Nobody stares for long, unless they have a reason to.
+        if m.upset > 0 && far < 6.0 { return way }
+        if far < 3.0 && m.seen < 110 && wrap(way - yaw).abs() < 1.7 {
+            m.seen += 1
+            return way
+        }
+    }
+    wrap(yaw + m.glance)
+}
+
+priv fn Path.size(a: Path) -> f32 { (a.high.x - a.low.x) * (a.high.z - a.low.z) }
+
+/// How far a place is from this path, 0 when on it.
+pub fn Path.off(a: Path, at: math.Vec3) -> f32 { level(at.sub(a.nearest(at, 0.0))).length() }
+
+/// The nearest place on the path that is at least `inside` from its edges.
+priv fn Path.nearest(a: Path, at: math.Vec3, inside: f32) -> math.Vec3 {
+    v3(std.num.clamp(at.x, a.low.x + inside, a.high.x - inside), at.y, std.num.clamp(at.z, a.low.z + inside, a.high.z - inside))
+}
+
+/// Where two paths overlap, if there is room enough to change from one to the other.
+priv fn Path.shared(a: Path, b: Path) -> Option<Path> {
+    let low = v3(std.num.max(a.low.x, b.low.x), a.low.y, std.num.max(a.low.z, b.low.z))
+    let high = v3(std.num.min(a.high.x, b.high.x), a.high.y, std.num.min(a.high.z, b.high.z))
+    if high.x - low.x < 1.0 || high.z - low.z < 1.0 { return .None }
+    .Some(Path { low, high })
+}
+
+priv fn level(v: math.Vec3) -> math.Vec3 { v3(v.x, 0.0, v.z) }

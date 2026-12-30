@@ -1,0 +1,144 @@
+namespace passers
+
+const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+const PASSERS: u64 = 10
+const EYES: f32 = 1.5
+const FAR: f32 = 4.6
+
+pub struct Demo {
+    pub ticks: u64
+    seed: u32
+    motion: people.Motion
+    /// The street and everyone in it. The player is the first walker.
+    place: people.Place
+    crowd: people.Crowd
+    crates: Vec<u64>
+    /// Which way the camera looks: around, and up or down.
+    turn: f32
+    tilt: f32
+    focus: people.Spring3
+    distance: f32
+    walking: bool
+    crouching: bool
+    before: stage.Input
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo { Demo.with(start, PASSERS) }
+
+/// The same street with any number of people on it.
+pub fn Demo.with(start: stage.Start, passers: u64) -> Demo {
+    let d = Demo {
+        ticks: 0,
+        seed: start.seed,
+        motion: people.Motion.load(start.motion),
+        place: people.Place.new(move street()),
+        crowd: people.Crowd.new(move paths(), move spots()),
+        crates: [],
+        turn: 0.0,
+        tilt: 0.0,
+        focus: people.Spring3 {},
+        distance: FAR,
+        walking: false,
+        crouching: false,
+        before: stage.Input {},
+    }
+    d.reset(passers)
+    d
+}
+
+/// Everything back to where it began.
+pub fn Demo.reset(mut d: Demo, passers: u64) {
+    let at = v(-12.6, HIGH, 5.6)
+    d.turn = std.f32.PI * 0.55
+    d.tilt = -0.2
+    d.focus = people.Spring3 { at: at.add(v(0.0, EYES, 0.0)) }
+    d.place = people.Place.new(move street())
+    d.crowd = people.Crowd.new(move paths(), move spots())
+    d.crates.clear()
+    for (x, y, z) in [(8.6f32, 0.25f32, 6.7f32), (9.2, 0.25, 6.7), (8.9, 0.75, 6.7)] {
+        d.crates.push(d.place.world.things.len())
+        d.place.world.add(physics.Thing.box(v(x, HIGH + y, z), v(0.5, 0.5, 0.5), 9.0))
+    }
+    d.place.add_walker(at, d.turn)
+    for _ in 0..passers { d.crowd.join(mut d.place, d.seed) }
+    d.place.walkers[0].animate(d.motion, d.place.ground)
+    d.crowd.wake(mut d.place, d.motion)
+}
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    if d.pressed(input, stage.BUTTON_RESET) {
+        d.reset(d.crowd.minds.len())
+        d.before = input
+        return
+    }
+    if d.pressed(input, stage.BUTTON_WALK) { d.walking = !d.walking }
+    if d.pressed(input, stage.BUTTON_CROUCH) { d.crouching = !d.crouching }
+    if d.pressed(input, stage.BUTTON_JUMP) { d.crouching = false }
+    d.look(input)
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let full = d.place.walkers[0].carry.is_some()
+    let wishes: Vec<people.Wish> = Vec.filled(d.place.walkers.len(), people.Wish {})
+    wishes[0] = people.Wish {
+        go: v(s, 0.0, c).scale(input.move_y).add(v(-c, 0.0, s).scale(input.move_x)),
+        look: d.turn,
+        jump: d.pressed(input, stage.BUTTON_JUMP) || (d.place.walkers[0].rise != 0.0 && input.held(stage.BUTTON_JUMP)),
+        sprint: input.held(stage.BUTTON_SPRINT),
+        walk: d.walking,
+        crouch: d.crouching,
+        take: d.pressed(input, stage.BUTTON_ACTION),
+        toss: full && d.pressed(input, stage.BUTTON_PRIMARY),
+        drop: full && d.pressed(input, stage.BUTTON_SECONDARY),
+        shove: !full && d.pressed(input, stage.BUTTON_SECONDARY),
+        aim: d.gaze().add(v(0.0, 0.12, 0.0)),
+    }
+    d.crowd.think(d.place, mut wishes)
+    d.place.tick(d.motion, wishes)
+    d.before = input
+}
+
+pub fn Demo.pressed(d: Demo, input: stage.Input, button: u32) -> bool { input.held(button) && !d.before.held(button) }
+
+pub fn Demo.look(mut d: Demo, input: stage.Input) {
+    // Hosts count the mouse the way a dragged picture moves: to the left is positive.
+    d.turn = people.wrap(d.turn + input.mouse_x * 0.0032 - input.look_x * 0.045)
+    d.tilt = std.num.clamp(d.tilt - input.mouse_y * 0.0026 + input.look_y * 0.03, -1.2, 0.6)
+    let down = d.place.walkers[0].fall.is_some()
+    let eyes = if down { 0.8 } else { EYES - d.place.walkers[0].crouch.at * 0.45 }
+    d.focus.follow(d.place.walkers[0].at.add(v(0.0, eyes, 0.0)), if down { 0.14 } else { 0.07 })
+    // Closer at once when a wall is in the way, back out slowly.
+    let room = d.place.ground.sight(d.focus.at, d.gaze().neg(), FAR + 0.25) - 0.25
+    d.distance = std.num.max(std.num.min(d.distance + 0.05, room), 0.6)
+}
+
+pub fn Demo.gaze(d: Demo) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let (up, flat) = std.f32.sin_cos(d.tilt)
+    v(s * flat, up, c * flat)
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let eye = d.focus.at.sub(d.gaze().scale(d.distance))
+    eye.y = std.num.max(eye.y, 0.12)
+    f.camera = stage.Camera { eye, target: d.focus.at, fov: 50.0 }
+    f.mood.fog = 0.012
+    f.show_keys = true
+    draw_street(d.place.ground, mut f)
+    for i in d.crates {
+        let t = d.place.world.things[i]
+        f.add(stage.Shape.box(t.at, t.half.scale(2.0), 0.02, stage.Color.hex(0xc08a4e)).turned(t.turn))
+    }
+    if d.motion.ready() {
+        for i in 0..d.place.walkers.len() {
+            // The player stays the plain mannequin.
+            let paint = if i == 0 { stage.Color.hex(0xd9dad8) } else { coat_of(d.seed, i - 1) }
+            let person = d.place.walkers[i].gait.body.person(d.motion, paint, stage.Color.hex(0x2d2f36))
+            if i > 0 { person.look = look_of(d.seed, i - 1) }
+            f.add_person(person)
+        }
+    }
+    f.text("PASSERS-BY", 60.0, 44.0, 54.0, WHITE, .Left)
+    f.text("walk among them, stand in their way, or push", 62.0, 112.0, 22.0, WHITE.alpha(0.6), .Left)
+    f.panel(46.0, 926.0, 420.0, 54.0, 14.0, stage.Color.hex(0x17181c).alpha(0.66))
+    f.text("E  take     RIGHT CLICK  shove", 66.0, 936.0, 20.0, WHITE.alpha(0.8), .Left)
+}

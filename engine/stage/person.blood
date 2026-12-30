@@ -14,6 +14,8 @@ pub struct Bone {
 pub struct Person {
     pub body: Color
     pub joints: Color
+    /// 0 is the mannequin with its two colours, 1 and up the characters in `engine/assets/private/looks.pack`.
+    pub look: u32 = 0
     pub bones: Vec<Bone>
 }
 

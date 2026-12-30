@@ -1,0 +1,9 @@
+/// `passers`: a small piece of street with people who walk about on their own, and make way for each other and for you.
+Package {
+    name: "passers"
+    src: "."
+    entry: "passers.root"
+    deps: [Dep { name: "people", caps: [] }, Dep { name: "physics", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

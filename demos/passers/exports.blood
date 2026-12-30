@@ -1,0 +1,77 @@
+namespace passers
+
+// The door between this demo and the hosts. `./stage new` writes this file; there is nothing to edit.
+
+@export("stage_abi")
+pub fn abi() -> u32 { stage.host.ABI_VERSION }
+
+@export("stage_mesh")
+pub fn mesh(mut out: [u8]) -> i32 { stage.host.deliver(stage.shape_mesh(), mut out) }
+
+/// The demo together with the menu, settings and keys that every demo has.
+priv struct Live {
+    session: stage.Session
+    demo: Demo
+}
+
+/// `motion` is `engine/assets/people.motion`.
+@export("stage_open")
+pub fn open(seed: u32, motion: [u8]) -> u64 {
+    let demo = Demo.new(stage.Start { seed, motion: motion.to_vec() })
+    stage.host.open<Live>(Live { session: stage.Session.new(), demo })
+}
+
+/// Key names or saved settings, before the first tick or at any time after.
+@export("stage_tell")
+pub fn tell(handle: u64, kind: u32, bytes: [u8]) -> u32 {
+    std.hot.try_with_box_mut<Live, u32>(handle) { live =>
+        live.session.tell(kind, bytes)
+        1
+    } ?? 0
+}
+
+/// Moves the demo forward by exactly 1/60 s, unless the menu is open.
+@export("stage_tick")
+pub fn tick(handle: u64, input: [u8]) -> u32 {
+    std.hot.try_with_box_mut<Live, u32>(handle) { live =>
+        if live.session.tick(input) is .Some(i) { live.demo.tick(i) }
+        1
+    } ?? 0
+}
+
+@export("stage_frame")
+pub fn frame(handle: u64, width: u32, height: u32, mut out: [u8]) -> i32 {
+    let bytes = std.hot.try_with_box<Live, std.bytes.Bytes>(handle) { live =>
+        let f = stage.Frame.new(width.to_f32() / height.to_f32())
+        live.demo.draw(mut f)
+        live.session.draw(mut f)
+        f.encode(live.demo.ticks, width, height)
+    } ?? std.bytes.Bytes.new()
+    stage.host.deliver(bytes, mut out)
+}
+
+/// What the host should do: hold the pointer, quit, change the drawing size, save the settings.
+@export("stage_wish")
+pub fn wish(handle: u64, mut out: [u8]) -> i32 {
+    let bytes = std.hot.try_with_box<Live, std.bytes.Bytes>(handle) { live => live.session.wish() } ?? std.bytes.Bytes.new()
+    stage.host.deliver(bytes, mut out)
+}
+
+@export("stage_close")
+pub fn close(handle: u64) -> u32 { stage.host.close<Live>(handle) }
+
+/// Names every export so the linker keeps them. Hosts never call it.
+@export("stage_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x5354_4147 {
+        let scratch: [u8; 1] = [0; 1]
+        let handle = open(abi(), [])
+        let _ = tell(handle, 0, [])
+        let _ = tick(handle, [])
+        let _ = mesh(mut scratch)
+        let _ = frame(handle, 1, 1, mut scratch)
+        let _ = wish(handle, mut scratch)
+        let _ = close(handle)
+    }
+    flag
+}

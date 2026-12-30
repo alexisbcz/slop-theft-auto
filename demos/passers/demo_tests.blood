@@ -1,0 +1,108 @@
+namespace passers
+
+priv fn start(seed: u32, passers: u64) -> Demo { Demo.with(stage.Start { seed, motion: [] }, passers) }
+
+/// What went wrong on a street during a while.
+@derive(Copy)
+priv struct Report {
+    /// Ticks in which two people overlapped by more than a finger, in a row at most.
+    overlap: u64 = 0
+    touches: u64 = 0
+    /// The longest anybody stayed within half a metre, in ticks.
+    still: u64 = 0
+    /// The longest anybody tried to walk and could not, in seconds.
+    blocked: f32 = 0.0
+    /// Person-ticks off the pavement and the crossings.
+    strayed: u64 = 0
+    /// Total way, in metres.
+    walked: f32 = 0.0
+    /// Person-ticks of turning one way right after turning the other, both quickly.
+    jitter: u64 = 0
+}
+
+priv fn watch(seed: u32, passers: u64, seconds: u64) -> Report {
+    let d = start(seed, passers)
+    let r = Report {}
+    let n = d.place.walkers.len()
+    let row: Vec<u64> = Vec.filled(n * n, 0)
+    let stay: Vec<(math.Vec3, u64)> = []
+    let turned: Vec<f32> = Vec.filled(n, 0.0)
+    for w in d.place.walkers { stay.push((w.at, 0)) }
+    for _ in 0..seconds * 60 {
+        let was: Vec<f32> = []
+        for w in d.place.walkers { was.push(w.yaw) }
+        d.tick(stage.Input {})
+        for i in 0..n {
+            for j in i + 1..n {
+                let far = flat(d.place.walkers[i].at, d.place.walkers[j].at)
+                row[i * n + j] = if far < 0.47 { row[i * n + j] + 1 } else { 0 }
+                r.overlap = std.num.max(r.overlap, row[i * n + j])
+                if far < 0.505 { r.touches += 1 }
+            }
+        }
+        for m in d.crowd.minds {
+            let at = d.place.walkers[m.who].at
+            let (from, ticks) = stay[m.who]
+            stay[m.who] = if flat(from, at) > 0.5 { (at, 0) } else { (from, ticks + 1) }
+            r.still = std.num.max(r.still, ticks)
+            r.blocked = std.num.max(r.blocked, m.blocked)
+            r.walked += d.place.walkers[m.who].speed() / 60.0
+            let off: f32 = 100.0
+            for a in d.crowd.paths { off = std.num.min(off, a.off(at)) }
+            if off > 0.25 { r.strayed += 1 }
+            let turn = people.wrap(d.place.walkers[m.who].yaw - was[m.who])
+            if turn * turned[m.who] < 0.0 && std.num.min(turn.abs(), turned[m.who].abs()) > 0.01 { r.jitter += 1 }
+            turned[m.who] = turn
+        }
+    }
+    r
+}
+
+priv fn flat(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.hypot(a.x - b.x, a.z - b.z) }
+
+/// Two minutes, for one seed each so that they run side by side.
+priv fn gets_about(seed: u32) -> bool {
+    let r = watch(seed, PASSERS, 120)
+    r.overlap < 10 && r.still < 900 && r.blocked < 2.5 && r.strayed < 60 && r.jitter < 30 && r.walked > 120.0 * PASSERS.to_f32() * 0.35
+}
+
+test "nobody overlaps, gets stuck or leaves the pavement, first street" { assert gets_about(1) }
+
+test "nobody overlaps, gets stuck or leaves the pavement, second street" { assert gets_about(2) }
+
+test "nobody overlaps, gets stuck or leaves the pavement, third street" { assert gets_about(3) }
+
+test "three times as many still get about" {
+    let r = watch(7, 30, 40)
+    assert r.overlap < 30 && r.still < 900 && r.walked > 40.0 * 30.0 * 0.25
+}
+
+test "someone who is run into staggers, stops, and then goes on" {
+    let d = start(1, 1)
+    let k = d.crowd.minds[0].who
+    d.place.walkers[0].at = d.place.walkers[k].at.sub(v(2.5, 0.0, 0.0))
+    let upset = false
+    for i in 0..1200u64 {
+        // Straight at them, then out of the way.
+        let to = d.place.walkers[k].at.sub(d.place.walkers[0].at)
+        d.turn = std.f32.atan2(to.x, to.z)
+        d.tick(stage.Input { move_y: if upset || i > 400 { 0.0 } else { 1.0 }, buttons: stage.BUTTON_SPRINT })
+        upset = upset || d.crowd.minds[0].upset > 0
+    }
+    assert upset && flat(d.place.walkers[k].at, d.place.walkers[0].at) > 1.5
+}
+
+test "the same seed and input give the same street" {
+    let a = start(3, PASSERS)
+    let b = start(3, PASSERS)
+    for i in 0..1800u64 {
+        let input = stage.Input { move_y: if i % 200 < 150 { 1.0 } else { 0.0 }, look_x: if i % 90 < 20 { 0.6 } else { 0.0 }, buttons: if i % 170 == 0 { stage.BUTTON_SECONDARY } else { 0 } }
+        a.tick(input)
+        b.tick(input)
+    }
+    for i in 0..a.place.walkers.len() {
+        assert a.place.walkers[i].at == b.place.walkers[i].at && a.place.walkers[i].yaw == b.place.walkers[i].yaw
+    }
+    let c = start(4, PASSERS)
+    assert c.place.walkers[1].at != start(3, PASSERS).place.walkers[1].at
+}

@@ -56,6 +56,10 @@ ground; `Walker.animate` then finds a body that fits. The movements are recordin
 `tools/assets/bake_people.ts` lists the recordings in use, with the moments of push-off, grip and landing. Without
 recordings a walker still moves and climbs, only without a body, so tests need none.
 
+`people.Crowd` (`stroll.blood`) makes the wishes of people who walk about on their own. A demo gives it flat rectangles
+to keep to and spots worth a stop, and calls `Crowd.think` before `Place.tick`. Ten times a second each person compares
+some thirty ways to go on and takes the one that is nearest to what they want and meets nobody and no wall soon.
+
 ## Things that move, and falling over
 
 `engine/physics` moves loose boxes and balls: weight, friction, bounce, stacks that go to sleep, and joints that tie two
