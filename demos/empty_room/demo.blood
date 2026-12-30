@@ -33,6 +33,27 @@ pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
     f.text("tick ${d.ticks}", f.screen_width() - 60.0, 990.0, 22.0, WHITE.alpha(0.5), .Right)
 }
 
+impl stage.Keeps for Demo {
+    fn save(d: Demo) -> save.File {
+        let view = save.Group.new()
+        view.set_count("ticks", d.ticks)
+        view.set_number("yaw", d.yaw)
+        view.set_number("pitch", d.pitch)
+        view.set_number("distance", d.distance)
+        let f = save.File.new("empty_room", "tick ${d.ticks}")
+        f.add("view", 1, view)
+        f
+    }
+
+    fn load(mut d: Demo, f: save.File) fails { save.Bad } {
+        let view = f.open("view", 1, save.no_upgrade)?
+        d.ticks = view.count("ticks") ?? d.ticks
+        d.yaw = view.number("yaw") ?? d.yaw
+        d.pitch = view.number("pitch") ?? d.pitch
+        d.distance = view.number("distance") ?? d.distance
+    }
+}
+
 const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
 
 /// Floor, cover, steps and a ramp: the sizes a character will need later.

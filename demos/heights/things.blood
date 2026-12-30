@@ -1,9 +1,10 @@
 namespace heights
 
 /// How something loose looks.
-@derive(Copy)
 pub struct Look {
     thing: u64
+    /// Finds the thing again in a save, even after others were added before it. Never give it to something else.
+    name: str
     paint: u32
     /// Kilograms to paint on the sides, or 0.
     label: u64
@@ -38,48 +39,48 @@ const TEAL: u32 = 0x2f8f8a
 pub fn Demo.fill(mut d: Demo) {
     // Crates to push. The first ones are light enough to run with, the last one stays where it is.
     for (x, size, kilos) in [(4.0f32, 0.6f32, 10u64), (5.2, 0.75, 40), (6.5, 0.9, 80), (8.0, 1.1, 300)] {
-        d.put(physics.Thing.box(v(x, size * 0.5, -2.2), v(size, size, size), kilos.to_f32()).feels(0.45, 0.0), WOOD, kilos)
+        d.put("crate $kilos", physics.Thing.box(v(x, size * 0.5, -2.2), v(size, size, size), kilos.to_f32()).feels(0.45, 0.0), WOOD, kilos)
     }
     // Empty cardboard boxes, four in the bottom row.
     for row in 0..4u64 {
         for i in 0..4 - row {
             let x = -4.6 + i.to_f32() * 0.44 + row.to_f32() * 0.22
-            d.put(physics.Thing.box(v(x, 0.2 + row.to_f32() * 0.4, -2.0), v(0.4, 0.4, 0.4), 1.5).feels(0.5, 0.05), CARD, 0)
+            d.put("carton $row $i", physics.Thing.box(v(x, 0.2 + row.to_f32() * 0.4, -2.0), v(0.4, 0.4, 0.4), 1.5).feels(0.5, 0.05), CARD, 0)
         }
     }
     // A row that falls one after the other.
     for i in 0..9u64 {
-        d.put(physics.Thing.box(v(-3.2 - i.to_f32() * 0.42, 0.45, 0.8), v(0.1, 0.9, 0.5), 7.0).feels(0.4, 0.0), if i % 2 == 0 { TEAL } else { 0xe4e2dc }, 0)
+        d.put("board $i", physics.Thing.box(v(-3.2 - i.to_f32() * 0.42, 0.45, 0.8), v(0.1, 0.9, 0.5), 7.0).feels(0.4, 0.0), if i % 2 == 0 { TEAL } else { 0xe4e2dc }, 0)
     }
-    d.put(physics.Thing.ball(v(1.5, 0.11, -1.2), 0.11, 0.43), 0xf0efea, 0)
-    d.put(physics.Thing.ball(v(2.2, 0.3, -0.2), 0.3, 1.2).feels(0.5, 0.7), RED, 0)
+    d.put("football", physics.Thing.ball(v(1.5, 0.11, -1.2), 0.11, 0.43), 0xf0efea, 0)
+    d.put("beach ball", physics.Thing.ball(v(2.2, 0.3, -0.2), 0.3, 1.2).feels(0.5, 0.7), RED, 0)
     // Small things to take: bottles and a parcel on the table, a case beside it.
-    for (x, z, paint) in [(-0.6f32, 0.18f32, 0x2f7d4fu32), (-0.38, 0.12, 0x8a4b24), (-0.16, 0.2, 0x2f7d4f)] {
-        let n = d.put(physics.Thing.box(TABLE.add(v(x, 0.135, -z)), v(0.076, 0.27, 0.076), 0.9).feels(0.5, 0.1), paint, 0)
+    for (name, x, z, paint) in [("bottle 0", -0.6f32, 0.18f32, 0x2f7d4fu32), ("bottle 1", -0.38, 0.12, 0x8a4b24), ("bottle 2", -0.16, 0.2, 0x2f7d4f)] {
+        let n = d.put(name, physics.Thing.box(TABLE.add(v(x, 0.135, -z)), v(0.076, 0.27, 0.076), 0.9).feels(0.5, 0.1), paint, 0)
         d.looks[d.looks.len() - 1].kind = .Bottle
         d.place.world.things[n].turn = math.Quat.IDENTITY
     }
-    d.put(physics.Thing.box(TABLE.add(v(0.45, 0.13, -0.08)), v(0.36, 0.26, 0.3), 3.0).feels(0.5, 0.0), CARD, 0)
-    let case = d.put(physics.Thing.box(TABLE.add(v(-1.25, 0.2 - TABLE.y, -0.1)), v(0.56, 0.4, 0.17), 12.0).feels(0.5, 0.0), 0x355a8a, 0)
+    d.put("parcel", physics.Thing.box(TABLE.add(v(0.45, 0.13, -0.08)), v(0.36, 0.26, 0.3), 3.0).feels(0.5, 0.0), CARD, 0)
+    let case = d.put("case", physics.Thing.box(TABLE.add(v(-1.25, 0.2 - TABLE.y, -0.1)), v(0.56, 0.4, 0.17), 12.0).feels(0.5, 0.0), 0x355a8a, 0)
     d.looks[d.looks.len() - 1].kind = .Case
     d.place.handles.push(people.Handle { thing: case, at: v(0.0, 0.245, 0.0) })
     // The sack on a rope.
     let hook = d.place.world.add(physics.Thing.box(HOOK, v(0.2, 0.2, 0.2), 0.0))
-    d.sack = d.put(physics.Thing.box(HOOK.sub(v(0.0, 3.9, 0.0)), v(0.5, 1.1, 0.5), 90.0).feels(0.4, 0.0), RED, 90)
+    d.sack = d.put("sack", physics.Thing.box(HOOK.sub(v(0.0, 3.9, 0.0)), v(0.5, 1.1, 0.5), 90.0).feels(0.4, 0.0), RED, 90)
     d.place.world.tie(hook, d.sack, v(-1.4, -0.4, -1.4), v(1.4, 0.4, 1.4))
     let rope = d.place.world.joints.len() - 1
     d.place.world.joints[rope].in_b = v(0.0, 3.9, 0.0)
     d.place.world.things[d.sack].velocity = v(0.0, 0.0, 4.6)
     for i in 0..THROWN {
-        let n = d.put(physics.Thing.ball(v(0.0, -10.0, 0.0), 0.16, THROW_MASS).feels(0.6, 0.25), 0x3a3c44, 0)
+        let n = d.put("thrown $i", physics.Thing.ball(v(0.0, -10.0, 0.0), 0.16, THROW_MASS).feels(0.6, 0.25), 0x3a3c44, 0)
         d.place.world.things[n].gone = true
         if i == 0 { d.throws = n }
     }
 }
 
-pub fn Demo.put(mut d: Demo, t: physics.Thing, paint: u32, label: u64) -> u64 {
+pub fn Demo.put(mut d: Demo, name: str, t: physics.Thing, paint: u32, label: u64) -> u64 {
     let n = d.place.world.add(t)
-    d.looks.push(Look { thing: n, paint, label })
+    d.looks.push(Look { thing: n, name: name.clone(), paint, label })
     n
 }
 

@@ -18,15 +18,15 @@ priv struct Live {
 @export("stage_open")
 pub fn open(seed: u32, motion: [u8]) -> u64 {
     let demo = Demo.new(stage.Start { seed, motion: motion.to_vec() })
-    stage.host.open<Live>(Live { session: stage.Session.new(), demo })
+    stage.host.open<Live>(Live { session: stage.Session.with_saves("heights"), demo })
 }
 
-/// Key names or saved settings, before the first tick or at any time after.
+/// Key names, settings or saves; the numbers are in `engine/stage/session.blood`. Gives 0 when a save was refused.
 @export("stage_tell")
 pub fn tell(handle: u64, kind: u32, bytes: [u8]) -> u32 {
     std.hot.try_with_box_mut<Live, u32>(handle) { live =>
         live.session.tell(kind, bytes)
-        1
+        if live.session.serve(mut live.demo) { 1 } else { 0 }
     } ?? 0
 }
 
@@ -35,6 +35,7 @@ pub fn tell(handle: u64, kind: u32, bytes: [u8]) -> u32 {
 pub fn tick(handle: u64, input: [u8]) -> u32 {
     std.hot.try_with_box_mut<Live, u32>(handle) { live =>
         if live.session.tick(input) is .Some(i) { live.demo.tick(i) }
+        let _ = live.session.serve(mut live.demo)
         1
     } ?? 0
 }
@@ -57,6 +58,13 @@ pub fn wish(handle: u64, mut out: [u8]) -> i32 {
     stage.host.deliver(bytes, mut out)
 }
 
+/// The next save to store, or nothing. Hosts answer with `stage_tell` and ask again.
+@export("stage_fresh")
+pub fn fresh(handle: u64, mut out: [u8]) -> i32 {
+    let bytes = std.hot.try_with_box<Live, std.bytes.Bytes>(handle) { live => live.session.fresh() } ?? std.bytes.Bytes.new()
+    stage.host.deliver(bytes, mut out)
+}
+
 @export("stage_close")
 pub fn close(handle: u64) -> u32 { stage.host.close<Live>(handle) }
 
@@ -71,6 +79,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = mesh(mut scratch)
         let _ = frame(handle, 1, 1, mut scratch)
         let _ = wish(handle, mut scratch)
+        let _ = fresh(handle, mut scratch)
         let _ = close(handle)
     }
     flag

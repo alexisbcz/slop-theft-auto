@@ -3,7 +3,7 @@ Package {
     name: "heights"
     src: "."
     entry: "heights.root"
-    deps: [Dep { name: "people", caps: [] }, Dep { name: "physics", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "people", caps: [] }, Dep { name: "physics", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "save", caps: [] }, Dep { name: "math", source: .Blood }]
     caps: []
     ffi: Ffi { symbols: ["stage_*"] }
 }

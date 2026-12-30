@@ -16,6 +16,26 @@ pub fn Demo.tick(mut d: Demo, input: stage.Input) {
     d.z -= input.move_y * 0.06
 }
 
+/// What the SAVE and LOAD pages of the menu keep. See docs/saves.md.
+impl stage.Keeps for Demo {
+    fn save(d: Demo) -> save.File {
+        let block = save.Group.new()
+        block.set_count("ticks", d.ticks)
+        block.set_number("x", d.x)
+        block.set_number("z", d.z)
+        let f = save.File.new("DEMO_NAME", "tick ${d.ticks}")
+        f.add("block", 1, block)
+        f
+    }
+
+    fn load(mut d: Demo, f: save.File) fails { save.Bad } {
+        let block = f.open("block", 1, save.no_upgrade)?
+        d.ticks = block.count("ticks") ?? d.ticks
+        d.x = block.number("x") ?? d.x
+        d.z = block.number("z") ?? d.z
+    }
+}
+
 /// Describes the picture for the current moment. It cannot change the demo.
 pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
     f.camera = stage.Camera { eye: v(0.0, 3.2, 8.0), target: v(0.0, 0.8, 0.0), fov: 38.0 }

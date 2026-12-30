@@ -1,0 +1,110 @@
+namespace heights
+
+// What a save of this demo holds. To change it, read "Changing what is saved" in docs/saves.md.
+
+const PLAYER_VERSION: u64 = 1
+const PEOPLE_VERSION: u64 = 1
+const THINGS_VERSION: u64 = 1
+
+/// Someone in a save. Afterwards everyone stands, with empty hands: whoever was climbing on top, whoever was falling
+/// or lying down in that place.
+@derive(Copy)
+priv struct Someone {
+    at: math.Vec3
+    yaw: f32
+    crouch: f32
+}
+
+priv fn write_someone(w: people.Walker) -> save.Group {
+    let g = save.Group.new()
+    g.set_vec3("at", w.lands_at())
+    g.set_number("yaw", w.yaw)
+    g.set_number("crouch", w.crouch.at)
+    g
+}
+
+priv fn read_someone(g: save.Group) -> Someone fails { save.Bad } {
+    let .Some(at) = g.vec3("at") else { fail save.Bad.Incomplete }
+    Someone { at, yaw: g.number("yaw") ?? 0.0, crouch: g.number("crouch") ?? 0.0 }
+}
+
+impl stage.Keeps for Demo {
+    fn save(d: Demo) -> save.File {
+        let player = write_someone(d.place.walkers[0])
+        player.set_count("ticks", d.ticks)
+        player.set_count("thrown", d.thrown)
+        player.set_flag("walking", d.walking)
+        player.set_flag("crouching", d.crouching)
+        player.set_number("camera turn", d.turn)
+        player.set_number("camera tilt", d.tilt)
+        player.set_number("camera distance", d.distance)
+
+        let others: Vec<save.Group> = []
+        for i in 1..d.place.walkers.len() { others.push(write_someone(d.place.walkers[i])) }
+        let everyone = save.Group.new()
+        everyone.set_groups("others", move others)
+
+        let list: Vec<save.Group> = []
+        for l in d.looks {
+            let t = d.place.world.things[l.thing]
+            let g = save.Group.new()
+            g.set_text("name", l.name)
+            g.set_vec3("at", t.at)
+            g.set_quat("turn", t.turn)
+            // Most things lie still, and nothing is said about what is as usual.
+            if t.velocity != math.Vec3.ZERO { g.set_vec3("velocity", t.velocity) }
+            if t.spin != math.Vec3.ZERO { g.set_vec3("spin", t.spin) }
+            if t.asleep { g.set_flag("asleep", true) }
+            if t.gone { g.set_flag("gone", true) }
+            list.push(move g)
+        }
+        let loose = save.Group.new()
+        loose.set_groups("things", move list)
+
+        let f = save.File.new("heights", "${metres(d.place.walkers[0].lands_at().y)} m up")
+        f.add("player", PLAYER_VERSION, player)
+        f.add("people", PEOPLE_VERSION, everyone)
+        f.add("things", THINGS_VERSION, loose)
+        f
+    }
+
+    fn load(mut d: Demo, f: save.File) fails { save.Bad } {
+        // First everything that can fail, then the changes.
+        let player = f.open("player", PLAYER_VERSION, save.no_upgrade)?
+        let everyone = f.open("people", PEOPLE_VERSION, save.no_upgrade)?
+        let loose = f.open("things", THINGS_VERSION, save.no_upgrade)?
+        let standing: Vec<Someone> = [read_someone(player)?]
+        for g in everyone.groups("others") { standing.push(read_someone(g)?) }
+
+        // What the save does not know, such as a crate added since, is where the demo puts it.
+        d.reset()
+        for i in 0..std.num.min(standing.len(), d.place.walkers.len()) {
+            d.place.walkers[i] = people.Walker.new(standing[i].at, standing[i].yaw)
+            d.place.walkers[i].crouch.at = standing[i].crouch
+        }
+        for g in loose.groups("things") {
+            let name = g.text("name") ?? ""
+            let .Some(i) = d.looks.find_index { l => l.name == name } else { continue }
+            let n = d.looks[i].thing
+            let t = d.place.world.things[n]
+            t.at = g.vec3("at") ?? t.at
+            t.turn = g.quat("turn") ?? t.turn
+            t.velocity = g.vec3("velocity") ?? math.Vec3.ZERO
+            t.spin = g.vec3("spin") ?? math.Vec3.ZERO
+            t.asleep = g.flag("asleep") ?? false
+            t.gone = g.flag("gone") ?? false
+            d.place.world.things[n] = t
+        }
+        d.ticks = player.count("ticks") ?? 0
+        d.thrown = player.count("thrown") ?? 0
+        d.walking = player.flag("walking") ?? false
+        d.crouching = player.flag("crouching") ?? false
+        d.turn = player.number("camera turn") ?? standing[0].yaw
+        d.tilt = player.number("camera tilt") ?? -0.16
+        d.distance = player.number("camera distance") ?? FAR
+        d.focus = people.Spring3 { at: standing[0].at.add(v(0.0, EYES - standing[0].crouch * 0.45, 0.0)) }
+        d.hands_off = 0.0
+        d.place.lay()
+        for i in 0..d.place.walkers.len() { d.place.walkers[i].animate(d.motion, d.place.ground) }
+    }
+}

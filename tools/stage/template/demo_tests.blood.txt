@@ -5,3 +5,12 @@ test "the stick moves the block" {
     for _ in 0..60u64 { d.tick(stage.Input { move_x: 1.0 }) }
     assert d.x > 3.0
 }
+
+test "a loaded save looks like the moment it was made" {
+    let d = Demo.new(stage.Start { seed: 1, motion: [] })
+    for _ in 0..30u64 { d.tick(stage.Input { move_x: 1.0, move_y: 0.5 }) }
+    let f = save.File.decode(d.save().encode())?
+    let back = Demo.new(stage.Start { seed: 1, motion: [] })
+    back.load(f)?
+    assert back.ticks == d.ticks && back.x == d.x && back.z == d.z
+}

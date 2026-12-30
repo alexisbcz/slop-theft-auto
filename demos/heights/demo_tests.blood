@@ -70,3 +70,86 @@ test "one shove brings down the whole row of boards" {
     }
     assert down == 9
 }
+
+test "a save brings back the player and every loose thing" {
+    let d = start()
+    d.tick(stage.Input { buttons: stage.BUTTON_WALK })
+    for i in 0..200u64 {
+        let near = d.place.walkers[0].edge_ahead(d.place.ground).is_some()
+        let buttons = (if near && i < 100 { stage.BUTTON_JUMP } else { 0 }) | (if i % 40 == 0 { stage.BUTTON_PRIMARY } else { 0 })
+        d.tick(stage.Input { move_y: if i < 150 { 1.0 } else { 0.0 }, look_x: 0.1, buttons })
+    }
+    let bytes = d.save().encode()
+    let back = start()
+    back.load(save.File.decode(bytes)?)?
+    assert back.save().encode().into_vec() == bytes.into_vec()
+    assert back.walking && back.thrown == d.thrown && back.ticks == d.ticks
+
+    // Nothing jumps when the world goes on.
+    let from = back.place.world.things.clone()
+    let at = back.place.walkers[0].at
+    back.tick(stage.Input {})
+    assert back.place.walkers[0].at.distance(at) < 0.05
+    for i in 0..from.len() {
+        let t = back.place.world.things[i]
+        if from[i].gone || from[i].mass == 0.0 || t.hangs || t.group != 0 { continue }
+        assert t.at.distance(from[i].at) < 0.4
+    }
+}
+
+test "stacks still stand after loading" {
+    let d = start()
+    for _ in 0..240u64 { d.tick(stage.Input {}) }
+    let back = start()
+    back.load(d.save())?
+    for _ in 0..240u64 { back.tick(stage.Input {}) }
+    for i in 0..d.looks.len() {
+        if !d.looks[i].name.starts_with("carton") && !d.looks[i].name.starts_with("board") { continue }
+        let n = d.looks[i].thing
+        assert back.place.world.things[n].at.distance(d.place.world.things[n].at) < 0.02
+    }
+}
+
+test "a save with a missing part changes nothing" {
+    let d = start()
+    for _ in 0..60u64 { d.tick(stage.Input { move_y: -1.0 }) }
+    let before = d.save().encode().into_vec()
+    let f = start().save()
+    let _ = f.blocks.pop()?
+    assert try { d.load(f)?
+        false } catch { e => e == .Incomplete }
+    assert d.save().encode().into_vec() == before
+}
+
+test "a course that changed since keeps what it still knows" {
+    let d = start()
+    let f = d.save()
+    let things = f.open("things", 1, save.no_upgrade)?.groups("things")
+    things[0].set_text("name", "a crate that is no longer there")
+    things[1].set_vec3("at", v(9.0, 0.375, 9.0))
+    let loose = save.Group.new()
+    loose.set_groups("things", things)
+    f.blocks[2].data = loose
+    d.load(f)?
+    assert d.place.world.things[d.looks[0].thing].at.x == 4.0
+    assert d.place.world.things[d.looks[1].thing].at.x == 9.0
+}
+
+test "every loose thing has its own name" {
+    let d = start()
+    for i in 0..d.looks.len() { for j in 0..i { assert d.looks[i].name != d.looks[j].name } }
+}
+
+test "saving in the middle of a climb ends on top" {
+    let d = start()
+    for i in 0..200u64 {
+        let near = d.place.walkers[0].edge_ahead(d.place.ground).is_some()
+        d.tick(stage.Input { move_y: 1.0, buttons: if near { stage.BUTTON_JUMP } else { 0 } })
+        if d.place.walkers[0].onto.is_some() { break }
+    }
+    assert d.place.walkers[0].onto.is_some() && d.place.walkers[0].at.y < 1.5
+    let back = start()
+    back.load(d.save())?
+    for _ in 0..60u64 { back.tick(stage.Input {}) }
+    assert back.place.walkers[0].at.y == 1.5
+}

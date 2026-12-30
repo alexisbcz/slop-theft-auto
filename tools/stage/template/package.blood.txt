@@ -3,7 +3,7 @@ Package {
     name: "DEMO_NAME"
     src: "."
     entry: "DEMO_NAME.root"
-    deps: [Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "stage", caps: [] }, Dep { name: "save", caps: [] }, Dep { name: "math", source: .Blood }]
     caps: []
     ffi: Ffi { symbols: ["stage_*"] }
 }
