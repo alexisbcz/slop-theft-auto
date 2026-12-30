@@ -28,6 +28,7 @@
   <a href="#commands">Commands</a> ·
   <a href="#demos">Demos</a> ·
   <a href="#good-to-know">Good to know</a> ·
+  <a href="#faq">FAQ</a> ·
   <a href="#docs">Docs</a>
 </p>
 
@@ -133,6 +134,26 @@ It's early, and it's moving fast.
 - **It isn't a game yet.** These are separate demos: no missions, no city, no stealing cars.
 - **Building needs a Mac.** The web version runs in a browser with WebGPU, but there is no Linux or Windows build.
 - **The clone is large.** Expect about 120 MB, mostly textures.
+
+## FAQ
+
+**Are you using an existing game engine, like Unity, Unreal or Godot?**<br>
+No. The engine is our own and lives in this repo, in [`engine/`](engine): drawing, physics, movement, buildings and indoor light.
+
+**So what is it built on?**<br>
+[Blood](https://github.com/anomalyco/blood) for nearly everything, with shaders in WGSL. Two thin programs show the result: one for Mac, on Metal, and one for the browser, on WebGPU. [How the engine works](docs/architecture.md) has the details.
+
+**Can I play it?**<br>
+You can play the demos. `make run DEMO=heights` lets you walk, climb, push and carry things. There is no full game yet.
+
+**Does it run on Windows or Linux?**<br>
+Not as a program of its own. The web version needs a browser with WebGPU, but for now you need a Mac to build it.
+
+**Where do the models and animations come from?**<br>
+Buildings are made by code. The mannequin, the recorded movements and most textures come from free projects, listed under [License](#license).
+
+**Is this connected to Rockstar Games or Grand Theft Auto?**<br>
+No. It's an independent project, with no code or assets from their games.
 
 ## Docs
 
