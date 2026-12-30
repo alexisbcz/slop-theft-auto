@@ -204,7 +204,7 @@ No. It's an independent project, with no code or assets from their games.
 
 ## Docs
 
-[Working in this repo](AGENTS.md) · [How the engine works](docs/architecture.md) · [Making buildings](docs/buildings.md) · [Maps and directions](docs/maps.md) · [Indoor light](docs/lighting.md) · [Finding what is slow](docs/performance.md) · [Assets and their licences](engine/assets/README.md)
+[Working in this repo](AGENTS.md) · [How the engine works](docs/architecture.md) · [Making buildings](docs/buildings.md) · [Maps and directions](docs/maps.md) · [Indoor light](docs/lighting.md) · [Saves](docs/saves.md) · [Finding what is slow](docs/performance.md) · [Assets and their licences](engine/assets/README.md)
 
 ## License
 

@@ -20,11 +20,12 @@ functions, written in the demo's `exports.blood`:
 | `stage_abi()` | Version of this table |
 | `stage_mesh(out)` | The one mesh that every shape is made from |
 | `stage_open(seed, motion)` | Starts a demo, gives back a handle. `motion` is `engine/assets/people.motion` |
-| `stage_tell(handle, kind, bytes)` | Key names (1), saved settings (2), the state of the developer tools (3) or what a host measured (4) |
+| `stage_tell(handle, kind, bytes)` | Key names (1), saved settings (2), the state of the developer tools (3), what a host measured (4), and for saves: all files (6), one to begin from (7), a file was stored or not (8), the window closes (9). Gives 0 when a save was refused |
 | `stage_tick(handle, input)` | One step of 1/60 s. Input is the 64 bytes of `engine/stage/input.blood` |
 | `stage_wish(handle, out)` | What the host should do: hold the pointer, quit, measure, change the drawing size, save the settings |
 | `stage_frame(handle, width, height, out)` | Writes a packet. A negative result is the size it needs |
 | `stage_close(handle)` | Ends the demo |
+| `stage_fresh(handle, out)` | Optional: the next save to store, see `docs/saves.md` |
 | `stage_light(out)` | Optional: what `tools/light` needs to work out indoor light |
 
 A saved input file is those 64-byte records in a row, one per tick.
@@ -39,6 +40,10 @@ demo as `BUTTON_BACK`. The mouse wheel arrives as `Input.wheel`, in notches sinc
 
 Hosts send keys by their place on the keyboard, numbered in `engine/stage/keys.json`, and tell the session what is
 printed on them. WASD is therefore ZQSD on a French keyboard, and the menu shows it that way.
+
+## Saves
+
+The menu has SAVE and LOAD for demos that implement `stage.Keeps`. `docs/saves.md` explains how, and describes the file.
 
 ## People
 
