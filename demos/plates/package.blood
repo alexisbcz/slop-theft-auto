@@ -1,0 +1,9 @@
+/// `plates`: French number plates close up, and every light of a car at dusk.
+Package {
+    name: "plates"
+    src: "."
+    entry: "plates.root"
+    deps: [Dep { name: "building", caps: [] }, Dep { name: "car_signs", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

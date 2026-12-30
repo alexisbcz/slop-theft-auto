@@ -1,0 +1,102 @@
+namespace plates
+
+/// Edges between two steps of light grow by this much, which the eye does not see as a step.
+const STEP: f32 = 1.10
+const DARKEST: f32 = 0.0008
+
+/// A flat surface lit by the headlights of a car that stands still. The engine's lamps shine to all sides and cannot
+/// draw a cut-off, so the surface is cut along lines of equal light, and each strip gets the colour it would have.
+pub struct Lit {
+    strips: Vec<(stage.PartId, f32)>
+}
+
+/// A sheet from `corner` along `u` and `v`, cut into `nu` by `nv` cells before the strips are cut out of it.
+pub struct Sheet {
+    pub corner: math.Vec3
+    pub u: math.Vec3
+    pub v: math.Vec3
+    pub nu: u64
+    pub nv: u64
+    pub material: u32
+}
+
+/// A corner of a triangle and the light on it.
+@derive(Copy)
+priv struct Spot {
+    at: math.Vec3
+    light: f32
+}
+
+pub fn Lit.new(mut model: stage.Model, s: Sheet, light: (math.Vec3, math.Vec3) -> f32) -> Lit {
+    let normal = s.u.cross(s.v).normalize_or_zero()
+    let spots: Vec<Spot> = []
+    for j in 0..=s.nv {
+        for i in 0..=s.nu {
+            let at = s.corner.add(s.u.scale(i.to_f32() / s.nu.to_f32())).add(s.v.scale(j.to_f32() / s.nv.to_f32()))
+            spots.push(Spot { at, light: std.f32.max(light(at, normal), 0.0) })
+        }
+    }
+    let makers: Vec<building.Maker> = []
+    for j in 0..s.nv {
+        for i in 0..s.nu {
+            let a = j * (s.nu + 1) + i
+            let (b, c, d) = (a + 1, a + s.nu + 2, a + s.nu + 1)
+            for t in [[a, b, c], [a, c, d]] { cut(mut makers, [spots[t[0]], spots[t[1]], spots[t[2]]], s.material) }
+        }
+    }
+    let strips: Vec<(stage.PartId, f32)> = []
+    for k in 0..makers.len() {
+        if makers[k].mesh.indices.is_empty() { continue }
+        strips.push((model.add(makers[k].mesh, .Solid), if k == 0 { 0.0 } else { edge(k) * std.f32.sqrt(STEP) }))
+    }
+    Lit { strips }
+}
+
+/// Lower edge of strip `k`. Strip 0 is everything darker than the first edge.
+priv fn edge(k: u64) -> f32 { DARKEST * std.f32.pow(STEP, k.to_f32() - 1.0) }
+
+priv fn strip_of(light: f32) -> u64 {
+    if light < DARKEST { 0 } else { (std.f32.ln(light / DARKEST) / std.f32.ln(STEP)).to_u64() + 1 }
+}
+
+priv fn cut(mut makers: Vec<building.Maker>, t: [Spot; 3], material: u32) {
+    let low = std.f32.min(t[0].light, std.f32.min(t[1].light, t[2].light))
+    let high = std.f32.max(t[0].light, std.f32.max(t[1].light, t[2].light))
+    for k in strip_of(low)..=strip_of(high) {
+        while makers.len() <= k { makers.push(building.Maker.new(material)) }
+        let part: Vec<Spot> = [t[0], t[1], t[2]]
+        if k > 0 { part = kept(part, edge(k), 1.0) }
+        part = kept(part, edge(k + 1), -1.0)
+        if part.len() < 3 { continue }
+        for i in 1..part.len() - 1 { makers[k].flat(part[0].at, part[i].at, part[i + 1].at) }
+    }
+}
+
+/// The part of a shape where the light is above `edge`, or below it when `side` is -1.
+priv fn kept(shape: [Spot], edge: f32, side: f32) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for i in 0..shape.len() {
+        let (a, b) = (shape[i], shape[(i + 1) % shape.len()])
+        let (da, db) = ((a.light - edge) * side, (b.light - edge) * side)
+        if da >= 0.0 { out.push(a) }
+        if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+            let t = da / (da - db)
+            out.push(Spot { at: a.at.lerp(b.at, t), light: edge })
+        }
+    }
+    out
+}
+
+/// `paint` is the surface's own colour, `around` the light it gets from the sky, `beam` the colour and strength of the
+/// headlights at this moment.
+pub fn Lit.copies(l: Lit, paint: stage.Color, around: stage.Color, beam: stage.Color) -> Vec<stage.Placement> {
+    [stage.Placement {
+        part: s.0,
+        position: math.Vec3.ZERO,
+        tint: stage.Color {
+            r: paint.r * (1.0 + beam.r * s.1 / around.r),
+            g: paint.g * (1.0 + beam.g * s.1 / around.g),
+            b: paint.b * (1.0 + beam.b * s.1 / around.b),
+        },
+    } for s in l.strips]
+}

@@ -1,0 +1,141 @@
+namespace plates
+
+/// One picture of the plates by day: where the camera stands, what it looks at, and for how long.
+priv fn day() -> Vec<(math.Vec3, math.Vec3, f32, u64)> {
+    [
+        (building.v3(-0.20, 1.66, 0.54), building.v3(-0.31, 1.61, 0.0), 45.0, 120),
+        (building.v3(0.31, 1.62, 1.0), building.v3(0.31, 1.62, 0.0), 45.0, 120),
+        (building.v3(0.0, 1.42, 1.5), building.v3(0.0, 1.40, 0.0), 45.0, 120),
+        (building.v3(-0.15, 1.12, 0.9), building.v3(-0.2, 1.25, 0.0), 45.0, 120),
+        (building.v3(2.0, 1.7, 20.0), building.v3(0.0, 1.42, 0.0), 14.0, 120),
+    ]
+}
+
+/// One thing the car does at dusk: its name, the switches, how long, and whether it is seen from the front.
+priv struct Act {
+    name: str
+    controls: car_signs.Controls
+    ticks: u64
+    front: bool
+}
+
+priv fn acts() -> Vec<Act> {
+    let low = car_signs.Controls { headlights: .Dipped }
+    let act = [
+        ("everything off", car_signs.Controls {}, 60u64, false),
+        ("side lights and plate light", car_signs.Controls { headlights: .Side }, 90, false),
+        ("dipped beam", low, 150, false),
+        ("main beam", car_signs.Controls { headlights: .Main }, 120, false),
+        ("dipped beam", low, 90, true),
+        ("left indicator", low, 120, true),
+        ("turning left", car_signs.Controls { steering: 2.4, ..low }, 60, false),
+        ("the wheel comes back", low, 60, false),
+        ("right indicator", low, 120, false),
+        ("hazard lights", car_signs.Controls { hazards: true, ..low }, 160, false),
+        ("brake", car_signs.Controls { brake: true, ..low }, 90, false),
+        ("reverse", car_signs.Controls { reverse: true, ..low }, 90, false),
+        ("rear fog light", car_signs.Controls { rear_fog: true, ..low }, 90, false),
+        ("door open: cabin light", car_signs.Controls { door_open: true }, 120, false),
+    ]
+    [Act { name: a.0.clone(), controls: a.1, ticks: a.2, front: a.3 } for a in act]
+}
+
+pub struct Demo {
+    pub ticks: u64
+    scene: Scene
+    pub lights: car_signs.CarLights
+    /// Set as soon as someone takes over; the show then stops and the car stays.
+    held: bool
+    front: bool
+    yaw: f32
+    was: u32
+    wish: car_signs.Controls
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    Demo {
+        ticks: 0,
+        scene: Scene.with(start.seed),
+        lights: car_signs.CarLights.new(.Filament, .Filament),
+        held: false,
+        front: false,
+        yaw: 0.0,
+        was: 0,
+        wish: car_signs.Controls {},
+    }
+}
+
+/// Which day picture is shown, or which act and how far into it.
+priv fn moment(ticks: u64) -> (Option<u64>, u64, u64) {
+    let views = day()
+    let show = acts()
+    let long: u64 = 0
+    for v in views { long += v.3 }
+    for a in show { long += a.ticks }
+    let t = ticks % long
+    for i in 0..views.len() {
+        if t < views[i].3 { return (.Some(i), 0, t) }
+        t -= views[i].3
+    }
+    for i in 0..show.len() {
+        if t < show[i].ticks { return (.None, i, t) }
+        t -= show[i].ticks
+    }
+    (.None, 0, 0)
+}
+
+/// The mouse buttons work the stalk; the keys are the switches. Left and right turn the wheel.
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    let pressed = input.buttons & ~d.was
+    d.was = input.buttons
+    if pressed != 0 { d.held = true }
+    let c = d.wish
+    if d.held {
+        if pressed & stage.BUTTON_ACTION != 0 {
+            c.headlights = match c.headlights { .Off => .Side, .Side => .Dipped, .Dipped => .Main, .Main => .Off }
+        }
+        if pressed & stage.BUTTON_CROUCH != 0 { c.hazards = !c.hazards }
+        if pressed & stage.BUTTON_RESET != 0 { d.front = !d.front }
+        c.push = if pressed & stage.BUTTON_PRIMARY != 0 { .Left } else if pressed & stage.BUTTON_SECONDARY != 0 { .Right } else { .None }
+        c.brake = input.held(stage.BUTTON_JUMP)
+        c.reverse = input.held(stage.BUTTON_SPRINT)
+        c.steering = -input.move_x * 2.5
+        c.rear_fog = input.move_y < -0.5
+        c.door_open = input.move_y > 0.5
+        d.yaw += input.look_x * 0.02 + input.mouse_x * 0.004
+    } else {
+        let (view, act, into) = moment(d.ticks)
+        if view is .None {
+            let a = acts()[act]
+            c = a.controls
+            d.front = a.front
+            if into == 0 {
+                if a.name == "left indicator" { c.push = .Left }
+                if a.name == "right indicator" { c.push = .Right }
+            }
+            // The stalk is still where the last act left it.
+            if into == 0 && a.name == "hazard lights" && d.lights.indicator != .None { c.push = d.lights.indicator }
+        } else { c = car_signs.Controls {} }
+    }
+    d.wish = c
+    d.lights.tick(c)
+    d.ticks += 1
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    let (view, act, _into) = moment(if d.ticks > 0 { d.ticks - 1 } else { 0 })
+    if !d.held && view is .Some(i) {
+        let (eye, target, fov, _long) = day()[i]
+        f.camera = stage.Camera { eye, target, fov, near: 0.05 }
+        f.mood = stage.Mood { sun: building.v3(-0.5, 0.75, 0.65), sun_strength: 1.0, sky_strength: 0.40, open_sky: true, fog: 0.0, shadow_area: 6.0, exposure: 1.15, ..stage.Mood.studio() }
+        f.place(d.scene.model, d.scene.day(eye.distance(target)))
+        return
+    }
+    let (eye, target) = if d.front { (building.v3(2.9, 1.35, 6.4), building.v3(0.1, 0.65, 1.2)) } else { (building.v3(3.0, 2.3, -5.6), building.v3(-0.3, 0.9, 3.0)) }
+    let from = target.add(math.Quat.from_rotation_y(d.yaw).mul_vec3(eye.sub(target)))
+    f.camera = stage.Camera { eye: from, target, fov: 50.0 }
+    f.mood = stage.Mood { sun: building.v3(0.3, 0.03, 1.0), sun_strength: 0.0, sky_strength: SKY, open_sky: true, fog: 0.0, shadow_area: 14.0, exposure: 5.5, ..stage.Mood.studio() }
+    d.scene.dusk(mut f, d.lights)
+    let name = if d.held { "your turn" } else { acts()[act].name }
+    f.text(name, f.screen_width() * 0.5, 980.0, 34.0, stage.Color.hex(0xe8eaee), .Center)
+}

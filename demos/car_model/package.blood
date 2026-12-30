@@ -1,0 +1,9 @@
+/// `car_model`: the car by itself, opening and closing everything it has, with the camera going round and getting in.
+Package {
+    name: "car_model"
+    src: "."
+    entry: "car_model.root"
+    deps: [Dep { name: "car_shape", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

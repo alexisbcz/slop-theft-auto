@@ -1,0 +1,324 @@
+namespace drive
+
+// The bonnet and the boot, opened by hand, and what lies in the boot.
+
+/// On the way to a lid, and lifting it or pulling it shut.
+@derive(Copy)
+pub struct Errand {
+    lid: u64
+    opens: bool
+    /// Seconds since setting out, and since the hand is on it.
+    seconds: f32 = 0.0
+    held: f32 = 0.0
+}
+
+pub const SLOTS: u64 = 6
+
+/// A place in the boot. What lies in it is on its way for a moment after it was put there.
+@derive(Copy)
+pub struct Slot {
+    /// 1 more than the number of the thing, or 0.
+    thing: u64 = 0
+    from: math.Vec3 = math.Vec3.ZERO
+    turned: math.Quat = math.Quat.IDENTITY
+    seconds: f32 = 0.0
+    /// On the way out, into the hands.
+    leaves: bool = false
+}
+
+pub struct Boot {
+    slots: [Slot; 6]
+    /// Whether the player looks through it, and the slot that is picked.
+    looked: bool
+    picked: u64
+    /// Why the last wish was not granted, for a moment.
+    trouble: str
+    since: f32
+    errand: Option<Errand>
+    /// The camera leans in.
+    lean: people.Spring
+}
+
+pub fn Boot.new() -> Boot { Boot { slots: [Slot {}; 6], looked: false, picked: 0, trouble: "", since: 9.0, errand: .None, lean: people.Spring {} } }
+
+const MOVES: f32 = 0.55
+/// Half the room of one place.
+const ROOM: math.Vec3 = math.Vec3 { x: 0.17, y: 0.24, z: 0.215 }
+
+/// Middle of the floor of a place, in car space. The first is far left, as seen from behind.
+priv fn slot_floor(i: u64) -> math.Vec3 { v(0.34 - (i % 3).to_f32() * 0.34, 0.49, if i < 3 { -1.56 } else { -1.98 }) }
+
+/// Where to stand for a lid: close to reach it, further away while it swings. In car space, with the way to face.
+priv fn before_lid(lid: u64, close: bool) -> (math.Vec3, f32) {
+    if lid == vehicles.BOOT { (v(0.16, 0.0, if close { -2.74 } else { -2.98 }), 0.0) } else { (v(-0.16, 0.0, if close { 2.78 } else { 3.0 }), std.f32.PI) }
+}
+
+/// The lid the player stands at and looks at, if any.
+pub fn Demo.lid_near(d: Demo) -> Option<u64> {
+    if d.ride.is_some() || d.boot.errand.is_some() || d.place.walkers[0].fall.is_some() || d.car.up().y < 0.8 || d.car.velocity.length() > 0.5 { return .None }
+    let at = d.seen(d.place.walkers[0].at)
+    if at.x.abs() > 1.0 || at.z.abs() < 2.3 || at.z.abs() > 3.7 { return .None }
+    let lid: u64 = if at.z < 0.0 { vehicles.BOOT } else { vehicles.BONNET }
+    let faces = heading_of(d.car) + (if at.z < 0.0 { 0.0 } else { std.f32.PI })
+    if people.wrap(d.turn - faces).abs() < 0.9 { .Some(lid) } else { .None }
+}
+
+pub fn Demo.lid_open(d: Demo, lid: u64) -> bool { !d.car.doors[lid].latched && d.car.doors[lid].hand != .Closes }
+
+/// Takes over the player's wish while they work on a lid or look through the boot. Says whether it did.
+pub fn Demo.work_boot(mut d: Demo, mut wish: people.Wish, input: stage.Input) -> bool {
+    d.boot.since += people.TICK
+    d.boot.lean.follow(if d.boot.looked { 1.0 } else { 0.0 }, 0.22)
+    d.keep_goods()
+    if d.boot.errand is .Some(e) {
+        d.run_errand(e, mut wish, input)
+        return true
+    }
+    if d.boot.looked {
+        d.look_through(mut wish, input)
+        return true
+    }
+    if !d.pressed(input, stage.BUTTON_ACTION) { return false }
+    let .Some(lid) = d.lid_near() else { return false }
+    let full = d.place.walkers[0].carry.is_some()
+    if full && lid != vehicles.BOOT { return false }
+    wish.take = false
+    if lid == vehicles.BOOT && d.lid_open(lid) {
+        d.boot.looked = true
+        if full { d.store() }
+    } else {
+        d.boot.errand = .Some(Errand { lid, opens: !d.lid_open(lid) })
+    }
+    true
+}
+
+pub fn Demo.run_errand(mut d: Demo, old: Errand, mut wish: people.Wish, input: stage.Input) {
+    let e = old
+    e.seconds += people.TICK
+    wish.take = false
+    let moves = input.move_x != 0.0 || input.move_y != 0.0
+    if (moves && e.seconds > 0.3) || e.seconds > 6.0 || d.place.walkers[0].fall.is_some() {
+        d.boot.errand = .None
+        return
+    }
+    let door = d.car.doors[e.lid]
+    let share = door.angle / d.car.spec.hinges[e.lid].open
+    let (spot, faces) = before_lid(e.lid, if e.opens { share < 0.12 } else { false })
+    let there = d.walk_to(mut wish, spot, faces)
+    if there || e.held > 0.0 { e.held += people.TICK }
+    let handle = d.car.handle(e.lid)
+    let shoulder = d.place.walkers[0].at.add(v(0.0, 1.44, 0.0))
+    let free = d.place.walkers[0].carry.is_none()
+    if free && e.held > 0.0 && shoulder.distance(handle) < 1.15 && (e.opens || e.held > 0.1) {
+        let t = d.car.turn.mul(d.car.door_in_car(e.lid).turn)
+        let ahead: f32 = if e.lid == vehicles.BOOT { 1.0 } else { -1.0 }
+        // Fingers under the edge to lift it, the flat hand on top to push it down.
+        let palm = if e.opens { v(0.0, 0.9, 0.4 * ahead) } else { v(0.0, -0.9, 0.4 * ahead) }
+        wish.hands[1] = people.Grasp.touching(handle, t.mul_vec3(palm), t.mul_vec3(v(0.0, 0.3, ahead)), if e.opens { 0.7 } else { 0.15 })
+    }
+    if e.opens {
+        if e.held > 0.34 && door.latched { d.car.open_door(mut d.place.world, e.lid) }
+        if share > 0.93 {
+            d.boot.errand = .None
+            if e.lid == vehicles.BOOT {
+                d.boot.looked = true
+                if d.place.walkers[0].carry.is_some() { d.store() }
+            }
+            return
+        }
+    } else {
+        if e.held > 0.3 && !door.latched && door.hand != .Closes { d.car.close_door(e.lid) }
+        if door.latched {
+            d.boot.errand = .None
+            return
+        }
+    }
+    d.boot.errand = .Some(e)
+}
+
+/// Keys while looking through the boot: moving picks a place, and the action key moves things in and out.
+pub fn Demo.look_through(mut d: Demo, mut wish: people.Wish, input: stage.Input) {
+    let (spot, faces) = before_lid(vehicles.BOOT, false)
+    let _ = d.walk_to(mut wish, v(0.0, spot.y, spot.z), faces)
+    wish.take = false
+    wish.toss = false
+    wish.drop = false
+    let (x, y) = (step_of(input.move_x, d.before.move_x), step_of(input.move_y, d.before.move_y))
+    let (column, row) = (d.boot.picked % 3, d.boot.picked / 3)
+    if x > 0 && column < 2 { column += 1 }
+    if x < 0 && column > 0 { column -= 1 }
+    if y > 0 { row = 0 }
+    if y < 0 { row = 1 }
+    d.boot.picked = row * 3 + column
+    let busy = false
+    for i in 0..SLOTS {
+        let s = d.boot.slots[i]
+        if s.thing == 0 || s.seconds >= MOVES { continue }
+        busy = true
+        // The hands go with it as far as they reach.
+        let t = d.place.world.things[s.thing - 1]
+        if d.place.walkers[0].at.add(v(0.0, 1.3, 0.0)).distance(t.at) < 1.05 {
+            let wide = if t.is_ball() { t.radius } else { t.half.x }
+            for k in 0..2u64 {
+                let out: f32 = if k == 0 { 1.0 } else { -1.0 }
+                wish.hands[k] = people.Grasp.touching(t.at.add(d.car.turn.mul_vec3(v(wide * out, 0.0, 0.0))), d.car.turn.mul_vec3(v(-out, 0.0, 0.0)), d.car.turn.mul_vec3(v(0.0, -0.3, 1.0)), 0.2)
+            }
+        }
+    }
+    let gone = !d.lid_open(vehicles.BOOT) || d.car.velocity.length() > 1.0 || d.place.walkers[0].fall.is_some()
+    if gone || d.pressed(input, stage.BUTTON_WALK) || d.pressed(input, stage.BUTTON_CROUCH) {
+        d.boot.looked = false
+        if !gone && d.pressed(input, stage.BUTTON_CROUCH) { d.boot.errand = .Some(Errand { lid: vehicles.BOOT, opens: false }) }
+        return
+    }
+    if d.pressed(input, stage.BUTTON_ACTION) && !busy {
+        if d.place.walkers[0].carry.is_some() { d.store() } else { d.fetch() }
+    }
+}
+
+/// 1 or -1 in the tick in which a stick or key goes that way.
+priv fn step_of(now: f32, before: f32) -> i32 {
+    if now > 0.5 && before <= 0.5 { 1 } else if now < -0.5 && before >= -0.5 { -1 } else { 0 }
+}
+
+pub fn Demo.complain(mut d: Demo, words: str) {
+    d.boot.trouble = words.clone()
+    d.boot.since = 0.0
+}
+
+/// Puts what the player carries into the picked place, or the first free one.
+pub fn Demo.store(mut d: Demo) {
+    let .Some(c) = d.place.walkers[0].carry else { return }
+    if c.stage == .Reaching { return }
+    let t = d.place.world.things[c.thing]
+    let half = if t.is_ball() { v(t.radius, t.radius, t.radius) } else { t.half }
+    if half.x > ROOM.x || half.y > ROOM.y || half.z > ROOM.z {
+        d.complain("Too big for the boot")
+        return
+    }
+    let place = d.boot.picked
+    if d.boot.slots[place].thing != 0 {
+        place = SLOTS
+        for i in 0..SLOTS { if d.boot.slots[i].thing == 0 && place == SLOTS { place = i } }
+        if place == SLOTS {
+            d.complain("The boot is full")
+            return
+        }
+    }
+    d.place.let_go(0)
+    d.boot.picked = place
+    d.boot.slots[place] = Slot { thing: c.thing + 1, from: d.seen(t.at), turned: d.car.turn.conjugate().mul(t.turn).normalize_or_identity() }
+    d.keep_goods()
+}
+
+/// Takes what lies in the picked place.
+pub fn Demo.fetch(mut d: Demo) {
+    let i = d.boot.picked
+    if d.boot.slots[i].thing == 0 { return }
+    d.boot.slots[i].leaves = true
+    d.boot.slots[i].seconds = 0.0
+}
+
+/// Everything in the boot goes with the car.
+pub fn Demo.keep_goods(mut d: Demo) {
+    for i in 0..SLOTS {
+        let s = d.boot.slots[i]
+        if s.thing == 0 { continue }
+        s.seconds = std.num.min(s.seconds + people.TICK, MOVES)
+        let t = d.place.world.things[s.thing - 1]
+        let rest = slot_floor(i).add(v(0.0, if t.is_ball() { t.radius } else { t.half.y }, 0.0))
+        let u = std.f32.smoothstep(0.0, 1.0, s.seconds / MOVES)
+        let share = if s.leaves { 1.0 - u } else { u }
+        // Out over the sill, not through it.
+        let outside = if s.leaves { v(0.0, 1.02, -2.62) } else { s.from }
+        let over = share * (1.0 - share) * 4.0 * 0.22
+        let at = outside.lerp(rest, share).add(v(0.0, over, 0.0))
+        let was = if s.leaves { math.Quat.IDENTITY } else { s.turned }
+        t.at = d.car.pose().point(at)
+        t.turn = d.car.turn.mul(partly(was, share)).normalize_or_identity()
+        t.velocity = d.car.velocity
+        t.spin = math.Vec3.ZERO
+        t.gone = true
+        d.place.world.things[s.thing - 1] = t
+        if s.leaves && s.seconds >= MOVES {
+            d.place.hand_over(0, s.thing - 1)
+            s = Slot {}
+        }
+        d.boot.slots[i] = s
+    }
+}
+
+/// A turn that fades away as `share` goes to 1.
+priv fn partly(q: math.Quat, share: f32) -> math.Quat {
+    let k = 1.0 - share
+    let sign: f32 = if q.w < 0.0 { -1.0 } else { 1.0 }
+    math.Quat { x: q.x * k * sign, y: q.y * k * sign, z: q.z * k * sign, w: lerp(1.0, q.w * sign, k) }.normalize_or_identity()
+}
+
+pub fn Demo.look_of(d: Demo, thing: u64) -> Option<Look> {
+    for l in d.looks { if l.thing == thing { return .Some(l) } }
+    .None
+}
+
+/// The boot as six tiles, on the right.
+priv fn draw_boot(d: Demo, mut f: stage.Frame) {
+    if !d.boot.looked { return }
+    let dark = stage.Color.hex(0x17181c)
+    let yellow = stage.Color.hex(YELLOW)
+    let (tile, gap) = (190.0f32, 14.0f32)
+    let left = f.screen_width() - 60.0 - 3.0 * tile - 2.0 * gap
+    let top: f32 = 300.0
+    f.panel(left - 28.0, top - 84.0, 3.0 * tile + 2.0 * gap + 56.0, 2.0 * tile + gap + 176.0, 20.0, dark.alpha(0.72))
+    let weight: f32 = 0.0
+    for s in d.boot.slots { if s.thing > 0 { weight += d.place.world.things[s.thing - 1].mass } }
+    f.text("BOOT", left, top - 66.0, 40.0, WHITE, .Left)
+    f.text("${(weight + 0.5).to_u64()} kg", left + 3.0 * tile + 2.0 * gap, top - 56.0, 26.0, WHITE.alpha(0.6), .Right)
+    for i in 0..SLOTS {
+        let x = left + (i % 3).to_f32() * (tile + gap)
+        let y = top + (i / 3).to_f32() * (tile + gap)
+        if i == d.boot.picked { f.panel(x - 4.0, y - 4.0, tile + 8.0, tile + 8.0, 16.0, yellow) }
+        f.panel(x, y, tile, tile, 13.0, if i == d.boot.picked { stage.Color.hex(0x33353c) } else { stage.Color.hex(0x26272d) })
+        let s = d.boot.slots[i]
+        if s.thing == 0 { continue }
+        if d.look_of(s.thing - 1) is .Some(l) {
+            draw_icon(l, x + tile * 0.5, y + 78.0, mut f)
+            f.text(name_of(l.kind), x + 14.0, y + tile - 40.0, 22.0, WHITE, .Left)
+            f.text("${(d.place.world.things[s.thing - 1].mass + 0.5).to_u64()} kg", x + tile - 14.0, y + 10.0, 17.0, WHITE.alpha(0.55), .Right)
+        }
+    }
+    let carried = d.place.walkers[0].carry.is_some()
+    let words = if d.boot.since < 1.8 { d.boot.trouble } else if carried { "E  put in     C  shut     X  step back" } else if d.boot.slots[d.boot.picked].thing != 0 { "E  take out     C  shut     X  step back" } else { "C  shut     X  step back" }
+    f.text(words, left, top + 2.0 * tile + gap + 28.0, 22.0, if d.boot.since < 1.8 { yellow } else { WHITE.alpha(0.8) }, .Left)
+}
+
+/// A small flat picture, around `x`, `y`.
+priv fn draw_icon(l: Look, x: f32, y: f32, mut f: stage.Frame) {
+    let color = stage.Color.hex(l.paint)
+    let trim = stage.Color.hex(0x0f1013)
+    match l.kind {
+        .Bottle => {
+            f.panel(x - 8.0, y - 48.0, 16.0, 40.0, 4.0, color)
+            f.panel(x - 19.0, y - 18.0, 38.0, 66.0, 11.0, color)
+            f.panel(x - 19.0, y + 2.0, 38.0, 24.0, 0.0, stage.Color.hex(0xece7d8))
+        }
+        .Ball => {
+            f.panel(x - 36.0, y - 34.0, 72.0, 72.0, 36.0, color)
+            for (a, b) in [(0.0f32, 2.0f32), (-24.0, -8.0), (24.0, -8.0), (-14.0, 26.0), (14.0, 26.0)] { f.panel(x + a - 8.0, y + b - 8.0, 16.0, 16.0, 6.0, trim) }
+        }
+        .Tools => {
+            f.panel(x - 28.0, y - 34.0, 56.0, 24.0, 9.0, stage.Color.hex(0x8b8d92))
+            f.panel(x - 19.0, y - 26.0, 38.0, 20.0, 4.0, stage.Color.hex(0x26272d))
+            f.panel(x - 52.0, y - 16.0, 104.0, 56.0, 7.0, color)
+            f.panel(x - 52.0, y + 4.0, 104.0, 5.0, 0.0, trim)
+        }
+        .Can => {
+            f.panel(x - 22.0, y - 48.0, 44.0, 16.0, 6.0, stage.Color.hex(0x8b8d92))
+            f.panel(x - 34.0, y - 38.0, 68.0, 86.0, 11.0, color)
+            f.panel(x - 20.0, y - 20.0, 40.0, 50.0, 6.0, stage.Color.hex(0x4c6f49))
+        }
+        _ => {
+            f.panel(x - 40.0, y - 30.0, 80.0, 70.0, 5.0, color)
+            f.panel(x - 7.0, y - 30.0, 14.0, 70.0, 0.0, stage.Color.hex(0xe6d3ae))
+        }
+    }
+}

@@ -1,0 +1,32 @@
+namespace plates
+
+test "the show runs through every light" {
+    let d = Demo.new(stage.Start { seed: 3, motion: [] })
+    let seen: [bool; 10] = [false; 10]
+    let bulbs = [car_signs.Bulb.Side, .Dipped, .Main, .Left, .Right, .Brake, .Reverse, .RearFog, .Plate, .Cabin]
+    for _ in 0..2100u64 {
+        d.tick(stage.Input {})
+        for i in 0..10u64 { if d.lights.power(bulbs[i]) > 0.9 { seen[i] = true } }
+    }
+    for s in seen { assert s }
+}
+
+test "every copy names a part that exists" {
+    let s = Scene.new()
+    for c in s.board { assert c.part.index.to_u64() < s.model.parts.len() }
+    for c in s.car { assert c.part.index.to_u64() < s.model.parts.len() }
+}
+
+test "a press takes over from the show and works the switches" {
+    let d = Demo.new(stage.Start { seed: 3, motion: [] })
+    d.tick(stage.Input { buttons: stage.BUTTON_PRIMARY, ..stage.Input {} })
+    assert d.held
+    assert d.lights.indicator == .Left
+    for _ in 0..3 {
+        d.tick(stage.Input {})
+        d.tick(stage.Input { buttons: stage.BUTTON_ACTION, ..stage.Input {} })
+    }
+    assert d.wish.headlights == .Main
+    d.tick(stage.Input { buttons: stage.BUTTON_CROUCH, ..stage.Input {} })
+    assert d.wish.hazards
+}

@@ -1,0 +1,320 @@
+namespace drive
+
+const WHITE: stage.Color = stage.Color { r: 1.0, g: 1.0, b: 1.0 }
+/// How far the camera stays from someone on foot, and from the car.
+const NEAR: f32 = 4.0
+const FAR: f32 = 6.6
+/// The number that marks the car's things in the world.
+const CAR: u32 = 1000
+const MOST_SKIDS: u64 = 400
+const START: math.Vec3 = math.Vec3 { x: 2.7, y: 0.0, z: -1.3 }
+
+pub struct Demo {
+    pub ticks: u64
+    motion: people.Motion
+    /// The yard, the player and everything loose.
+    place: people.Place
+    car: vehicles.Car
+    scene: Scene
+    /// The player's way into the car, through the drive, and out again.
+    ride: Option<Ride>
+    looks: Vec<Look>
+    skids: Vec<Skid>
+    /// Where the camera looks at, which way, and from how far.
+    focus: math.Vec3
+    turn: f32
+    tilt: f32
+    distance: f32
+    /// 0 follows the player, 1 the car.
+    follows: people.Spring
+    /// Seconds since the player last moved the camera.
+    hands_off: f32
+    before: stage.Input
+    /// Speed of the car one tick ago.
+    went: math.Vec3
+    view: View
+    lights: car_signs.CarLights
+    headlights: car_signs.Headlights
+    hazards: bool
+    /// 1 is night.
+    dark: people.Spring
+    boot: Boot
+}
+
+/// From where the drive is seen.
+@derive(Copy, Eq)
+pub enum View {
+    Behind
+    /// The same, with the forces on the tyres.
+    Forces
+    /// Through the eyes of whoever sits there.
+    Inside
+    /// Close to the door they sit behind.
+    Beside
+}
+
+/// Rubber left on the floor.
+@derive(Copy)
+priv struct Skid {
+    at: math.Vec3
+    yaw: f32
+    long: f32
+}
+
+pub fn Demo.new(start: stage.Start) -> Demo {
+    let place = people.Place.new(move ground())
+    let car = vehicles.Car.new(mut place.world, vehicles.Spec.hatchback(), math.Vec3.ZERO, 0.0, CAR)
+    let d = Demo {
+        ticks: 0, motion: people.Motion.load(start.motion), place, car, scene: Scene.new(), ride: .None, looks: [], skids: [],
+        focus: START.add(v(0.0, 1.5, 0.0)), turn: LOOKS, tilt: -0.16, distance: NEAR, follows: people.Spring {}, hands_off: 0.0,
+        before: stage.Input {}, went: math.Vec3.ZERO, view: .Behind,
+        lights: car_signs.CarLights.new(.Filament, .Filament), headlights: .Off, hazards: false, dark: people.Spring {}, boot: Boot.new(),
+    }
+    d.fill()
+    d
+}
+
+/// The way the player faces at the start, towards the car.
+const LOOKS: f32 = -1.0
+
+pub fn Demo.fill(mut d: Demo) {
+    d.build()
+    d.place.add_walker(START, LOOKS)
+    d.place.walkers[0].animate(d.motion, d.place.ground)
+}
+
+/// Everything back to where it began.
+pub fn Demo.reset(mut d: Demo) {
+    d.place = people.Place.new(move ground())
+    d.car = vehicles.Car.new(mut d.place.world, vehicles.Spec.hatchback(), math.Vec3.ZERO, 0.0, CAR)
+    d.ride = .None
+    d.looks.clear()
+    d.skids.clear()
+    d.fill()
+    d.turn = LOOKS
+    d.tilt = -0.16
+    d.follows = people.Spring {}
+    d.went = math.Vec3.ZERO
+    d.boot = Boot.new()
+    d.lights = car_signs.CarLights.new(.Filament, .Filament)
+    d.headlights = .Off
+    d.hazards = false
+}
+
+pub fn Demo.tick(mut d: Demo, input: stage.Input) {
+    d.ticks += 1
+    if d.pressed(input, stage.BUTTON_RESET) {
+        d.reset()
+        d.before = input
+        return
+    }
+    d.look(input)
+    let driving = d.driving()
+    let controls = if driving {
+        d.car.pedals(input.move_y, input.move_x, input.held(stage.BUTTON_JUMP))
+    } else {
+        // Nobody at the wheel: it stays where it was left.
+        vehicles.Controls { handbrake: 1.0, brake: if d.ride.is_some() { 0.5 } else { 0.0 } }
+    }
+    if driving {
+        if d.pressed(input, stage.BUTTON_CROUCH) { for i in 0..4u64 { d.car.toggle_window(i) } }
+    }
+    if d.ride.is_some() && d.pressed(input, stage.BUTTON_WALK) {
+        d.view = match d.view { .Behind => .Forces, .Forces => .Inside, .Inside => .Beside, .Beside => .Behind }
+        if d.view == .Inside { d.turn = heading_of(d.car) }
+    }
+    let wish = d.wish(input)
+    if !d.work_boot(mut wish, input) { d.ride_on(mut wish, input) }
+    d.went = d.car.velocity
+    d.car.before(mut d.place.world, controls)
+    d.place.tick(d.motion, [wish])
+    d.car.after(mut d.place.world)
+    d.sit_down()
+    d.run_down()
+    d.switch_lights(input)
+    d.mark()
+    d.before = input
+}
+
+/// Someone in the way of a moving car is thrown off their feet.
+pub fn Demo.run_down(mut d: Demo) {
+    if d.ride.is_some() || d.place.walkers[0].fall.is_some() { return }
+    let at = d.seen(d.place.walkers[0].at)
+    if at.x.abs() > 1.15 || at.z > 2.75 || at.z < -2.65 || at.y > 0.9 { return }
+    let hit = d.car.speed_at(d.place.walkers[0].at.add(v(0.0, 0.6, 0.0)))
+    // Only the car's own speed towards them counts: running into a parked one is no crash.
+    let out = d.car.turn.mul_vec3(if at.z.abs() > 2.2 { v(0.0, 0.0, at.z) } else { v(at.x, 0.0, 0.0) }).normalize_or_zero()
+    let towards = hit.dot(out)
+    if towards < 1.5 || towards <= d.place.walkers[0].velocity.dot(out) { return }
+    d.place.jolt(d.motion, 0, out.scale(towards).add(v(0.0, std.num.min(towards * 0.22, 2.5), 0.0)), 1.0, d.place.walkers[0].at.add(v(0.0, 0.5, 0.0)))
+}
+
+/// What the player asks of someone on foot.
+pub fn Demo.wish(d: Demo, input: stage.Input) -> people.Wish {
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let full = d.place.walkers[0].carry.is_some()
+    people.Wish {
+        go: v(s, 0.0, c).scale(input.move_y).add(v(-c, 0.0, s).scale(input.move_x)),
+        look: d.turn,
+        jump: d.pressed(input, stage.BUTTON_JUMP) || (d.place.walkers[0].rise != 0.0 && input.held(stage.BUTTON_JUMP)),
+        sprint: input.held(stage.BUTTON_SPRINT),
+        walk: input.held(stage.BUTTON_WALK),
+        crouch: input.held(stage.BUTTON_CROUCH),
+        take: d.pressed(input, stage.BUTTON_ACTION),
+        toss: full && d.pressed(input, stage.BUTTON_PRIMARY),
+        drop: full && d.pressed(input, stage.BUTTON_SECONDARY),
+        aim: d.gaze().add(v(0.0, 0.12, 0.0)),
+    }
+}
+
+pub fn Demo.pressed(d: Demo, input: stage.Input, button: u32) -> bool { input.held(button) && !d.before.held(button) }
+
+/// Sliding tyres leave a dark stripe.
+pub fn Demo.mark(mut d: Demo) {
+    for k in d.car.wheels {
+        if !k.grounded || k.way.y < 0.99 || k.slide < 1.3 { continue }
+        let speed = d.car.speed_at(k.touch)
+        let long = std.f32.hypot(speed.x, speed.z) / 60.0
+        if long < 0.01 { continue }
+        if d.skids.len() >= MOST_SKIDS { d.skids = d.skids.slice(4, d.skids.len()) }
+        d.skids.push(Skid { at: v(k.touch.x, k.touch.y + 0.003, k.touch.z), yaw: std.f32.atan2(speed.x, speed.z), long: long + 0.03 })
+    }
+}
+
+pub fn Demo.look(mut d: Demo, input: stage.Input) {
+    let moved = input.mouse_x != 0.0 || input.mouse_y != 0.0 || input.look_x != 0.0 || input.look_y != 0.0
+    d.hands_off = if moved { 0.0 } else { d.hands_off + people.TICK }
+    d.turn = people.wrap(d.turn + input.mouse_x * 0.0032 - input.look_x * 0.045)
+    d.tilt = std.num.clamp(d.tilt - input.mouse_y * 0.0026 + input.look_y * 0.03, -1.2, 0.3)
+    let in_car = d.inside() > 0.5
+    if in_car && d.hands_off > 1.2 && d.car.velocity.length() > 1.0 {
+        // Behind the car, a little towards where it really goes, so that a slide can be seen.
+        let ahead = d.car.ahead()
+        let way = if d.car.speed() > 3.0 { ahead.add(d.car.velocity.normalize_or_zero()) } else { ahead }
+        let aside = people.wrap(std.f32.atan2(way.x, way.z) - d.turn)
+        d.turn = people.wrap(d.turn + aside * 0.06)
+        d.tilt += (-0.18 - d.tilt) * 0.03
+    } else if !in_car && d.hands_off > 1.5 && d.place.walkers[0].speed() > 1.0 {
+        let aside = people.wrap(d.place.walkers[0].yaw - d.turn)
+        if aside.abs() < 2.4 { d.turn = people.wrap(d.turn + aside * 0.012) }
+    }
+    d.follows.follow(if in_car { 1.0 } else { 0.0 }, 0.3)
+    let share = std.num.clamp(d.follows.at, 0.0, 1.0)
+    let w = d.place.walkers[0].at
+    let eyes = if d.place.walkers[0].fall.is_some() { 0.8 } else { 1.5 - d.place.walkers[0].crouch.at * 0.45 }
+    let middle = w.add(v(0.0, eyes, 0.0)).lerp(d.car.at.add(v(0.0, 1.05, 0.0)), share)
+    d.focus = v(middle.x, d.focus.y + (middle.y - d.focus.y) * 0.2, middle.z)
+    // Closer at once when a wall is in the way, back out slowly. Faster cars are seen from a little further away.
+    let back = d.gaze().neg()
+    let wanted = NEAR + (FAR + std.num.min(d.car.velocity.length() * 0.05, 1.6) - NEAR) * share
+    let among = vehicles.solid(d.place.world, d.focus, wanted + 1.0, CAR)
+    let room = wanted
+    if vehicles.cast(d.place.world, among, d.focus, back, wanted + 0.4) is .Some(h) { room = h.far - 0.4 }
+    d.distance = std.num.max(std.num.min(d.distance + 0.05, room), 0.6)
+}
+
+pub fn Demo.gaze(d: Demo) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(d.turn)
+    let (up, flat) = std.f32.sin_cos(d.tilt)
+    v(s * flat, up, c * flat)
+}
+
+pub fn Demo.camera(d: Demo) -> stage.Camera {
+    let .Some(r) = d.ride else {
+        // Over the shoulder, under the open lid.
+        let u = std.f32.smoothstep(0.0, 1.0, d.boot.lean.at)
+        return stage.Camera { eye: d.eye().lerp(d.car.pose().point(v(1.15, 1.78, -3.75)), u), target: d.focus.lerp(d.car.pose().point(v(-0.75, 0.72, -1.9)), u), fov: 50.0 }
+    }
+    if d.view == .Behind || d.view == .Forces || r.share < 0.5 { return stage.Camera { eye: d.eye(), target: d.focus, fov: 50.0 } }
+    // The look goes round with the car.
+    let side = side_of(r.door)
+    let seat = d.car.spec.seats[seat_of(r.door)]
+    if d.view == .Beside {
+        let eye = d.car.pose().point(v(side * 2.3, 1.35, seat.z + 1.15))
+        return stage.Camera { eye, target: d.car.pose().point(v(side * 0.45, 0.85, seat.z + 0.22)), fov: 46.0 }
+    }
+    let way = d.car.turn.mul_vec3(math.Vec3.Z)
+    let own = people.wrap(d.turn - std.f32.atan2(way.x, way.z))
+    let (s, c) = std.f32.sin_cos(std.num.clamp(own, -2.2, 2.2))
+    let (up, flat) = std.f32.sin_cos(d.tilt + 0.06)
+    let eye = d.car.pose().point(v(seat.x, 1.20, seat.z))
+    if d.motion.ready() {
+        // Just in front of the face, or its inside would be seen.
+        let head = d.seen(d.place.walkers[0].gait.body.places[people.HEAD])
+        eye = d.car.pose().point(head.add(v(0.0, 0.09, 0.15)))
+    }
+    stage.Camera { eye, target: eye.add(d.car.turn.mul_vec3(v(s * flat, up, c * flat))), fov: 66.0 }
+}
+
+/// Where the camera is. With little room it looks over the car, or it would be inside.
+pub fn Demo.eye(d: Demo) -> math.Vec3 {
+    let eye = d.focus.sub(d.gaze().scale(d.distance))
+    eye.y = std.num.max(eye.y + std.num.max(3.2 - d.distance, 0.0) * 0.8, 0.2)
+    eye
+}
+
+pub fn Demo.draw(d: Demo, mut f: stage.Frame) {
+    f.camera = d.camera()
+    f.mood = d.mood()
+    f.show_keys = d.inside() < 0.5 && !d.boot.looked
+    draw_yard(d, mut f)
+    draw_car(d, mut f)
+    if d.motion.ready() { f.add_person(d.place.walkers[0].gait.body.person(d.motion, stage.Color.hex(0xd9dad8), stage.Color.hex(0x2d2f36))) }
+    if d.view == .Forces && d.inside() > 0.5 { draw_forces(d.car, mut f) }
+    f.text("DRIVE", 60.0, 44.0, 54.0, WHITE, .Left)
+    f.text("open it, get in, and take it round the yard", 62.0, 112.0, 22.0, WHITE.alpha(0.6), .Left)
+    d.offer(mut f)
+    if d.inside() > 0.5 { d.dials(mut f) }
+    draw_boot(d, mut f)
+}
+
+/// What can be done now, with a mark over the handle that would be taken.
+pub fn Demo.offer(d: Demo, mut f: stage.Frame) {
+    if d.boot.looked || d.boot.errand.is_some() { return }
+    let words = "Walk up to a door, the bonnet or the boot"
+    if d.driving() {
+        words = "SPACE  handbrake    C  windows    X  view    E  get out"
+        hint(mut f, "SHIFT  headlights    CLICK, RIGHT CLICK  indicators, both for hazards", 862.0)
+    } else if d.ride is .Some(r) {
+        words = if r.step == .Seated { "E  get out     X  view" } else { "" }
+    } else if d.lid_near() is .Some(lid) && (lid == vehicles.BOOT || d.place.walkers[0].carry.is_none()) {
+        let open = d.lid_open(lid)
+        words = if lid == vehicles.BONNET { if open { "E  shut the bonnet" } else { "E  open the bonnet" } } else if !open { "E  open the boot" } else if d.place.walkers[0].carry.is_some() { "E  put it in the boot" } else { "E  look in the boot" }
+    } else if d.place.walkers[0].carry.is_some() {
+        words = "E  put down    CLICK  throw    RIGHT CLICK  let go"
+    } else if d.place.takeable(0) > 0 {
+        words = "E  take"
+    } else if d.door_near() is .Some(door) {
+        words = if door == vehicles.DOOR_FL { "E  drive" } else { "E  get in" }
+        let over = d.car.handle(door).add(v(0.0, 0.12, 0.0))
+        for side in [-0.05f32, 0.05] { f.add(stage.Shape.line(over.add(v(side, 0.05, 0.0)), over, 0.014, stage.Color.hex(YELLOW))) }
+    }
+    if words == "" { return }
+    hint(mut f, words, 926.0)
+}
+
+priv fn hint(mut f: stage.Frame, words: str, y: f32) {
+    f.panel(46.0, y, stage.text_width(words, 20.0) + 40.0, 54.0, 14.0, stage.Color.hex(0x17181c).alpha(0.66))
+    f.text(words, 66.0, y + 10.0, 20.0, WHITE.alpha(0.8), .Left)
+}
+
+/// Speed, gear and revs, bottom right.
+pub fn Demo.dials(d: Demo, mut f: stage.Frame) {
+    let right = f.screen_width() - 60.0
+    let left = right - 320.0
+    f.panel(left - 24.0, 846.0, 368.0, 162.0, 14.0, stage.Color.hex(0x17181c).alpha(0.66))
+    f.text("${(d.car.speed().abs() * 3.6 + 0.5).to_u64()}", left + 176.0, 856.0, 76.0, WHITE, .Right)
+    f.text("km/h", left + 188.0, 900.0, 24.0, WHITE.alpha(0.6), .Left)
+    let still = d.car.speed().abs() < 0.3 && d.car.controls.throttle == 0.0
+    f.text(if still { "N" } else if d.car.reversing() { "R" } else { "${d.car.motor.gear}" }, right, 856.0, 76.0, stage.Color.hex(YELLOW), .Right)
+    for (way, mark, x) in [(car_signs.Way.Left, "<", left), (car_signs.Way.Right, ">", left + 34.0)] {
+        f.text(mark, x, 862.0, 40.0, if d.lights.tell_tale(way) { stage.Color.hex(0x35d06a) } else { WHITE.alpha(0.15) }, .Left)
+    }
+    if d.headlights != .Off { f.text(if d.headlights == .Main { "MAIN" } else { "DIPPED" }, left, 912.0, 18.0, stage.Color.hex(if d.headlights == .Main { 0x5aa2ff } else { 0x35d06a }), .Left) }
+    let share = std.num.clamp(d.car.motor.revs() / 7000.0, 0.0, 1.0)
+    f.panel(left, 958.0, 320.0, 10.0, 5.0, WHITE.alpha(0.15))
+    if share > 0.04 { f.panel(left, 958.0, 320.0 * share, 10.0, 5.0, if share > 0.86 { stage.Color.hex(0xff4a3d) } else { WHITE.alpha(0.85) }) }
+    f.text("${(d.car.motor.revs() / 50.0 + 0.5).to_u64() * 50} rpm", right, 976.0, 18.0, WHITE.alpha(0.6), .Right)
+}
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }

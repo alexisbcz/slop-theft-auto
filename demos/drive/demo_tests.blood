@@ -1,0 +1,121 @@
+namespace drive
+
+priv fn start() -> Demo { Demo.new(stage.Start { seed: 1, motion: [] }) }
+
+priv fn Demo.run(mut d: Demo, ticks: u64, input: stage.Input) { for _ in 0..ticks { d.tick(input) } }
+
+test "the player gets in, drives off, stops and gets out" {
+    let d = start()
+    d.run(20, stage.Input {})
+    assert d.door_near() is .Some(door) && door == vehicles.DOOR_FL
+    d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+    d.run(560, stage.Input {})
+    assert d.driving() && d.car.doors[vehicles.DOOR_FL].latched && d.car.seats[0] == 1
+    d.run(120, stage.Input { move_y: 1.0 })
+    let far = d.car.at.z
+    assert far > 3.0 && d.place.walkers[0].at.distance(d.car.at) < 1.0
+    d.run(200, stage.Input { buttons: stage.BUTTON_JUMP })
+    d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+    d.run(420, stage.Input {})
+    assert d.ride.is_none() && d.car.doors[vehicles.DOOR_FL].latched && d.car.seats[0] == 0
+    assert d.seen(d.place.walkers[0].at).x > 1.1 && d.place.walkers[0].at.y.abs() < 0.01
+}
+
+test "start again puts everything back" {
+    let d = start()
+    d.run(200, stage.Input { move_y: 1.0 })
+    d.tick(stage.Input { buttons: stage.BUTTON_RESET })
+    assert d.car.at.z == 0.0 && d.ride.is_none() && d.place.walkers[0].at == START
+}
+
+/// Someone behind the car with the parcel in their hands.
+priv fn loaded() -> (Demo, u64) {
+    let d = start()
+    let parcel: u64 = 0
+    for l in d.looks { if parcel == 0 && l.kind == .Card { parcel = l.thing } }
+    d.place.walkers[0].at = v(0.1, 0.0, -3.0)
+    d.place.walkers[0].yaw = 0.0
+    d.turn = 0.0
+    d.place.world.things[parcel].at = v(0.1, 1.0, -2.6)
+    d.place.hand_over(0, parcel)
+    d.run(10, stage.Input {})
+    (d, parcel)
+}
+
+test "a parcel goes into the boot, along with the car, and out again" {
+    let (d, parcel) = loaded()
+    assert d.lid_near() is .Some(lid) && lid == vehicles.BOOT
+    d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+    d.run(200, stage.Input {})
+    assert d.boot.looked && d.boot.slots[0].thing == parcel + 1 && d.place.walkers[0].carry.is_none()
+    assert d.seen(d.place.world.things[parcel].at).distance(slot_floor(0)) < 0.2
+    d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+    d.run(60, stage.Input {})
+    assert d.place.walkers[0].carry.is_some() && d.boot.slots[0].thing == 0
+    assert d.lid_open(vehicles.BOOT) && d.car.doors[vehicles.BOOT].angle > 1.0
+    d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+    d.run(50, stage.Input {})
+    d.run(1, stage.Input { buttons: stage.BUTTON_CROUCH })
+    d.run(200, stage.Input {})
+    assert d.car.doors[vehicles.BOOT].latched && !d.boot.looked
+}
+
+test "the bonnet opens and shuts by hand" {
+    let d = start()
+    d.place.walkers[0].at = v(0.0, 0.0, 2.9)
+    d.place.walkers[0].yaw = std.f32.PI
+    d.turn = std.f32.PI
+    for open in [true, false] {
+        d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+        d.run(260, stage.Input {})
+        assert d.lid_open(vehicles.BONNET) == open && d.boot.errand.is_none()
+    }
+}
+
+test "a moving car knocks over whoever stands in its way" {
+    let d = start()
+    d.place.walkers[0].at = v(0.0, 0.0, 3.4)
+    d.car.put(mut d.place.world, v(0.0, 0.0, 0.0), math.Quat.IDENTITY)
+    d.car.push(mut d.place.world, v(0.0, 0.0, 1330.0 * 7.0), d.car.centre_of_mass())
+    d.run(40, stage.Input {})
+    assert d.place.walkers[0].at.z > 3.6
+}
+
+test "indicators flash on their side and headlights bring the night" {
+    let d = start()
+    d.run(20, stage.Input {})
+    d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+    d.run(420, stage.Input {})
+    d.run(1, stage.Input { buttons: stage.BUTTON_PRIMARY | stage.BUTTON_SPRINT })
+    d.run(12, stage.Input {})
+    assert d.lights.power(.Left) > 0.8 && d.lights.power(.Right) == 0.0 && d.lights.power(.Dipped) > 0.8
+    d.run(200, stage.Input {})
+    assert d.dark.at > 0.95 && d.mood().sun_strength < 0.2
+}
+
+test "every door lets someone in and out and is shut behind them" {
+    for door in 0..4u64 {
+        let d = start()
+        let side: f32 = if door % 2 == 0 { 1.0 } else { -1.0 }
+        d.place.walkers[0].at = v(1.9 * side, 0.0, d.car.spec.hinges[door].handle.z - 0.3)
+        d.place.walkers[0].yaw = -side * 1.5
+        d.turn = -side * 1.4
+        assert d.door_near() is .Some(near) && near == door
+        d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+        d.run(440, stage.Input {})
+        assert d.inside() == 1.0 && d.car.doors[door].latched && d.driving() == (door == 0)
+        d.run(1, stage.Input { buttons: stage.BUTTON_ACTION })
+        d.run(400, stage.Input {})
+        assert d.ride.is_none() && d.car.doors[door].latched
+    }
+}
+
+test "running into the parked car knocks nobody over" {
+    let d = start()
+    d.turn = -1.5
+    d.place.walkers[0].at = v(4.5, 0.0, 0.8)
+    for _ in 0..120u64 {
+        d.tick(stage.Input { move_y: 1.0, buttons: stage.BUTTON_SPRINT })
+        assert d.place.walkers[0].fall.is_none()
+    }
+}

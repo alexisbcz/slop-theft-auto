@@ -1,0 +1,83 @@
+namespace drive
+
+// Lamps and plates. The mouse buttons are the stalk, both together the hazard lights.
+
+/// Where this car's lamps are, for the light they throw.
+const LAMPS: car_signs.LampPlaces = car_signs.LampPlaces {
+    headlight: math.Vec3 { x: 0.60, y: 0.65, z: 2.17 },
+    front_indicator: math.Vec3 { x: 0.77, y: 0.66, z: 2.10 },
+    rear_indicator: math.Vec3 { x: 0.78, y: 0.84, z: -2.16 },
+    tail: math.Vec3 { x: 0.64, y: 0.88, z: -2.22 },
+    reverse: math.Vec3 { x: 0.33, y: 0.83, z: -2.29 },
+    plate: math.Vec3 { x: 0.0, y: 0.81, z: -2.31 },
+    cabin: math.Vec3 { x: 0.0, y: 1.28, z: 0.05 },
+}
+/// How bright a lit lens is in the picture.
+const LENS: f32 = 2.6
+
+pub fn Demo.switch_lights(mut d: Demo, input: stage.Input) {
+    let push = car_signs.Way.None
+    if d.driving() {
+        if d.pressed(input, stage.BUTTON_SPRINT) {
+            d.headlights = match d.headlights { .Off | .Side => .Dipped, .Dipped => .Main, .Main => .Off }
+        }
+        let (left, right) = (d.pressed(input, stage.BUTTON_PRIMARY), d.pressed(input, stage.BUTTON_SECONDARY))
+        if (left || right) && input.held(stage.BUTTON_PRIMARY) && input.held(stage.BUTTON_SECONDARY) {
+            d.hazards = !d.hazards
+        } else if left || right {
+            if d.hazards { d.hazards = false } else { push = if left { .Left } else { .Right } }
+        }
+    }
+    let open = false
+    for i in 0..4u64 { open = open || !d.car.doors[i].latched }
+    let c = d.car.controls
+    d.lights.tick(car_signs.Controls {
+        headlights: d.headlights, push, hazards: d.hazards, brake: d.driving() && c.brake > 0.05,
+        reverse: d.driving() && d.car.reversing(), door_open: open, steering: d.car.steering * d.car.spec.steer_ratio,
+    })
+    // With the headlights on it gets dark, or there would be nothing to see of them.
+    d.dark.follow(if d.headlights == .Off { 0.0 } else { 1.0 }, 0.35)
+}
+
+priv fn mixed(a: stage.Color, b: stage.Color, u: f32) -> stage.Color { stage.Color { r: lerp(a.r, b.r, u), g: lerp(a.g, b.g, u), b: lerp(a.b, b.b, u) } }
+
+pub fn Demo.mood(d: Demo) -> stage.Mood {
+    let day = stage.Mood.studio()
+    let u = std.num.clamp(d.dark.at, 0.0, 1.0)
+    stage.Mood {
+        sun_strength: lerp(day.sun_strength, 0.10, u), sky_strength: lerp(day.sky_strength, 0.10, u), air: mixed(day.air, stage.Color.hex(0x101116), u),
+        // Only the car would be in the far shadows, and the near ones always hold it. Next to no area leaves them empty.
+        shadow_area: 14.0, far_shadow_area: 0.01, exposure: 0.95, fog: 0.006, ..day
+    }
+}
+
+/// The colours the lamps of the model glow in, in the order of its names.
+pub fn Demo.glow(d: Demo) -> [stage.Color; 8] {
+    let out = [stage.Color { r: 0.0, g: 0.0, b: 0.0 }; 8]
+    for i in 0..8u64 {
+        let g = d.lights.glow(car_shape.LAMPS[i])
+        out[i] = car_signs.glow_tint(stage.Color { r: g.r * LENS, g: g.g * LENS, b: g.b * LENS })
+    }
+    out
+}
+
+/// Plates in place of the model's own, lamps it does not have, and the light of all of them.
+priv fn draw_signs(d: Demo, pose: car_shape.Pose, mut f: stage.Frame) {
+    let at = car_shape.Spot { position: d.car.at, rotation: d.car.turn }
+    let lid = at.then(pose.spots()[car_shape.PLATE_REAR])
+    let front = at.then(car_shape.Spot { position: v(0.0, 0.4392, 2.330), rotation: math.Quat.from_rotation_x(0.038) })
+    let rear = lid.then(car_shape.Spot { position: v(0.0, 0.7282, -2.2705), rotation: math.Quat.from_rotation_y(std.f32.PI) })
+    for s in [front, rear] {
+        let look = car_signs.PlateLook { distance: s.position.distance(f.camera.eye), clean: 0.94 }
+        f.place(d.scene.model, d.scene.plates.plate(d.scene.number, look, s.position, s.rotation))
+    }
+    let back = d.lights.power(.Reverse)
+    for side in [-1.0f32, 1.0] {
+        let s = lid.then(car_shape.Spot { position: v(0.33 * side, 0.83, -2.272) })
+        let color = mixed(stage.Color.hex(0x8d8f90), stage.Color { r: 2.4, g: 2.3, b: 2.0 }, back)
+        f.add(stage.Shape.box(s.position, v(0.11, 0.05, 0.012), 0.005, color).turned(s.rotation).with(if back > 0.05 { stage.UNLIT } else { 0 }))
+    }
+    let bright = lerp(1.0, 0.55, std.num.clamp(d.dark.at, 0.0, 1.0))
+    for l in d.lights.lamps(LAMPS, d.car.at, d.car.turn, bright, false) { f.lamps.push(stage.Lamp { on_shapes: true, ..l }) }
+    for l in d.lights.beams(LAMPS, d.car.at, d.car.turn, 5.0) { f.lamps.push(stage.Lamp { on_shapes: true, ..l }) }
+}

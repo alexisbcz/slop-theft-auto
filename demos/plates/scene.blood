@@ -1,0 +1,172 @@
+namespace plates
+
+/// How far ahead of the car's middle the wall stands: 10 m from the headlights, as on a test stand.
+pub const WALL: f32 = 12.02
+/// Strength of the dusk sky.
+const SKY: f32 = 0.05
+
+// Rows of `engine/render/shaders/street_materials.wgsl`.
+const ROAD: u32 = 32
+const LENS: u32 = 38
+const MATT: u32 = 39
+const GLOSS: u32 = 41
+
+priv fn rgb(r: f32, g: f32, b: f32) -> stage.Color { stage.Color { r, g, b } }
+
+/// A lamp glass of the car: the unlit part, the lit part, its colour when dark, and its name.
+priv struct Glass {
+    dark: stage.PartId
+    lit: stage.PartId
+    tint: stage.Color
+    name: str
+}
+
+pub struct Scene {
+    pub model: stage.Model
+    pub kit: car_signs.PlateKit
+    seed: u32
+    /// A board to hang plates on, by daylight.
+    pub board: Vec<stage.Placement>
+    /// Car, road and wall at dusk, without what changes.
+    pub car: Vec<stage.Placement>
+    glasses: Vec<Glass>
+    road: [Lit; 2]
+    wall: [Lit; 2]
+}
+
+pub fn Scene.new() -> Scene { Scene.with(1) }
+
+pub fn Scene.with(seed: u32) -> Scene {
+    let model = stage.Model.new()
+    let kit = car_signs.PlateKit.new(mut model, [.Long, .Square, .Motorcycle])
+    let board: Vec<stage.Placement> = []
+    let panel = building.Maker.new(MATT)
+    panel.block(building.v3(-6.0, 0.0, -0.2), building.v3(6.0, 6.0, 0.0), 0.0)
+    board.push(solid(mut model, panel, rgb(0.11, 0.12, 0.13)))
+    let floor = building.Maker.new(MATT)
+    floor.block(building.v3(-20.0, -0.2, -0.2), building.v3(20.0, 0.0, 26.0), 0.0)
+    board.push(solid(mut model, floor, rgb(0.16, 0.16, 0.16)))
+    let places = car_signs.LampPlaces {}
+    let ground = Sheet { corner: building.v3(-9.0, 0.0, 2.2), u: building.v3(0.0, 0.0, WALL - 2.2), v: building.v3(18.0, 0.0, 0.0), nu: 48, nv: 90, material: ROAD }
+    let screen = Sheet { corner: building.v3(9.0, 0.0, WALL), u: building.v3(-18.0, 0.0, 0.0), v: building.v3(0.0, 4.0, 0.0), nu: 120, nv: 100, material: MATT }
+    let road = [
+        Lit.new(mut model, ground) { p, n => car_signs.beam_at(places, { d => car_signs.dipped_beam(d) }, p, n) },
+        Lit.new(mut model, ground) { p, n => car_signs.beam_at(places, { d => car_signs.dipped_beam(d) + car_signs.main_beam(d) }, p, n) },
+    ]
+    let wall = [
+        Lit.new(mut model, screen) { p, n => car_signs.beam_at(places, { d => car_signs.dipped_beam(d) }, p, n) },
+        Lit.new(mut model, screen) { p, n => car_signs.beam_at(places, { d => car_signs.dipped_beam(d) + car_signs.main_beam(d) }, p, n) },
+    ]
+    let s = Scene { seed, model: move model, kit: move kit, board: move board, car: [], glasses: [], road: move road, wall: move wall }
+    s.build_car()
+    let number = car_signs.siv_number_from(seed + 6)
+    let look = car_signs.PlateLook { distance: 5.0 }
+    for c in s.kit.plate(number, look, building.v3(0.0, 0.43, 2.022), math.Quat.IDENTITY) { s.car.push(c) }
+    for c in s.kit.plate(number, look, building.v3(0.0, 0.74, -1.992), math.Quat.from_rotation_y(3.1415927)) { s.car.push(c) }
+    s
+}
+
+priv fn solid(mut model: stage.Model, m: building.Maker, tint: stage.Color) -> stage.Placement {
+    stage.Placement { part: model.add(m.mesh, .Solid), position: math.Vec3.ZERO, tint }
+}
+
+/// The board with a plate of every kind, as seen from `distance` metres.
+pub fn Scene.day(s: Scene, distance: f32) -> Vec<stage.Placement> {
+    let long = car_signs.PlateLook { distance }
+    let seed = s.seed
+    let out: Vec<stage.Placement> = s.board.clone()
+    for (text, look, x, y) in [
+        (car_signs.siv_number_from(seed), long, -0.31f32, 1.62f32),
+        (car_signs.siv_number_from(seed + 1), car_signs.PlateLook { style: .Flat, ..long }, 0.31, 1.62),
+        (car_signs.siv_number_from(seed + 2), car_signs.PlateLook { format: .Square, ..long }, -0.40, 1.40),
+        (car_signs.siv_number_from(seed + 3), car_signs.PlateLook { format: .Motorcycle, style: .Flat, ..long }, 0.0, 1.41),
+        (car_signs.siv_number_from(seed + 4), car_signs.PlateLook { format: .Square, style: .Flat, ..long }, 0.40, 1.40),
+        (car_signs.old_number_from(seed + 5, "99"), car_signs.PlateLook { yellow: true, ..long }, -0.31, 1.18),
+        (car_signs.old_number_from(seed + 5, "99"), long, 0.31, 1.18),
+    ] {
+        for c in s.kit.plate(text, look, building.v3(x, y, 0.004), math.Quat.IDENTITY) { out.push(c) }
+    }
+    out
+}
+
+/// A car of plain blocks, only there to carry the lamps. 4.05 x 1.75 x 1.45 m, 2.55 m between the axles.
+priv fn Scene.build_car(mut s: Scene) {
+    let body = building.Maker.new(GLOSS)
+    body.block(building.v3(-0.875, 0.20, -1.96), building.v3(0.875, 0.60, 2.0), 0.05)
+    body.block(building.v3(-0.86, 0.55, -1.95), building.v3(0.86, 0.94, 1.95), 0.06)
+    body.block(building.v3(-0.66, 1.36, -1.45), building.v3(0.66, 1.45, 0.25), 0.04)
+    // Pillars, so that the cabin light can be seen inside.
+    for x in [-0.68f32, 0.68] { for z in [-1.50f32, -0.45, 0.42] { body.block(building.v3(x - 0.04, 0.9, z - 0.04), building.v3(x + 0.04, 1.42, z + 0.04), 0.01) } }
+    s.car.push(solid(mut s.model, body, rgb(0.055, 0.085, 0.12)))
+    let seats = building.Maker.new(MATT)
+    for x in [-0.36f32, 0.36] { for z in [-1.0f32, -0.05] { seats.block(building.v3(x - 0.24, 0.9, z - 0.1), building.v3(x + 0.24, 1.22, z + 0.05), 0.03) } }
+    s.car.push(solid(mut s.model, seats, rgb(0.12, 0.10, 0.08)))
+    let tyres = building.Maker.new(MATT)
+    for x in [-0.75f32, 0.75] {
+        for z in [-1.275f32, 1.275] {
+            let f = building.Frame { origin: building.v3(x, 0.31, z), x: math.Vec3.Y, y: math.Vec3.X, z: math.Vec3.Z.neg() }
+            tyres.lathe(f, [building.v2(0.0, -0.13), building.v2(0.31, -0.13), building.v2(0.31, 0.13), building.v2(0.0, 0.13)], 28)
+        }
+    }
+    s.car.push(solid(mut s.model, tyres, rgb(0.02, 0.02, 0.02)))
+    let far = building.Maker.new(ROAD)
+    far.quad(building.v3(-9.0, 0.0, 2.2), building.v3(9.0, 0.0, 2.2), building.v3(9.0, 0.0, -14.0), building.v3(-9.0, 0.0, -14.0))
+    s.car.push(solid(mut s.model, far, rgb(1.0, 1.0, 1.0)))
+    let p = car_signs.LampPlaces {}
+    let clear = rgb(0.30, 0.31, 0.32)
+    let amber = rgb(0.32, 0.10, 0.01)
+    let red = rgb(0.22, 0.008, 0.006)
+    for (left, right, at, size, tint) in [
+        ("headlight_l", "headlight_r", p.headlight, building.v3(0.24, 0.13, 0.04), clear),
+        ("indicator_fl", "indicator_fr", p.front_indicator.add(building.v3(0.0, 0.0, 0.05)), building.v3(0.06, 0.13, 0.05), amber),
+        ("tail_l", "tail_r", p.tail, building.v3(0.24, 0.11, 0.04), red),
+        ("indicator_rl", "indicator_rr", p.rear_indicator.add(building.v3(-0.04, -0.02, -0.01)), building.v3(0.24, 0.05, 0.04), amber),
+        ("reverse", "", p.reverse.add(building.v3(-0.06, 0.08, 0.0)), building.v3(0.10, 0.08, 0.03), clear),
+    ] {
+        s.glass(left, at, size, tint)
+        s.glass(if right.is_empty() { left } else { right }, building.v3(-at.x, at.y, at.z), size, tint)
+    }
+    s.glass("plate_light", p.plate.add(building.v3(0.0, 0.015, 0.03)), building.v3(0.12, 0.012, 0.04), clear)
+    s.glass("cabin_light", p.cabin.add(building.v3(0.0, 0.052, 0.0)), building.v3(0.14, 0.02, 0.09), clear)
+}
+
+priv fn Scene.glass(mut s: Scene, name: str, at: math.Vec3, size: math.Vec3, tint: stage.Color) {
+    let half = size.scale(0.5)
+    let parts: Vec<stage.PartId> = []
+    for material in [LENS, building.GLOW] {
+        let m = building.Maker.new(material)
+        m.block(at.sub(half), at.add(half), 0.008)
+        parts.push(s.model.add(m.mesh, .Solid))
+    }
+    s.glasses.push(Glass { dark: parts[0], lit: parts[1], tint, name: name.clone() })
+}
+
+/// The light of the evening sky on a surface: what the sky shader gives for `y`, the upward part of its normal.
+priv fn around(y: f32) -> stage.Color {
+    let t = y * 0.5 + 0.5
+    let soft = t * t * (3.0 - 2.0 * t)
+    let above = rgb(0.62 - 0.07 * y, 0.66, 0.72 + 0.14 * y)
+    let (k, low) = (SKY * 1.5 * soft, SKY * 0.8 * (1.0 - soft))
+    rgb(above.r * k + 0.30 * low, above.g * k + 0.27 * low, above.b * k + 0.23 * low)
+}
+
+/// Puts the car, its lamps and what they light into a picture.
+pub fn Scene.dusk(s: Scene, mut f: stage.Frame, l: car_signs.CarLights) {
+    let all: Vec<stage.Placement> = s.car.clone()
+    for g in s.glasses {
+        let light = l.glow(g.name)
+        let lit = light.r + light.g + light.b > 0.004
+        all.push(stage.Placement { part: if lit { g.lit } else { g.dark }, position: math.Vec3.ZERO, tint: if lit { car_signs.glow_tint(light) } else { g.tint } })
+    }
+    let (low, high) = (l.power(.Dipped), l.power(.Main))
+    // Main beam comes on top of the dipped one, so one of the two pictures is enough.
+    let (which, power) = if high > 0.02 { (1u64, high) } else { (0u64, low) }
+    let color = rgb(power, power * 0.97, power * 0.93)
+    for c in s.road[which].copies(rgb(1.0, 1.0, 1.0), around(1.0), color) { all.push(c) }
+    for c in s.wall[which].copies(rgb(0.30, 0.29, 0.27), around(0.0), color) { all.push(c) }
+    f.place(s.model, all)
+    for lamp in l.lamps(car_signs.LampPlaces {}, math.Vec3.ZERO, math.Quat.IDENTITY, 1.0, false) {
+        // The road in front already holds the beam in its colour, which would make amber light on it far too strong.
+        f.lamps.push(if lamp.position.z > 1.0 && power > 0.02 { stage.Lamp { reach: 0.85, ..lamp } } else { lamp })
+    }
+}

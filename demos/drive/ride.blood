@@ -1,0 +1,436 @@
+namespace drive
+
+// Getting in, sitting, and getting out. Everything is told in car space for the left side and mirrored for the right one,
+// so it holds on a slope and in a car that still rolls. Getting out is getting in, played backwards.
+
+@derive(Copy, Eq)
+pub enum Step {
+    /// Walking up to the door handle.
+    Coming
+    /// Pulling the door open, and stepping into the doorway.
+    Opening
+    Entering
+    /// Reaching out for the door and pulling it shut.
+    Shutting
+    Seated
+    /// Opening the door from inside.
+    Pushing
+    Leaving
+    /// Shutting the door from outside.
+    Closing
+}
+
+/// A hand of someone who sits: where the palm lies, where it faces and where the fingers point, in car space.
+@derive(Copy)
+priv struct Palm {
+    on: bool = false
+    at: people.Spring3 = people.Spring3 {}
+    faces: people.Spring3 = people.Spring3 {}
+    way: people.Spring3 = people.Spring3 {}
+    curl: people.Spring = people.Spring {}
+}
+
+/// Someone on the way into a car, in it, or on the way out.
+@derive(Copy)
+pub struct Ride {
+    /// The door they use, which also says where they sit.
+    pub door: u64
+    pub step: Step
+    seconds: f32 = 0.0
+    /// 0 stands in the doorway, 1 sits.
+    share: f32 = 0.0
+    /// Where the hips and ankles were when it began, for the left side.
+    hips: math.Vec3 = math.Vec3.ZERO
+    heading: f32 = 0.0
+    feet: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    /// What is left of the walk into the doorway: how far the ankles still are from where they should be.
+    rest: [people.Spring3; 2] = [people.Spring3 {}; 2]
+    palms: [Palm; 2] = [Palm {}; 2]
+    /// How far the body leans out for the door, and how far it is tipped by the way the car goes.
+    out: people.Spring = people.Spring {}
+    sway: people.Spring3 = people.Spring3 {}
+    /// How hard the right foot presses, and whether it is on the brake.
+    press: people.Spring = people.Spring {}
+    brakes: people.Spring = people.Spring {}
+}
+
+const GETS_IN: f32 = 1.65
+const GETS_OUT: f32 = 1.5
+/// Hips of someone who stands, and their ankles.
+const HIPS_UP: f32 = 0.92
+const ANKLE: f32 = 0.09
+/// The floor inside the car.
+const CABIN: f32 = 0.28
+/// Seats tip people back this much.
+const RECLINE: f32 = 0.48
+/// Middle of the rim of the steering wheel.
+const RIM: f32 = 0.174
+
+priv fn side_of(door: u64) -> f32 { if door % 2 == 0 { 1.0 } else { -1.0 } }
+
+priv fn mirrored(side: f32, p: math.Vec3) -> math.Vec3 { v(p.x * side, p.y, p.z) }
+
+/// The number of the seat behind a door. The middle one at the back has none.
+priv fn seat_of(door: u64) -> u64 { if door == vehicles.DOOR_RR { 4 } else { door } }
+
+/// The seat behind a door, for the left side.
+priv fn hips_in(c: vehicles.Car, door: u64) -> math.Vec3 {
+    let s = c.spec.seats[seat_of(door)]
+    v(s.x.abs(), s.y, s.z)
+}
+
+/// Where someone stands to pull the door open, in the doorway, and to push it shut again. For the left side.
+priv fn before_door(c: vehicles.Car, door: u64) -> math.Vec3 { v(1.14, 0.0, c.spec.hinges[door].handle.z - 0.46) }
+
+priv fn doorway(c: vehicles.Car, door: u64) -> math.Vec3 { v(1.22, 0.0, hips_in(c, door).z + if door < 2 { 0.08 } else { 0.18 }) }
+
+priv fn beside_door(c: vehicles.Car, door: u64) -> math.Vec3 { v(1.80, 0.0, c.spec.hinges[door].handle.z - 0.32) }
+
+/// Where the hand takes the door from inside, wherever the door is now. In car space.
+priv fn pull(c: vehicles.Car, door: u64) -> math.Vec3 {
+    let z = if door < 2 { 0.33 } else { -0.70 }
+    c.door_in_car(door).point(mirrored(side_of(door), v(0.71, 0.74, z)))
+}
+
+/// A smooth line through places at certain moments. It starts and ends at rest.
+priv fn along(u: f32, keys: [(f32, math.Vec3)]) -> math.Vec3 {
+    let last = keys.len() - 1
+    if u <= keys[0].0 { return keys[0].1 }
+    if u >= keys[last].0 { return keys[last].1 }
+    let i: u64 = 0
+    while u > keys[i + 1].0 { i += 1 }
+    let (t0, a) = keys[i]
+    let (t1, b) = keys[i + 1]
+    let long = t1 - t0
+    let from = if i == 0 { math.Vec3.ZERO } else { b.sub(keys[i - 1].1).scale(long / (t1 - keys[i - 1].0)) }
+    let to = if i + 1 == last { math.Vec3.ZERO } else { keys[i + 2].1.sub(a).scale(long / (keys[i + 2].0 - t0)) }
+    let s = (u - t0) / long
+    let (s2, s3) = (s * s, s * s * s)
+    a.scale(2.0 * s3 - 3.0 * s2 + 1.0).add(from.scale(s3 - 2.0 * s2 + s)).add(b.scale(3.0 * s2 - 2.0 * s3)).add(to.scale(s3 - s2))
+}
+
+/// A body on its way into the seat, for the left side: hips, the bend of the back, heading, and the inner and outer ankle.
+@derive(Copy)
+priv struct Shape {
+    hips: math.Vec3
+    bend: math.Vec3
+    heading: f32
+    back: f32
+    inner: math.Vec3
+    outer: math.Vec3
+}
+
+priv fn Ride.shape(r: Ride, c: vehicles.Car) -> Shape {
+    let u = r.share
+    let seat = hips_in(c, r.door)
+    let front = r.door < 2
+    // The feet end up on the pedals, or under the seat in front.
+    let toe = if front { seat.z + 0.72 } else { seat.z + 0.44 }
+    let inner = v(if front { seat.x - 0.10 } else { seat.x - 0.09 }, CABIN + ANKLE, toe)
+    let outer = v(seat.x + 0.10, CABIN + ANKLE, toe - 0.03)
+    let sill = v(0.80, 0.56, lerp(r.hips.z, toe, 0.45))
+    let turned = along(u, [(0.0, v(r.heading, 0.0, 0.0)), (0.35, v(-0.25, 0.0, 0.0)), (0.7, v(0.18, 0.0, 0.0)), (1.0, math.Vec3.ZERO)]).x
+    Shape {
+        hips: along(u, [
+            (0.0, r.hips), (0.28, v(1.02, HIPS_UP - 0.06, lerp(r.hips.z, seat.z, 0.6))), (0.52, v(0.74, 0.74, seat.z + 0.03)),
+            (0.76, v(seat.x + 0.03, seat.y + 0.02, seat.z + 0.02)), (1.0, seat),
+        ]),
+        // Bent forward and in, so that the head passes under the roof.
+        bend: along(u, [
+            (0.0, math.Vec3.ZERO), (0.28, v(0.42, 0.0, 0.18)), (0.50, v(0.80, 0.0, 0.42)), (0.74, v(0.62, 0.0, 0.18)), (1.0, v(0.16, 0.0, 0.0)),
+        ]),
+        heading: turned,
+        back: std.f32.smoothstep(0.55, 1.0, u) * RECLINE,
+        inner: along(u, [(0.04, r.feet[1]), (0.20, sill), (0.36, inner.add(v(0.03, 0.05, -0.08))), (0.42, inner), (1.0, inner)]),
+        outer: along(u, [(0.50, r.feet[0]), (0.73, sill.add(v(0.06, 0.0, 0.02))), (0.90, outer.add(v(0.03, 0.05, -0.06))), (0.98, outer)]),
+    }
+}
+
+priv fn lerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+
+/// Whether the player drives, and whether they are anywhere in the car.
+pub fn Demo.driving(d: Demo) -> bool { if d.ride is .Some(r) { r.step == .Seated && r.door == vehicles.DOOR_FL } else { false } }
+
+pub fn Demo.inside(d: Demo) -> f32 { if d.ride is .Some(r) { r.share } else { 0.0 } }
+
+/// The door whose handle the player could take now, if any.
+pub fn Demo.door_near(d: Demo) -> Option<u64> {
+    if d.ride.is_some() || d.place.walkers[0].carry.is_some() || d.place.walkers[0].fall.is_some() || d.car.up().y < 0.8 { return .None }
+    let at = d.seen(d.place.walkers[0].at)
+    let nearest: f32 = 4.0
+    let found: Option<u64> = .None
+    for i in 0..4u64 {
+        if !d.car.spec.has(i) { continue }
+        let spot = mirrored(side_of(i), before_door(d.car, i))
+        let far = std.f32.hypot(at.x - spot.x, at.z - spot.z)
+        if at.x * side_of(i) < 0.9 || far > 2.4 { continue }
+        // The nearest one, but looking at a door counts for more.
+        let way = d.car.handle(i).sub(d.place.walkers[0].at)
+        let aside = people.wrap(std.f32.atan2(way.x, way.z) - d.turn).abs()
+        if far + aside * 1.2 < nearest {
+            nearest = far + aside * 1.2
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+/// A place in the world, as the car sees it.
+pub fn Demo.seen(d: Demo, p: math.Vec3) -> math.Vec3 { d.car.turn.conjugate().mul_vec3(p.sub(d.car.at)) }
+
+priv fn heading_of(c: vehicles.Car) -> f32 {
+    let a = c.ahead()
+    std.f32.atan2(a.x, a.z)
+}
+
+/// Walks to a place given in car space and turns there. Says whether they have arrived.
+pub fn Demo.walk_to(d: Demo, mut wish: people.Wish, spot: math.Vec3, heading: f32) -> bool {
+    let w = d.place.walkers[0].at
+    let to = d.car.pose().point(spot).sub(w)
+    let far = std.f32.hypot(to.x, to.z)
+    let way = heading_of(d.car) + heading
+    wish.walk = far < 1.2
+    wish.sprint = false
+    wish.crouch = false
+    wish.jump = false
+    wish.go = v(to.x, 0.0, to.z).normalize_or_zero().scale(std.num.min(far * 2.6, 1.0))
+    if far < 0.7 { wish.face = .Some(way) }
+    far < 0.10 && people.wrap(way - d.place.walkers[0].yaw).abs() < 0.25
+}
+
+/// What the ride makes of the player's wish, before the world moves.
+pub fn Demo.ride_on(mut d: Demo, mut wish: people.Wish, input: stage.Input) {
+    let act = d.pressed(input, stage.BUTTON_ACTION)
+    let .Some(old) = d.ride else {
+        if act && d.place.takeable(0) == 0 && d.door_near() is .Some(door) {
+            d.ride = .Some(Ride { door, step: .Coming })
+            wish.take = false
+        }
+        return
+    }
+    let r = old
+    r.seconds += people.TICK
+    let door = r.door
+    let side = side_of(door)
+    let swung = d.car.doors[door].angle
+    let next = r.step
+    let moves = input.move_x != 0.0 || input.move_y != 0.0
+    // The hand on the side of the hinges works the door from outside.
+    let hand: u64 = if side > 0.0 { 0 } else { 1 }
+    match r.step {
+        .Coming => {
+            let there = d.walk_to(mut wish, mirrored(side, before_door(d.car, door)), -side * 1.35)
+            if swung > 0.75 || (there && d.car.velocity.length() < 0.5) { next = .Opening }
+            if (moves && r.seconds > 0.3) || r.seconds > 3.5 {
+                d.ride = .None
+                return
+            }
+        }
+        .Opening => {
+            let handle = d.car.handle(door)
+            let _ = d.walk_to(mut wish, mirrored(side, if swung > 0.9 { doorway(d.car, door) } else { before_door(d.car, door) }), -side * (if swung > 0.9 { 0.5 } else { 1.2 }))
+            if d.place.walkers[0].at.add(v(0.0, 1.3, 0.0)).distance(handle) < 0.95 && swung < 0.95 {
+                let t = d.car.turn.mul(d.car.door_in_car(door).turn)
+                wish.hands[hand] = people.Grasp.touching(handle, t.mul_vec3(v(-side, 0.0, 0.0)), t.mul_vec3(v(0.0, 0.8, 0.6)), 1.0)
+            }
+            if r.seconds > 0.34 && d.car.doors[door].latched { d.car.open_door(mut d.place.world, door) }
+            let at = d.seen(d.place.walkers[0].at)
+            let spot = doorway(d.car, door)
+            if swung > 0.8 && std.f32.hypot(at.x * side - spot.x, at.z - spot.z) < 0.16 {
+                next = .Entering
+                d.start_at(mut r)
+            } else if r.seconds > 5.0 {
+                d.ride = .None
+                return
+            }
+        }
+        .Entering => {
+            r.share = std.num.min(r.share + people.TICK / GETS_IN, 1.0)
+            if r.share >= 1.0 { next = .Shutting }
+        }
+        .Shutting => {
+            if r.seconds > 0.42 && r.seconds < 2.6 && d.car.doors[door].hand != .Closes { d.car.close_door(door) }
+            if d.car.doors[door].latched || r.seconds > 2.8 { next = .Seated }
+        }
+        .Seated => {
+            if act && d.car.velocity.length() < 1.5 { next = .Pushing }
+        }
+        .Pushing => {
+            if r.seconds > 0.30 && r.seconds < 0.34 { d.car.open_door(mut d.place.world, door) }
+            if swung > 0.8 {
+                next = .Leaving
+                let spot = doorway(d.car, door)
+                r.hips = v(spot.x, HIPS_UP, spot.z)
+                r.heading = -0.3
+                r.feet = [v(spot.x + 0.11, ANKLE, spot.z + 0.06), v(spot.x - 0.10, ANKLE, spot.z - 0.03)]
+            } else if r.seconds > 2.5 {
+                // Something keeps the door shut.
+                next = .Seated
+            }
+        }
+        .Leaving => {
+            r.share = std.num.max(r.share - people.TICK / GETS_OUT, 0.0)
+            if r.share <= 0.0 {
+                next = .Closing
+                d.car.seats[seat_of(door)] = 0
+                d.place.walkers[0].stand_up()
+            }
+        }
+        .Closing => {
+            let there = d.walk_to(mut wish, mirrored(side, beside_door(d.car, door)), -side * 0.5)
+            let edge = d.car.handle(door)
+            if (there || r.seconds > 1.6) && !d.car.doors[door].latched && d.car.doors[door].hand != .Closes { d.car.close_door(door) }
+            let near = d.place.walkers[0].at.add(v(0.0, 1.25, 0.0)).distance(edge) < 0.95
+            if near && d.car.doors[door].hand == .Closes {
+                let t = d.car.turn.mul(d.car.door_in_car(door).turn)
+                wish.hands[hand] = people.Grasp.touching(edge.add(t.mul_vec3(v(0.02 * side, 0.12, 0.0))), t.mul_vec3(v(-side, 0.0, 0.0)), t.mul_vec3(v(0.0, 0.9, 0.4)), 0.1)
+            }
+            if d.car.doors[door].latched || r.seconds > 4.0 || (moves && r.seconds > 0.2) {
+                d.ride = .None
+                return
+            }
+        }
+    }
+    if next != r.step {
+        r.step = next
+        r.seconds = 0.0
+    }
+    d.ride = .Some(r)
+}
+
+/// Remembers how someone stands in the doorway, as the start of getting in.
+pub fn Demo.start_at(mut d: Demo, mut r: Ride) {
+    let side = side_of(r.door)
+    let w = d.place.walkers[0].clone()
+    r.share = 0.0
+    r.hips = mirrored(side, d.seen(w.hips()))
+    r.heading = people.wrap(w.yaw - heading_of(d.car)) * side
+    // Left in the mirror is right.
+    let (left, right) = (mirrored(side, d.seen(w.ankle(0))), mirrored(side, d.seen(w.ankle(1))))
+    r.feet = if side > 0.0 { [left, right] } else { [right, left] }
+    // A foot that was still in the air comes down.
+    let speeds = w.pace()
+    r.rest = [people.Spring3 {}; 2]
+    for i in 0..2u64 { r.rest[i].speed = d.car.turn.conjugate().mul_vec3(speeds[i]) }
+    for i in 0..2u64 {
+        let high = r.feet[i].y - ANKLE
+        r.feet[i].y = ANKLE
+        r.rest[if side > 0.0 { i } else { 1 - i }].at = v(0.0, high, 0.0)
+    }
+    r.palms = [Palm {}; 2]
+    r.out = people.Spring {}
+    d.car.seats[seat_of(r.door)] = 1
+}
+
+/// After the world moved: the body goes where the car took it.
+pub fn Demo.sit_down(mut d: Demo) {
+    let .Some(old) = d.ride else { return }
+    let r = old
+    if r.step == .Coming || r.step == .Opening || r.step == .Closing { return }
+    let c = d.car
+    let side = side_of(r.door)
+    let s = r.shape(c)
+    let outer: u64 = if side > 0.0 { 0 } else { 1 }
+    let inner = 1 - outer
+    let swung = c.doors[r.door].angle
+    // Reaching for the door takes the whole back along.
+    let wants = match r.step {
+        .Shutting => std.num.clamp(swung / 1.0, 0.0, 1.0)
+        .Pushing => std.num.clamp(swung * 0.7, 0.0, 0.7)
+        _ => 0.0
+    }
+    r.out.follow(wants, 0.10)
+    let lean = s.bend.add(v(0.34, 0.45, -0.52).scale(r.out.at))
+    // People do not go round a corner as stiffly as the car does.
+    let push = c.turn.conjugate().mul_vec3(c.velocity.sub(d.went)).scale(1.0 / people.TICK)
+    let pull_back = v(std.num.clamp(-push.z * 0.012, -0.12, 0.2), 0.0, std.num.clamp(push.x * 0.018, -0.2, 0.2))
+    r.sway.follow(if r.step == .Seated { pull_back } else { math.Vec3.ZERO }, 0.14)
+    let bend = v(lean.x, lean.y * side, lean.z * side).add(r.sway.at)
+
+    let turn = c.turn.mul(math.Quat.from_rotation_y(s.heading * side)).normalize_or_identity()
+    let pose = c.pose()
+    for i in 0..2u64 { r.rest[i].follow(math.Vec3.ZERO, 0.09) }
+    let hips = pose.point(mirrored(side, s.hips))
+    let feet = [math.Vec3.ZERO; 2]
+    let toes: [f32; 2] = [0.0; 2]
+    let sat = std.f32.smoothstep(0.9, 1.0, r.share)
+    if r.door == vehicles.DOOR_FL && r.step == .Seated { r.pedal(c) }
+    for i in 0..2u64 {
+        let at = mirrored(side, if i == outer { s.outer } else { s.inner })
+        if i == 1 && r.door == vehicles.DOOR_FL { at = at.add(v(r.brakes.at * 0.13, 0.0, r.press.at * 0.02)) }
+        feet[i] = pose.point(at.add(r.rest[i].at))
+        toes[i] = sat * (if r.door < 2 { 0.42 } else { 0.0 }) - (if i == 1 { r.press.at * 0.24 } else { 0.0 })
+    }
+    d.move_hands(mut r, c, s, outer, inner)
+    let hands = [people.Grasp {}; 2]
+    for i in 0..2u64 {
+        let p = r.palms[i]
+        if p.on { hands[i] = people.Grasp.touching(pose.point(p.at.at), c.turn.mul_vec3(p.faces.at), c.turn.mul_vec3(p.way.at), p.curl.at) }
+    }
+    let under = pose.point(mirrored(side, v(s.hips.x, 0.0, s.hips.z)))
+    let floor = v(under.x, if r.share < 0.5 { d.place.ground.height(under.x, under.z, under.y + 0.4) } else { under.y }, under.z)
+    d.place.walkers[0].sit(d.motion, d.place.ground, people.Sit { hips, turn, back: s.back, lean: turn.mul_vec3(bend), nod: s.back * 0.9, feet, toes, hands, floor })
+    d.ride = .Some(r)
+}
+
+/// The right foot works both pedals.
+priv fn Ride.pedal(mut r: Ride, c: vehicles.Car) {
+    r.brakes.follow(if c.controls.brake > c.controls.throttle { 1.0 } else { 0.0 }, 0.06)
+    r.press.follow(std.num.max(c.controls.brake, c.controls.throttle), 0.06)
+}
+
+/// Gives each hand something to do.
+pub fn Demo.move_hands(d: Demo, mut r: Ride, c: vehicles.Car, s: Shape, outer: u64, inner: u64) {
+    let side = side_of(r.door)
+    let u = r.share
+    let steers = r.door == vehicles.DOOR_FL
+    for i in 0..2u64 {
+        let out: f32 = if i == 0 { 1.0 } else { -1.0 }
+        // On the thigh, unless there is something better.
+        let hip = mirrored(side, s.hips)
+        let at = hip.add(v(0.12 * out, 0.12, 0.30))
+        let faces = v(-0.15 * out, -1.0, 0.0)
+        let way = v(-0.25 * out, 0.0, 1.0)
+        let curl: f32 = 0.35
+        let busy = u > 0.62
+        let quick: f32 = 0.09
+        let on_door = i == outer && (r.step == .Shutting || r.step == .Pushing || (r.step == .Leaving && u > 0.55))
+        if on_door {
+            let t = c.door_in_car(r.door).turn
+            at = pull(c, r.door)
+            faces = t.mul_vec3(v(side, 0.0, 0.0))
+            way = t.mul_vec3(v(0.0, 0.25, 1.0))
+            curl = 0.9
+            busy = true
+            quick = if r.seconds < 0.4 { 0.10 } else { 0.05 }
+        } else if steers && (u > 0.45 && i == inner || u > 0.9) {
+            // On the rim, and round with it as far as arms go comfortably.
+            let axis = c.spec.column_way.normalize_or_zero()
+            let up = v(1.0, 0.0, 0.0).cross(axis)
+            let angle = c.steering * c.spec.steer_ratio
+            let round = angle / (1.0 + angle.abs() / 1.5)
+            let place = (if i == 0 { 0.42 } else { std.f32.PI - 0.42 }) - round
+            let away = v(1.0, 0.0, 0.0).scale(std.f32.cos(place)).add(up.scale(std.f32.sin(place)))
+            at = c.spec.column.add(away.scale(RIM + 0.012))
+            faces = away.neg()
+            way = axis.neg().add(up.scale(0.35))
+            curl = 1.05
+            busy = true
+            quick = if r.step == .Seated && r.seconds > 0.6 { 0.03 } else { 0.10 }
+        }
+        let p = r.palms[i]
+        if !busy {
+            p.on = false
+        } else if !p.on {
+            let wrist = if d.motion.ready() { d.seen(d.place.walkers[0].gait.body.places[people.WRISTS[i]]) } else { at }
+            p = Palm { on: true, at: people.Spring3 { at: wrist }, faces: people.Spring3 { at: faces }, way: people.Spring3 { at: way }, curl: people.Spring { at: curl } }
+        }
+        if p.on {
+            p.at.follow(at, quick)
+            p.faces.follow(faces, quick)
+            p.way.follow(way, quick)
+            p.curl.follow(curl, 0.07)
+        }
+        r.palms[i] = p
+    }
+}

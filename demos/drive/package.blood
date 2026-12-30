@@ -1,0 +1,9 @@
+/// `drive`: a car on a test yard: get in, drive, crash, get out. Springs, tyres, gears, doors and glass.
+Package {
+    name: "drive"
+    src: "."
+    entry: "drive.root"
+    deps: [Dep { name: "people", caps: [] }, Dep { name: "vehicles", caps: [] }, Dep { name: "car_shape", caps: [] }, Dep { name: "car_signs", caps: [] }, Dep { name: "physics", caps: [] }, Dep { name: "stage", caps: [] }, Dep { name: "math", source: .Blood }]
+    caps: []
+    ffi: Ffi { symbols: ["stage_*"] }
+}

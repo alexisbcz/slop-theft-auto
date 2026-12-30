@@ -1,0 +1,203 @@
+namespace drive
+
+/// How something in the yard looks. What you see is what the car bumps into.
+@derive(Copy)
+pub struct Look {
+    thing: u64
+    paint: u32
+    kind: Kind
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Block
+    Cone
+    Card
+    Bottle
+    /// A box with a handle, and a flat can with one.
+    Tools
+    Can
+    Ball
+}
+
+/// What it is called in the boot.
+priv fn name_of(k: Kind) -> str {
+    match k {
+        .Bottle => "Water"
+        .Tools => "Tools"
+        .Can => "Petrol"
+        .Ball => "Football"
+        _ => "Parcel"
+    }
+}
+
+const BLOCK: u32 = 0xd6d6d4
+const CARD: u32 = 0xc9a676
+const WOOD: u32 = 0xb98a54
+const ORANGE: u32 = 0xe8622c
+const YELLOW: u32 = 0xffd60a
+
+/// The way out goes along x = 0, the way back along x = BACK.
+const BACK: f32 = -24.0
+const CONES_AT: f32 = 20.0
+const CONE_GAP: f32 = 13.0
+const CONES: u64 = 5
+const BUMP_AT: f32 = 92.0
+const BOXES_AT: f32 = 112.0
+const RAMP_AT: f32 = 98.0
+const RAMP_LONG: f32 = 7.0
+const RAMP_HIGH: f32 = 0.9
+const KERB_AT: f32 = 52.0
+const KERB_LONG: f32 = 14.0
+const KERB_HIGH: f32 = 0.12
+const WALL_AT: f32 = 2.0
+/// Middle of the top of the bench.
+const BENCH: math.Vec3 = math.Vec3 { x: 2.7, y: 0.62, z: -4.3 }
+
+/// What stands still and carries people as well as wheels. The ramp goes up towards -z and ends in the air.
+priv fn ground() -> people.Ground {
+    let end = RAMP_AT - RAMP_LONG
+    people.Ground { blocks: [
+        people.Block { low: v(BACK - 1.8, 0.0, end), high: v(BACK + 1.8, RAMP_HIGH, RAMP_AT), slope: true },
+        people.Block { low: v(BACK - 1.68, 0.0, end + 0.22), high: v(BACK - 1.52, RAMP_HIGH - 0.2, end + 0.38) },
+        people.Block { low: v(BACK + 1.52, 0.0, end + 0.22), high: v(BACK + 1.68, RAMP_HIGH - 0.2, end + 0.38) },
+        people.Block { low: v(BACK - 4.5, 0.0, KERB_AT - KERB_LONG), high: v(BACK + 4.5, KERB_HIGH, KERB_AT) },
+        people.Block { low: v(BACK - 4.5, 0.0, WALL_AT - 0.25), high: v(BACK + 4.5, 2.2, WALL_AT + 0.25) },
+    ] }
+}
+
+pub fn Demo.build(mut d: Demo) {
+    for i in 0..5u64 { d.looks.push(Look { thing: i, paint: BLOCK, kind: .Block }) }
+    for i in 0..CONES { d.put(physics.Thing.box(v(0.0, 0.35, cone(i)), v(0.30, 0.70, 0.30), 2.0).feels(0.6, 0.1), ORANGE, .Cone) }
+    d.build_bump()
+    d.build_goods()
+    // Cardboard boxes, four in the bottom row, and two crates that weigh something.
+    for row in 0..4u64 {
+        for i in 0..4 - row {
+            let x = (i.to_f32() - 1.5 + row.to_f32() * 0.5) * 0.52
+            d.put(physics.Thing.box(v(x, 0.25 + row.to_f32() * 0.5, BOXES_AT), v(0.5, 0.5, 0.5), 1.5).feels(0.5, 0.05), CARD, .Card)
+        }
+    }
+    d.put(physics.Thing.box(v(4.0, 0.4, BOXES_AT), v(0.8, 0.8, 0.8), 80.0).feels(0.45, 0.0), WOOD, .Block)
+    d.put(physics.Thing.box(v(6.0, 0.5, BOXES_AT), v(1.0, 1.0, 1.0), 300.0).feels(0.45, 0.0), WOOD, .Block)
+}
+
+/// What fits into the boot, on a bench behind the car.
+pub fn Demo.build_goods(mut d: Demo) {
+    d.put(physics.Thing.box(BENCH.sub(v(0.0, BENCH.y * 0.5, 0.0)), v(0.5, BENCH.y, 2.2), 0.0), BLOCK, .Block)
+    d.good(CARD, .Card, physics.Thing.box(BENCH.add(v(0.0, 0.12, 0.85)), v(0.30, 0.24, 0.28), 3.0))
+    d.good(0x2f7d4f, .Bottle, physics.Thing.box(BENCH.add(v(0.08, 0.135, 0.48)), v(0.076, 0.27, 0.076), 1.0))
+    d.good(0xb5382c, .Tools, physics.Thing.box(BENCH.add(v(0.0, 0.10, 0.08)), v(0.18, 0.20, 0.38), 9.0))
+    d.good(0xf0efea, .Ball, physics.Thing.ball(BENCH.add(v(0.0, 0.11, -0.36)), 0.11, 0.43))
+    d.good(0x3c5a3a, .Can, physics.Thing.box(BENCH.add(v(0.0, 0.19, -0.82)), v(0.16, 0.38, 0.30), 11.0))
+    // Rolls no further than it is pushed.
+    d.place.world.things[d.looks[d.looks.len() - 2].thing].grip = 0.8
+}
+
+pub fn Demo.good(mut d: Demo, paint: u32, kind: Kind, t: physics.Thing) {
+    d.put(if kind == .Ball { t } else { t.feels(0.5, 0.05) }, paint, kind)
+    let i = d.looks.len() - 1
+    let high = d.place.world.things[d.looks[i].thing].half.y
+    if kind == .Tools || kind == .Can { d.place.handles.push(people.Handle { thing: d.looks[i].thing, at: v(0.0, high + 0.045, 0.0) }) }
+}
+
+/// Eight centimetres high: up, along, and down again.
+pub fn Demo.build_bump(mut d: Demo) {
+    let high: f32 = 0.08
+    let run: f32 = 0.35
+    let tilt = std.f32.atan2(high, run)
+    let long = std.f32.hypot(high, run)
+    for side in [-1.0f32, 1.0] {
+        let turn = math.Quat.from_rotation_x(tilt * side)
+        let middle = v(0.0, high * 0.5, BUMP_AT + side * (0.15 + run * 0.5)).sub(turn.mul_vec3(v(0.0, 0.05, 0.0)))
+        d.put(physics.Thing.box(middle, v(7.0, 0.1, long), 0.0).turned(turn), YELLOW, .Block)
+    }
+    d.put(physics.Thing.box(v(0.0, high * 0.5, BUMP_AT), v(7.0, high, 0.3), 0.0), 0x3a3c44, .Block)
+}
+
+pub fn Demo.put(mut d: Demo, t: physics.Thing, paint: u32, kind: Kind) { d.looks.push(Look { thing: d.place.world.add(t), paint, kind }) }
+
+priv fn cone(i: u64) -> f32 { CONES_AT + i.to_f32() * CONE_GAP }
+
+priv fn draw_yard(d: Demo, mut f: stage.Frame) {
+    let floor = stage.Color.hex(0x37383c)
+    f.add(stage.Shape.box(v(0.0, -0.5, 60.0), v(600.0, 1.0, 600.0), 0.0, floor).with(stage.GRID | stage.NO_SHADOW))
+    let rubber = stage.Color.hex(0x1d1e21)
+    for s in d.skids {
+        f.add(stage.Shape.box(s.at, v(0.17, 0.004, s.long), 0.0, rubber).turned(math.Quat.from_rotation_y(s.yaw)).with(stage.NO_SHADOW))
+    }
+    for l in d.looks {
+        let t = d.place.world.things[l.thing]
+        let color = stage.Color.hex(l.paint)
+        match l.kind {
+            .Block => f.add(stage.Shape.box(t.at, t.half.scale(2.0), 0.012, color).turned(t.turn))
+            .Card => {
+                f.add(stage.Shape.box(t.at, t.half.scale(2.0), 0.015, color).turned(t.turn))
+                let top = t.at.add(t.axis(1).scale(t.half.y + 0.001))
+                f.add(stage.Shape.box(top, v(0.08, 0.004, t.half.z * 2.0 - 0.01), 0.0, stage.Color.hex(0xe6d3ae)).turned(t.turn))
+            }
+            .Cone => draw_cone(t, color, mut f)
+            _ => draw_good(l, t, mut f)
+        }
+    }
+    let light = stage.Color.hex(0xf2f2f0)
+    let hint = stage.Color.hex(YELLOW)
+    let west = v(-1.0, 0.0, 0.0)
+    let north = v(0.0, 0.0, 1.0)
+    f.paint("SLALOM", v(0.0, 0.006, CONES_AT - 7.0), west, north, 0.9, light)
+    f.paint("SPEED BUMP  8 cm", v(0.0, 0.006, BUMP_AT - 5.0), west, north, 0.6, light)
+    f.paint("BOXES", v(0.0, 0.006, BOXES_AT - 5.0), west, north, 0.9, light)
+    f.paint("80 kg", v(4.0, 0.006, BOXES_AT - 1.2), west, north, 0.35, hint)
+    f.paint("300 kg", v(6.0, 0.006, BOXES_AT - 1.2), west, north, 0.35, hint)
+    let east = v(1.0, 0.0, 0.0)
+    let south = v(0.0, 0.0, -1.0)
+    f.paint("RAMP  90 cm", v(BACK, 0.006, RAMP_AT + 3.0), east, south, 0.6, light)
+    f.paint("KERB  12 cm", v(BACK, 0.006, KERB_AT + 2.0), east, south, 0.6, light)
+    f.paint("WALL", v(BACK, 1.0, WALL_AT + 0.256), east, math.Vec3.Y, 0.9, stage.Color.hex(0x2b2c31))
+}
+
+priv fn draw_good(l: Look, t: physics.Thing, mut f: stage.Frame) {
+    let color = stage.Color.hex(l.paint)
+    let trim = stage.Color.hex(0x23252b)
+    let (low, up) = (t.half.y, t.axis(1))
+    if l.kind == .Ball {
+        f.add(stage.Shape.sphere(t.at, t.radius, color))
+        for (x, y, z) in [(1.0f32, 0.0f32, 0.0f32), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)] {
+            let out = t.turn.mul_vec3(v(x, y, z))
+            f.add(stage.Shape.box(t.at.add(out.scale(t.radius * 0.955)), v(t.radius * 0.5, t.radius * 0.12, t.radius * 0.5), 0.05, trim).turned(math.Quat.from_rotation_arc(math.Vec3.Y, out)))
+        }
+        return
+    }
+    if l.kind == .Bottle {
+        f.add(stage.Shape.capsule(t.at.add(up.scale(0.036 - low)), t.at.add(up.scale(low * 0.28)), 0.036, color))
+        f.add(stage.Shape.capsule(t.at.add(up.scale(low * 0.4)), t.at.add(up.scale(low - 0.016)), 0.0145, color))
+        f.add(stage.Shape.box(t.at.sub(up.scale(low * 0.25)), v(0.0745, 0.07, 0.0745), 0.037, stage.Color.hex(0xece7d8)).turned(t.turn))
+        return
+    }
+    f.add(stage.Shape.box(t.at, t.half.scale(2.0), if l.kind == .Can { 0.035 } else { 0.012 }, color).turned(t.turn))
+    // The handle runs along the longer side.
+    let grip = if l.kind == .Tools { 0.13f32 } else { 0.07 }
+    let (a, b) = (t.at.add(t.turn.mul_vec3(v(0.0, low + 0.045, -grip))), t.at.add(t.turn.mul_vec3(v(0.0, low + 0.045, grip))))
+    f.add(stage.Shape.capsule(a, b, 0.013, trim))
+    for end in [a, b] { f.add(stage.Shape.capsule(end, end.sub(up.scale(0.055)), 0.011, trim)) }
+    if l.kind == .Tools {
+        f.add(stage.Shape.box(t.at.add(up.scale(low * 0.35)), v(t.half.x * 2.0 + 0.006, 0.012, t.half.z * 2.0 + 0.006), 0.0, trim).turned(t.turn))
+    } else {
+        // The pressed cross of a jerrycan.
+        for tilt in [-0.9f32, 0.9] {
+            f.add(stage.Shape.box(t.at, v(t.half.x * 2.0 + 0.008, 0.30, 0.02), 0.004, color).turned(t.turn.mul(math.Quat.from_rotation_x(tilt))))
+        }
+    }
+}
+
+/// A stack of round slices that gets thinner, on a flat foot.
+priv fn draw_cone(t: physics.Thing, color: stage.Color, mut f: stage.Frame) {
+    let up = t.axis(1)
+    let foot = t.at.sub(up.scale(t.half.y))
+    f.add(stage.Shape.box(foot.add(up.scale(0.02)), v(0.36, 0.04, 0.36), 0.015, stage.Color.hex(0x2b2c31)).turned(t.turn))
+    for i in 0..6u64 {
+        let y = 0.10 + i.to_f32() * 0.10
+        let paint = if i == 2 || i == 4 { stage.Color.hex(0xf4f4f0) } else { color }
+        f.add(stage.Shape.capsule(foot.add(up.scale(y - 0.03)), foot.add(up.scale(y + 0.03)), 0.135 - i.to_f32() * 0.019, paint))
+    }
+}

@@ -1,0 +1,20 @@
+namespace car_model
+
+test "everything opens during the show and is shut when it starts again" {
+    let most = car_shape.Pose {}
+    for i in 0..(ROUND * 10.0).to_u64() {
+        let p = pose_at(i.to_f32() / 10.0)
+        for k in 0..4u64 {
+            most.doors[k] = std.f32.max(most.doors[k], p.doors[k])
+            most.windows[k] = std.f32.max(most.windows[k], p.windows[k])
+        }
+        most.bonnet = std.f32.max(most.bonnet, p.bonnet)
+        most.boot = std.f32.max(most.boot, p.boot)
+    }
+    for k in 0..4u64 { assert most.doors[k] == 1.0 && most.windows[k] == 1.0 }
+    assert most.bonnet == 1.0 && most.boot == 1.0
+    for t in [0.0f32, ROUND] {
+        let p = pose_at(t)
+        assert p.bonnet == 0.0 && p.boot == 0.0 && p.doors[0] == 0.0 && p.windows[3] == 0.0
+    }
+}
