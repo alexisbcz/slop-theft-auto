@@ -30,6 +30,15 @@ pub fn Walker.climbs_to(w: Walker) -> Option<f32> {
     .None
 }
 
+/// Where this walker will stand once a climb or vault is over, or stands already. A save keeps this place, because
+/// nobody can go on from the middle of a climb.
+pub fn Walker.lands_at(w: Walker) -> math.Vec3 {
+    let .Some(o) = w.onto else { return w.at }
+    let goal = o.ledge.edge.add(o.ledge.inward.scale(if o.over { o.ledge.deep + 0.6 } else { 0.3 }))
+    if o.over { goal.y = o.base }
+    goal
+}
+
 pub fn Onto.aside(o: Onto) -> math.Vec3 { math.Vec3.Y.cross(o.ledge.inward) }
 
 /// Picks the recorded move, and the moment in it, that asks for the smallest change to what the body does now.
