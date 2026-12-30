@@ -34,7 +34,7 @@ fn among_models(in: Out, eye: vec3f, contact: f32) -> vec3f {
     let l = to / sqrt(far2);
     let q = far2 / (lamp.reach * lamp.reach);
     let fade = 1.0 - q * q;
-    light += (base * dot(n, l) + highlight(n, v, l, rough, f0)) * lamp.color * fade * fade / max(far2, 0.01) * lamp_reaches(lamp, in.world, n);
+    light += (base * dot(n, l) + highlight(n, v, l, rough, f0)) * lamp.color * fade * fade / max(far2, 0.01) * lamp_reaches(lamp, in.world, n) * lamp_shape(lamp, -l);
   }
   return light * exposure();
 }
@@ -67,5 +67,6 @@ fn fs_person_in_second(in: Out) -> @location(0) vec4f { return person_in_mirror(
 @fragment
 fn fs_person(in: Out) -> @location(0) vec4f {
   if globals.mode.x > 0.5 { return display(among_models(in, globals.eye.xyz, textureLoad(ao_map, vec2i(in.clip.xy), 0).r), in.clip.xy); }
-  return display(lit(in.color, 0.35, 36.0, in.world, normalize(in.normal), in.clip.xy), in.clip.xy);
+  let n = normalize(in.normal);
+  return display(lit(in.color, 0.35, 36.0, in.world, n, in.clip.xy) + lamplight(in.color, in.world, n), in.clip.xy);
 }

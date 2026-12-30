@@ -135,7 +135,7 @@
       "depth": { "texture": "scene_depth", "clear": 0},
       "draws": [
         { "draw": "fullscreen", "shader": "scene", "vertex": "vs_backdrop", "fragment": "fs_backdrop", "depth": "always", "bind": ["globals", "meter_map"] },
-        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "shadow_map", "shadow_sampler", "ao_map"] },
+        { "draw": "shapes", "shader": "scene", "vertex": "vs_scene", "fragment": "fs_scene", "cull": "back", "depth": "greater", "bind": ["globals", "shapes", "vertices", "lamps", "shadow_map", "shadow_sampler", "ao_map"] },
         { "draw": "people", "shader": "people", "vertex": "vs_person", "fragment": "fs_person", "cull": "back", "depth": "greater", "bind": ["globals", "people", "bones", "skin", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },
         { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_depth", "cull": "back", "depth": "greater", "paint": false, "bind": ["globals", "placements", "model"] },
         { "draw": "solid", "shader": "model", "vertex": "vs_model", "fragment": "fs_model", "cull": "back", "depth": "greater-equal", "bind": ["globals", "placements", "model", "lamps", "shadow_map", "far_shadow_map", "shadow_sampler", "ao_map", "surface_color", "surface_detail", "repeat_sampler", "linear_sampler", "light_info", "light_map", "light_sight", "meter_map"] },

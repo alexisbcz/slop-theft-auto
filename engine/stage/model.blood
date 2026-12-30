@@ -13,6 +13,16 @@ pub struct ModelVertex {
     pub open: f32
     /// Anything that should look like one piece (a stone, a plank) shares one number.
     pub piece: u32
+    /// A colour of its own that multiplies the material's, from [[shade]]. 0 is none.
+    pub shade: u32 = 0
+}
+
+priv fn steps(x: f32, most: f32) -> u32 { std.f32.floor(std.f32.sqrt(std.num.clamp(x, 0.0, 1.0)) * most + 0.5).to_u32() }
+
+/// A colour in the 16 bits a corner has to spare, so that a mesh of many plain colours is still drawn in one go.
+pub fn shade(c: Color) -> u32 {
+    let all = steps(c.r, 31.0) | (steps(c.g, 63.0) << 5) | (steps(c.b, 31.0) << 11)
+    if all == 0 { 1 } else { all }
 }
 
 /// Triangles that are drawn together. Counter-clockwise faces the viewer.
@@ -85,7 +95,7 @@ pub fn Model.add(mut m: Model, mesh: Mesh, layer: Layer) -> PartId {
         push_f32(mut m.vertices, v.uv.x)
         push_f32(mut m.vertices, v.uv.y)
         let open = (std.f32.clamp(v.open, 0.0, 1.0) * 255.0 + 0.5).to_u32()
-        m.vertices.push_u32_le((v.material & 255) | (open << 8))
+        m.vertices.push_u32_le((v.material & 255) | (open << 8) | (v.shade << 16))
         m.vertices.push_u32_le(v.piece)
     }
     for i in mesh.indices { m.indices.push_u32_le(m.vertex_count + i) }

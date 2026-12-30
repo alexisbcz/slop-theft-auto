@@ -1,6 +1,10 @@
 namespace stage
 
-/// A lamp that shines in every direction. With [[Frame.light]] it is stopped by walls; without, keep its reach inside
+/// Where a lamp sends its light: to all sides, or as a car's headlight does.
+@derive(Copy, Eq)
+pub enum Beam { Ball, Dipped, Main }
+
+/// A lamp that shines in every direction, unless `beam` says otherwise. With [[Frame.light]] it is stopped by walls; without, keep its reach inside
 /// the room.
 @derive(Copy)
 pub struct Lamp {
@@ -13,6 +17,11 @@ pub struct Lamp {
     pub size: f32 = 0.05
     /// Which lamps are switched together, 0 to 7. Only [[Frame.light]] uses it.
     pub group: u32 = 0
+    /// Shape of the light. Anything but `.Ball` points along `aim` and stays level from side to side.
+    pub beam: Beam = .Ball
+    pub aim: math.Vec3 = math.Vec3.Z
+    /// Whether plain shapes, and people among them, get its light too. Without it only models do.
+    pub on_shapes: bool = false
     /// Set by [[Frame.light]]: 1 more than the lamp's place in the [[Lighting]], or 0 for no shadow.
     pub shadow: u32 = 0
 }
@@ -197,6 +206,27 @@ priv fn narrowed(m: math.Mat4, window: [u32; 4], width: f32, height: f32) -> Vec
         if long > 1e-9 { out.push(p.scale(1.0 / long)) }
     }
     out
+}
+
+/// Every pixel asks every lamp, so lamps whose light cannot reach the picture, or a mirror in it, are left out.
+priv fn lamps_that_show(lamps: [Lamp], views: [View]) -> Vec<Lamp> {
+    let out: Vec<Lamp> = []
+    for l in lamps {
+        let ball = l.position.extend(l.reach)
+        for i in 0..views.len() {
+            // The views of the sun do not count.
+            if i == 1 || i == 2 || !views[i].reaches(ball) { continue }
+            out.push(l)
+            break
+        }
+    }
+    out
+}
+
+/// Whether a ball lies at least partly inside, however small it looks.
+priv fn View.reaches(v: View, ball: math.Vec4) -> bool {
+    for p in v.planes { if p.x * ball.x + p.y * ball.y + p.z * ball.z + p.w < -ball.w { return false } }
+    true
 }
 
 priv fn View.sees(v: View, ball: math.Vec4) -> bool {

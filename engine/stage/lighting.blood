@@ -96,6 +96,6 @@ priv fn push_lamp(mut out: std.bytes.Bytes, l: Lamp) {
     push4(mut out, l.color.r, l.color.g, l.color.b, l.size)
     out.push_u32_le(l.shadow)
     out.push_u32_le(l.group)
-    out.push_u32_le(0)
-    out.push_u32_le(0)
+    out.push_u32_le((match l.beam { .Ball => 0u32, .Dipped => 1, .Main => 2 }) | (if l.on_shapes { 4u32 } else { 0 }))
+    out.push_u32_le(pack_direction(l.aim))
 }

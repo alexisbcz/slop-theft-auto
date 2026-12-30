@@ -145,10 +145,12 @@ pub fn Frame.reflect(mut f: Frame, plane: MirrorPlane, weight: f32) {
 pub fn Frame.encode(f: Frame, tick: u64, width: u32, height: u32) -> std.bytes.Bytes {
     let lens = Lens.of(f, width.to_f32(), height.to_f32())
     let glass = [find_mirror(f.placed, lens.camera, lens.mirrors[0], width.to_f32(), height.to_f32()), find_mirror(f.placed, lens.camera, lens.mirrors[1], width.to_f32(), height.to_f32())]
-    let placed = listed(f.placed, lens.views(f, glass, height.to_f32()))
+    let views = lens.views(f, glass, height.to_f32())
+    let lamps = lamps_that_show(f.lamps, views)
+    let placed = listed(f.placed, views)
     let total = HEADER_BYTES + GLOBALS_BYTES + f.shapes.len() * SHAPE_BYTES + f.glyphs.len() * GLYPH_BYTES
         + f.people.len() * (PERSON_BYTES + PERSON_BONES * BONE_BYTES) + f.signs.len() * SIGN_BYTES
-        + placed.bytes.len() + placed.draws.len() + f.lamps.len() * LAMP_BYTES
+        + placed.bytes.len() + placed.draws.len() + lamps.len() * LAMP_BYTES
     let out = std.bytes.Bytes.with_capacity(total)
     out.push_u32_le(PACKET_MAGIC)
     out.push_u32_le(PACKET_VERSION)
@@ -160,11 +162,11 @@ pub fn Frame.encode(f: Frame, tick: u64, width: u32, height: u32) -> std.bytes.B
     out.push_u32_le(f.signs.len().to_u32())
     out.push_u32_le(placed.count)
     for n in placed.counts { out.push_u32_le(n) }
-    out.push_u32_le(f.lamps.len().to_u32())
+    out.push_u32_le(lamps.len().to_u32())
     out.push_u32_le(if f.lit { 1 } else { 0 })
     for g in glass { for n in g.window { out.push_u32_le(n) } }
     for _ in 0..2u64 { out.push_u32_le(0) }
-    push_globals(mut out, f, lens, width.to_f32(), height.to_f32(), glass)
+    push_globals(mut out, f, lens, width.to_f32(), height.to_f32(), glass, lamps.len())
     for s in f.shapes {
         push4(mut out, s.center.x, s.center.y, s.center.z, s.radius)
         push4(mut out, s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w)
@@ -191,7 +193,7 @@ pub fn Frame.encode(f: Frame, tick: u64, width: u32, height: u32) -> std.bytes.B
     for s in f.signs { push_sign(mut out, s) }
     out.push_bytes(placed.bytes.view_of())
     out.push_bytes(placed.draws.view_of())
-    for l in f.lamps { push_lamp(mut out, l) }
+    for l in lamps { push_lamp(mut out, l) }
     out
 }
 
@@ -264,7 +266,7 @@ priv fn Lens.views(l: Lens, f: Frame, glass: [MirrorGlass], height: f32) -> Vec<
     all
 }
 
-priv fn push_globals(mut out: std.bytes.Bytes, f: Frame, l: Lens, width: f32, height: f32, glass: [MirrorGlass]) {
+priv fn push_globals(mut out: std.bytes.Bytes, f: Frame, l: Lens, width: f32, height: f32, glass: [MirrorGlass], lamps: u64) {
     let cam = f.camera
     let sun = f.mood.sun.normalize_or_zero()
     push_mat4(mut out, l.camera)
@@ -278,7 +280,7 @@ priv fn push_globals(mut out: std.bytes.Bytes, f: Frame, l: Lens, width: f32, he
     push4(mut out, f.mood.air.r, f.mood.air.g, f.mood.air.b, f.mood.fog)
     push4(mut out, SCREEN_HEIGHT * f.aspect, SCREEN_HEIGHT, f.quality.shadows.to_f32(), f.quality.contact.to_f32())
     push_mat4(mut out, l.far_sun)
-    push4(mut out, f.mood.exposure, if f.mood.open_sky { 1.0 } else { 0.0 }, f.mood.far_shadow_area / SHADOW_TEXELS, f.lamps.len().to_f32())
+    push4(mut out, f.mood.exposure, if f.mood.open_sky { 1.0 } else { 0.0 }, f.mood.far_shadow_area / SHADOW_TEXELS, lamps.to_f32())
     let p = f.lamp_power
     push4(mut out, p[0], p[1], p[2], p[3])
     push4(mut out, p[4], p[5], p[6], p[7])

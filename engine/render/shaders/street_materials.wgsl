@@ -88,7 +88,7 @@ fn film_return(s: Surface, l: vec3f, v: vec3f) -> vec3f {
 
 // The rows above hold averages. Here they are painted in full, starting from the copy's own colour.
 fn street_surface(in: Out, plain: Surface, dx: vec3f, dy: vec3f) -> Surface {
-  let tint = placements[in.copy].tint;
+  let tint = placements[in.copy].tint * in.shade;
   let normal = plain.normal;
   let size = sqrt(length(dx) * length(dy));
   let luck = hash(in.piece * 7919u + placements[in.copy].seed * 104729u + 17u);

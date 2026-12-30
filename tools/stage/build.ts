@@ -15,12 +15,12 @@ export const readGraph = async (): Promise<Graph> => JSON.parse(await Deno.readT
 
 /** Files a shader needs in front of it, besides common.wgsl. */
 const PARTS: Record<string, string[]> = {
-  scene: ["light", "noise", "sky"],
+  scene: ["light", "noise", "sky", "lamps"],
   light_mix: ["light", "noise", "sky"],
   light_meter: ["baked"],
-  model: ["light", "noise", "sky", "baked", "shine", "materials", "street_materials"],
+  model: ["light", "noise", "sky", "baked", "lamps", "shine", "materials", "street_materials"],
   mirror: ["light", "noise", "sky", "baked", "shine"],
-  people: ["light", "noise", "sky", "baked", "shine"],
+  people: ["light", "noise", "sky", "baked", "lamps", "shine"],
   signs: ["font"],
   overlay: ["font"],
 };

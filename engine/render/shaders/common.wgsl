@@ -84,7 +84,7 @@ struct ModelVertex {
   position: vec3f,
   normal: u32,      // folded onto a square, 16 bits a side
   uv: vec2f,        // metres
-  paint: u32,       // material, how open to the sky
+  paint: u32,       // material, how open to the sky, a colour of its own in the upper half
   piece: u32,
 }
 
@@ -95,7 +95,8 @@ struct Lamp {
   size: f32,
   shadow: u32,      // 1 more than its place in the sight picture, or 0
   group: u32,
-  spare: vec2u,
+  beam: u32,        // 0 to all sides, 1 a car's dipped beam, 2 its main beam; plus 4 if plain shapes get its light too
+  aim: u32,         // folded like a normal
 }
 
 // Written by tools/light.

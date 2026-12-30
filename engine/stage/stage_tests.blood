@@ -116,3 +116,13 @@ priv fn placed(bytes: std.bytes.Bytes, index: u32) -> math.Vec3 {
     let corner = math.Vec3.new(read_f32(bytes, at + 16), read_f32(bytes, at + 20), read_f32(bytes, at + 24))
     normal.scale(0.5).add(corner)
 }
+
+test "a lamp behind the camera is left out unless its light reaches the picture" {
+    let f = Frame.new(1.777)
+    f.camera = Camera { eye: math.Vec3.new(0.0, 1.0, 0.0), target: math.Vec3.new(0.0, 1.0, -5.0) }
+    let plain = f.encode(0, 1280, 720).len()
+    f.lamps.push(Lamp { position: math.Vec3.new(0.0, 1.0, 6.0), reach: 2.0, color: Color { r: 1.0, g: 1.0, b: 1.0 } })
+    assert f.encode(0, 1280, 720).len() == plain
+    f.lamps[0].reach = 9.0
+    assert f.encode(0, 1280, 720).len() == plain + LAMP_BYTES
+}

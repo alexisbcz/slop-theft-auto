@@ -50,7 +50,7 @@ fn fs_scene(in: Out) -> @location(0) vec4f {
     base = mix(base, vec3f(0.24), crosses(in.world.xz, 5.0, 0.42, 0.075, pixel) * 0.8);
   }
 
-  return display(lit(base, 0.18, 48.0, in.world, normal, in.clip.xy), in.clip.xy);
+  return display(lit(base, 0.18, 48.0, in.world, normal, in.clip.xy) + lamplight(base, in.world, normal), in.clip.xy);
 }
 
 struct Sky {

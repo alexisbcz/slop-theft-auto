@@ -9,13 +9,18 @@ struct Out {
   @location(4) @interpolate(flat) paint: u32,
   @location(5) @interpolate(flat) piece: u32,
   @location(6) @interpolate(flat) copy: u32,
+  @location(7) @interpolate(flat) shade: vec3f,
 }
 
 fn corner(i: u32, n: u32, matrix: mat4x4f) -> Out {
   let p = placed(i, n);
   let v = model[i];
   let open = f32((v.paint >> 8u) & 255u) / 255.0;
-  return Out(matrix * vec4f(p.world, 1.0), p.world, p.normal, v.uv, open, v.paint & 255u, v.piece, n);
+  // A corner may bring its own colour, see `shade` in `engine/stage/model.blood`.
+  let own = v.paint >> 16u;
+  let steps = vec3f(f32(own & 31u) / 31.0, f32((own >> 5u) & 63u) / 63.0, f32(own >> 11u) / 31.0);
+  let shade = select(steps * steps, vec3f(1.0), own == 0u);
+  return Out(matrix * vec4f(p.world, 1.0), p.world, p.normal, v.uv, open, v.paint & 255u, v.piece, n, shade);
 }
 
 @vertex
@@ -34,7 +39,7 @@ fn surface(in: Out, dx: vec3f, dy: vec3f, du: vec2f, dv: vec2f) -> Surface {
   let luck = hash(in.piece * 7919u + copy.seed * 104729u + 17u);
   let flat_normal = normalize(in.normal);
   var normal = flat_normal;
-  var s = Surface(m.color * copy.tint, normal, m.rough.x, m.metal, 0.0, m.coat, m.sheen, normal);
+  var s = Surface(m.color * copy.tint * in.shade, normal, m.rough.x, m.metal, 0.0, m.coat, m.sheen, normal);
   var uv = in.uv;
   var ux = du;
   var uy = dv;
@@ -177,7 +182,7 @@ fn shaded(in: Out, eye: vec3f, contact: f32, front: bool) -> vec3f {
     }
     let q = far2 / (lamp.reach * lamp.reach);
     let fade = 1.0 - q * q;
-    let strength = lamp.color * fade * fade / max(far2, 0.01) * lamp_reaches(lamp, in.world, flat_normal);
+    let strength = lamp.color * fade * fade / max(far2, 0.01) * lamp_reaches(lamp, in.world, flat_normal) * lamp_shape(lamp, -l);
     // A ball that glows gives a wider and weaker highlight than a point.
     let top = select(rough, coat, coated);
     let wide = clamp(top + lamp.size / sqrt(far2) * 0.5, 0.0, 1.0);
@@ -281,7 +286,7 @@ fn glass(in: Out, eye: vec3f) -> vec3f {
     let l = to / sqrt(far2);
     // Light also comes through and leaves on the near side.
     let side = select(l, reflect(l, n), dot(l, n) < 0.0);
-    flash += highlight(n, v, side, 0.16, vec3f(0.06)) * lamps[i].color / max(far2, 0.02);
+    flash += highlight(n, v, side, 0.16, vec3f(0.06)) * lamps[i].color / max(far2, 0.02) * lamp_shape(lamps[i], -l);
   }
   return (seen + flash) * exposure();
 }
